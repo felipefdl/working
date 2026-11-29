@@ -1984,6 +1984,17 @@ impl Store {
     self.moving = false;
   }
 
+  /// Shows the view on screen again in `window`, a new main window: a conversation's view belonged to the window
+  /// that closed, so it is made again. Not a step in the history. Only macOS brings a closed main window back.
+  #[cfg(target_os = "macos")]
+  pub fn show_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let view = self.view.clone();
+    self.moving = true;
+    self.go_home(cx);
+    self.moving = false;
+    self.show(view, window, cx);
+  }
+
   /// Opens the session the sign-in just saved. The sign-out ends here; the core says so again when Google
   /// refuses this session too.
   pub fn connect(&mut self, cx: &mut Context<Self>) {

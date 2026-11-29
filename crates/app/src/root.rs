@@ -79,7 +79,7 @@ actions!(
 // The app and window commands of the macOS menu bar. Elsewhere the title bar has the window's buttons, and hiding apps
 // is not there (Windows' platform panics on it).
 #[cfg(target_os = "macos")]
-actions!(working, [Hide, HideOthers, ShowAll, Minimize, Zoom, ShowMain]);
+actions!(working, [Hide, HideOthers, ShowAll, Minimize, Zoom, CloseWindow, ShowMain]);
 
 /// Height of the top bar. On macOS the traffic lights are centered in it (see `chrome::set_title_bar`).
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
@@ -233,6 +233,7 @@ pub fn menus(cx: &App) -> Vec<Menu> {
     items: vec![
       MenuItem::action("Minimize", Minimize),
       MenuItem::action("Zoom", Zoom),
+      MenuItem::action("Close Window", CloseWindow),
       MenuItem::separator(),
       MenuItem::action("Working", ShowMain),
     ],

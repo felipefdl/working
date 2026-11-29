@@ -2,6 +2,13 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.16.0 - 2026-11-29
+
+- **Cmd+W closes the window.** On macOS, Cmd+W closes the window in front, and Close Window is in the Window menu. Working keeps running: click its Dock icon or press Cmd+0 to get the main window back.
+- **The main window comes back where you left it.** On macOS, opening the main window again after closing it shows the conversation or view it had, instead of Home.
+- On macOS, Cmd+W in a call asks before it closes the window, since closing it leaves the call.
+- On macOS, Cmd+M now minimizes the window while the main window has the keyboard. Before, it did nothing there.
+
 ## 0.15.0 - 2026-11-27
 
 - **Go to the message a reply quotes.** Click the quote in a message to scroll to the message it quotes, which gets a ring around it for a moment. It works for a message far up the conversation too: Working loads that part of the conversation, and Jump to latest takes you back.

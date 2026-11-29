@@ -189,10 +189,12 @@ fn reopen(cx: &mut App) {
   if let Some(window) = open {
     let _ = window.update(cx, |_, window, _| window.activate_window());
   } else {
-    // The open conversation belonged to the window that is gone.
-    store.update(cx, store::Store::go_home);
-    let open = Some(open_main(core.clone(), store.clone(), cx));
-    cx.set_global(Main { open, core, store });
+    let open = open_main(core.clone(), store.clone(), cx);
+    // The new window shows what the closed one did.
+    let _ = open.window.update(cx, |_, window, cx| {
+      store.update(cx, |store, cx| store.show_again(window, cx));
+    });
+    cx.set_global(Main { open: Some(open), core, store });
   }
   cx.activate(true);
 }
@@ -265,19 +267,35 @@ fn main() {
     cx.on_action(|_: &Quit, cx| cx.quit());
     #[cfg(target_os = "macos")]
     {
-      use crate::root::{Hide, HideOthers, Minimize, ShowAll, ShowMain, Zoom, bind_menu_commands, menus};
+      use crate::root::{CloseWindow, Hide, HideOthers, Minimize, ShowAll, ShowMain, Zoom, bind_menu_commands, menus};
       cx.on_action(|_: &Hide, cx| cx.hide());
       cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
       cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+      // The window commands run after the current update: a key pressed in a window arrives in the middle of that
+      // window's own update, when it can be neither minimized, zoomed, nor closed.
       cx.on_action(|_: &Minimize, cx| {
-        if let Some(window) = cx.active_window() {
-          let _ = window.update(cx, |_, window, _| window.minimize_window());
-        }
+        cx.defer(|cx| {
+          if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+          }
+        });
       });
       cx.on_action(|_: &Zoom, cx| {
-        if let Some(window) = cx.active_window() {
-          let _ = window.update(cx, |_, window, _| window.zoom_window());
-        }
+        cx.defer(|cx| {
+          if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.zoom_window());
+          }
+        });
+      });
+      // Closing a call window leaves the call, so Command-W asks first there; the window's own close button does not.
+      cx.on_action(|_: &CloseWindow, cx| {
+        cx.defer(|cx| {
+          if let Some(window) = cx.active_window()
+            && !call::ask_to_leave(window, cx)
+          {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+          }
+        });
       });
       cx.on_action(|_: &ShowMain, cx| cx.defer(reopen));
       bind_menu_commands(cx, on_main);

@@ -1139,6 +1139,37 @@ pub fn open(url: &str, cx: &mut App) {
   }
 }
 
+/// Asks before closing `window` when it is a call window in a call, and closes it on Leave. Says whether it asked:
+/// any other window is the caller's to close.
+#[cfg(target_os = "macos")]
+pub fn ask_to_leave(window: AnyWindowHandle, cx: &mut App) -> bool {
+  let in_call = cx.try_global::<Calls>().is_some_and(|calls| {
+    calls.0.iter().any(|(handle, view)| {
+      *handle == window && view.upgrade().is_some_and(|view| view.read(cx).state.phase == Phase::Call)
+    })
+  });
+  if !in_call {
+    return false;
+  }
+  let _ = window.update(cx, |_, window, cx| {
+    let answer = window.prompt(
+      PromptLevel::Warning,
+      "Leave the call?",
+      Some("Closing this window leaves the meeting."),
+      &["Leave", "Cancel"],
+      cx,
+    );
+    window
+      .spawn(cx, async move |cx| {
+        if answer.await == Ok(0) {
+          let _ = cx.update(|window, _| window.remove_window());
+        }
+      })
+      .detach();
+  });
+  true
+}
+
 /// A notification was clicked: when `key` is the one of a call's chat, that call's window comes forward with its
 /// chat panel showing. Says whether the key was a call's.
 pub fn show_chat(key: &str, cx: &mut App) -> bool {
