@@ -32,6 +32,13 @@ An entry lists what the workaround does, why the feature is needed, where the co
 - **Where:** `crates/app/src/updater/windows.rs` (`run`, `clean`), `gchat_core::updates_dir` in `crates/core/src/paths.rs`.
 - **Remove when:** cargo-packager-updater lets the caller choose where the installer goes, or removes it itself (for example by having the installer delete it, or by an `install` that returns its path).
 
+## A call's microphone without echo cancellation on macOS
+
+- **What:** two things in the Meet page while the Audio panel's Echo cancellation is off. Whenever the microphone opens again during a call (a change of audio setting, a microphone unplugged or back), the page lets go of it and waits 2.5 seconds first (the panel says "Switching the microphone" meanwhile). And with Automatic volume on, the page evens out how loud the voice is itself: a gain that rises toward a target while someone speaks and holds in the pauses, then a soft limiter.
+- **Why:** `WKWebView` captures without echo cancellation only when asked (`echoCancellation: false`), and that capture, started right after one with echo cancellation, gave sound for about a second and then none, with its track still live and the menu bar's microphone icon gone; opening it again at once stayed silent. With the pause it kept giving sound. WebKit also evens out the voice only as part of echo cancellation, so the raw built-in microphone reached Meet several times quieter. Echo cancellation off is what makes the voice clear instead of muffled, on headphones.
+- **Where:** `crates/app/src/call.js`, the pause in `refeedLine`, and `rides`, `rideGain`, and the gain and limiter of a line (`throughLine`, `feedLine`); `switching` in its `audio|` report and the note in `CallView::audio_panel` (`crates/app/src/call.rs`).
+- **Remove when:** WebKit keeps a capture without echo cancellation alive when it starts right after one with it (then the pause goes), and applies `autoGainControl` without echo cancellation (then the page's own gain goes).
+
 ## Upstream limits with no workaround
 
 Problems in a dependency that the app accepts as they are. Nothing in the app makes up for them, so there is no code to delete: each note goes when the library fixes it. Last checked on 2026-11-23 with gpui-kit 0.11.0, gpui-webview 0.11.0, and gpui-fast 0.1.19.

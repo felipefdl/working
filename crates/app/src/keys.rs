@@ -91,6 +91,12 @@ pub const MAIL_LABELS: &str = "secondary-l";
 #[cfg(not(target_os = "linux"))]
 pub mod call {
   pub const MIC: &str = "secondary-d";
+  /// The Audio panel, which Meet has no key for: beside its keys for the hand and the chat, and not a key another
+  /// meeting app mutes with.
+  #[cfg(target_os = "macos")]
+  pub const AUDIO: &str = "ctrl-cmd-a";
+  #[cfg(not(target_os = "macos"))]
+  pub const AUDIO: &str = "ctrl-alt-a";
   pub const CAMERA: &str = "secondary-e";
   pub const SHARE: &str = "secondary-shift-s";
   /// Control-Command on macOS and Ctrl+Alt elsewhere, as Meet has it.

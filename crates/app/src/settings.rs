@@ -414,6 +414,35 @@ impl McpServers {
   }
 }
 
+/// How a call takes the microphone (`call.js`), changed in the call window's Audio panel. The page reads it as it
+/// is written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallAudio {
+  /// The microphone, by the name the system gives it. Absent is the one Meet asks for: the system's default, unless
+  /// Meet's own settings chose another.
+  pub mic: Option<String>,
+  /// Where the call's sound plays, by the name the system gives it. Absent is the system's output.
+  pub speaker: Option<String>,
+  pub echo_cancellation: bool,
+  pub noise_suppression: bool,
+  /// How loud the voice is gets evened out: by the webview, and on macOS without echo cancellation by the page
+  /// (`call.js`, `rideGain`).
+  pub auto_gain: bool,
+}
+
+impl Default for CallAudio {
+  fn default() -> Self {
+    Self {
+      mic: None,
+      speaker: None,
+      echo_cancellation: true,
+      noise_suppression: true,
+      auto_gain: true,
+    }
+  }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -471,6 +500,8 @@ pub struct Settings {
   pub meet_builtin: bool,
   /// After the call button posts a meeting, join it. Off only posts the link.
   pub meet_auto_open: bool,
+  /// The microphone of a call and how its sound is processed.
+  pub call_audio: CallAudio,
   pub status: ActivityStatus,
   /// The set hours of `status`, as minutes of the day.
   pub hours_start: u16,
@@ -560,6 +591,7 @@ impl Default for Settings {
       camera_off: false,
       meet_builtin: true,
       meet_auto_open: true,
+      call_audio: CallAudio::default(),
       status: ActivityStatus::default(),
       hours_start: 9 * 60,
       hours_end: 18 * 60,

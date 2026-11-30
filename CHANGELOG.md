@@ -2,6 +2,11 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.17.0 - 2026-11-30
+
+- **Audio settings in a call.** In a call on macOS and Windows, a new button beside the microphone opens an Audio panel (Ctrl+Cmd+A, or Ctrl+Alt+A on Windows). Pick the microphone, pick the speaker where the system lets an app choose one, and turn echo cancellation, noise suppression, and automatic volume on or off. A change applies during the call and is kept for the next one.
+- On macOS, a call with echo cancellation off sends the microphone as it is, which sounds clearer on headphones. Turning it off takes about three seconds, and the panel says so while the microphone switches.
+
 ## 0.16.0 - 2026-11-29
 
 - **Cmd+W closes the window.** On macOS, Cmd+W closes the window in front, and Close Window is in the Window menu. Working keeps running: click its Dock icon or press Cmd+0 to get the main window back.

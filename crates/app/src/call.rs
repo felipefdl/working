@@ -11,11 +11,14 @@
 //!
 //! Closing the window drops the webview, which leaves the call.
 
+use std::borrow::Cow;
+
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_webview::WebView;
+use serde::Deserialize;
 
 use crate::call_chat::{Chat, ChatMessage};
 use crate::chrome;
@@ -25,10 +28,10 @@ use crate::root::ShowMain;
 #[cfg(target_os = "macos")]
 use crate::screen::{self, End, Frame, Share};
 use crate::session;
-use crate::settings::Settings;
+use crate::settings::{CallAudio, Settings};
 use crate::theme::{self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, GREEN, HANGUP, MUTED, OFF_BG, TEXT, Tone, WHITE, rgb};
 
-use crate::ui::{Icon, icon};
+use crate::ui::{Icon, icon, switch};
 use crate::webview;
 
 /// Meet supports Safari; the default agent of macOS's `WKWebView` has no browser name and gets the "unsupported"
@@ -52,12 +55,25 @@ const HINT_MIN_WIDTH: f32 = 168.0;
 /// in it.
 pub const KEY_CONTEXT: &str = "Call";
 
-actions!(call, [ToggleMic, ToggleCamera, ShareScreen, ToggleHand, ToggleChat, LeaveCall]);
+actions!(
+  call,
+  [
+    ToggleMic,
+    ToggleAudio,
+    ToggleCamera,
+    ShareScreen,
+    ToggleHand,
+    ToggleChat,
+    LeaveCall
+  ]
+);
 
 /// A button of the call's controls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Control {
   Mic,
+  /// The Audio panel: which microphone, and how its sound is processed.
+  Audio,
   Camera,
   Share,
   Hand,
@@ -66,12 +82,21 @@ pub enum Control {
 }
 
 impl Control {
-  pub const ALL: [Self; 6] = [Self::Mic, Self::Camera, Self::Share, Self::Hand, Self::Chat, Self::Leave];
+  pub const ALL: [Self; 7] = [
+    Self::Mic,
+    Self::Audio,
+    Self::Camera,
+    Self::Share,
+    Self::Hand,
+    Self::Chat,
+    Self::Leave,
+  ];
 
   /// The key that presses it.
   pub const fn keys(self) -> &'static str {
     match self {
       Self::Mic => keys::call::MIC,
+      Self::Audio => keys::call::AUDIO,
       Self::Camera => keys::call::CAMERA,
       Self::Share => keys::call::SHARE,
       Self::Hand => keys::call::HAND,
@@ -84,6 +109,7 @@ impl Control {
   pub fn action(self) -> Box<dyn Action> {
     match self {
       Self::Mic => Box::new(ToggleMic),
+      Self::Audio => Box::new(ToggleAudio),
       Self::Camera => Box::new(ToggleCamera),
       Self::Share => Box::new(ShareScreen),
       Self::Hand => Box::new(ToggleHand),
@@ -93,10 +119,12 @@ impl Control {
   }
 
   /// What a press does now.
-  const fn label(self, state: CallState, chat_shown: bool) -> &'static str {
+  const fn label(self, state: CallState, chat_shown: bool, audio_shown: bool) -> &'static str {
     match self {
       Self::Mic if matches!(state.mic, Some(true)) => "Turn off microphone",
       Self::Mic => "Turn on microphone",
+      Self::Audio if audio_shown => "Hide audio settings",
+      Self::Audio => "Audio settings",
       Self::Camera if matches!(state.camera, Some(true)) => "Turn off camera",
       Self::Camera => "Turn on camera",
       Self::Share if state.presenting => "Stop presenting",
@@ -194,6 +222,14 @@ struct CallView {
   chat: Chat,
   /// The chat panel is showing beside the tiles.
   chat_shown: bool,
+  /// The Audio panel is showing beside the tiles, in the chat panel's place.
+  audio_shown: bool,
+  /// What the page last said about the microphones.
+  devices: Devices,
+  /// The Audio panel's select box that is open, by its title.
+  device_list: Option<&'static str>,
+  /// The audio settings the page has.
+  audio: CallAudio,
   /// How many of the chat's messages the panel has shown: the ones after them count on the chat button.
   chat_seen: usize,
   chat_scroll: ScrollHandle,
@@ -213,7 +249,8 @@ struct CallView {
   share: Option<(Share, Task<()>, Task<()>)>,
   _reports: Task<()>,
   _session_sync: Task<()>,
-  /// Turns the camera off when "Camera always off" is switched on during a call.
+  /// Turns the camera off when "Camera always off" is switched on during a call, and passes a change of the
+  /// audio settings to the page.
   _settings: Subscription,
   _draft: Subscription,
   /// Redraws the bar when the main window closes or opens again, for the button that opens it.
@@ -226,17 +263,20 @@ impl CallView {
     let (report_tx, report_rx) = flume::unbounded::<String>();
     // `WORKING_TRACE=1`: the page reports what a shared screen is sent as, printed below.
     let trace = std::env::var("WORKING_TRACE").is_ok_and(|value| value == "1");
-    let mut scripts = Vec::new();
+    let mut scripts: Vec<Cow<'static, str>> = Vec::new();
     if trace {
-      scripts.push("window.__workingTrace = true;");
+      scripts.push("window.__workingTrace = true;".into());
     }
     // The page asks the app for a shared screen where the app can pick and capture one (the macOS picker, from
     // macOS 14); elsewhere it keeps the webview's own capture.
     #[cfg(target_os = "macos")]
     if screen::available() {
-      scripts.push("window.__workingShare = true;");
+      scripts.push("window.__workingShare = true;".into());
     }
-    scripts.push(include_str!("call.js"));
+    // The page opens the microphone as the settings say from its first request.
+    let audio = cx.global::<Settings>().call_audio.clone();
+    scripts.push(format!("window.__workingAudio = {};", audio_literal(&audio)).into());
+    scripts.push(include_str!("call.js").into());
     // English labels: the script finds Meet's buttons by them.
     let separator = if url.contains('?') { '&' } else { '?' };
     let target = format!("{url}{separator}hl=en");
@@ -271,6 +311,21 @@ impl CallView {
             this.update(cx, |this, cx| this.on_capture(capture, cx)).ok();
             continue;
           }
+        }
+        if report == "ready" {
+          this.update(cx, |this, cx| this.send_audio(cx)).ok();
+          continue;
+        }
+        if let Some(devices) = report.strip_prefix("audio|") {
+          if let Ok(devices) = serde_json::from_str::<Devices>(devices) {
+            this
+              .update(cx, |this, cx| {
+                this.devices = devices;
+                cx.notify();
+              })
+              .ok();
+          }
+          continue;
         }
         if let Some(chat) = report.strip_prefix("chat|") {
           if let Some(chat) = Chat::parse(chat) {
@@ -361,6 +416,10 @@ impl CallView {
       state,
       chat: Chat::default(),
       chat_shown: false,
+      audio_shown: false,
+      devices: Devices::default(),
+      device_list: None,
+      audio,
       chat_seen: 0,
       chat_scroll: ScrollHandle::new(),
       draft,
@@ -376,6 +435,9 @@ impl CallView {
       _settings: cx.observe_global::<Settings>(|this, cx| {
         if cx.global::<Settings>().camera_off {
           this.run("setCamera(false)", cx);
+        }
+        if cx.global::<Settings>().call_audio != this.audio {
+          this.send_audio(cx);
         }
         cx.notify();
       }),
@@ -441,7 +503,17 @@ impl CallView {
     }
   }
 
+  /// Shows or hides the Audio panel, which takes the chat panel's place.
+  fn toggle_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.chat_shown {
+      self.toggle_chat(window, cx);
+    }
+    self.audio_shown.toggle();
+    cx.notify();
+  }
+
   fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.audio_shown = false;
     self.chat_shown.toggle();
     if self.chat_shown {
       self.see_chat();
@@ -457,6 +529,7 @@ impl CallView {
   fn press(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
     match control {
       Control::Mic => self.run("toggleMic()", cx),
+      Control::Audio => self.toggle_audio(window, cx),
       // "Camera always off" has no camera button, and its key does nothing.
       Control::Camera if cx.global::<Settings>().camera_off => {},
       Control::Camera if self.state.camera == Some(true) => self.run("setCamera(false)", cx),
@@ -648,35 +721,11 @@ impl CallView {
         this.toggle_chat(window, cx);
         cx.stop_propagation();
       }))
-      .child(
-        h_flex()
-          .h(px(40.))
-          .flex_shrink_0()
-          .pl_3()
-          .pr_2()
-          .items_center()
-          .child(
-            div()
-              .flex_1()
-              .text_size(px(13.))
-              .font_weight(FontWeight::SEMIBOLD)
-              .text_color(rgb(TEXT))
-              .child("In-call messages"),
-          )
-          .child(
-            div()
-              .id("chat-close")
-              .size(px(26.))
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded_full()
-              .cursor_pointer()
-              .hover(|s| s.bg(rgb(FIELD)))
-              .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)))
-              .child(icon(Icon::X, 14., MUTED)),
-          ),
-      )
+      .child(Self::panel_head(
+        "In-call messages",
+        "chat-close",
+        cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)),
+      ))
       .child(messages)
       .child(
         v_flex()
@@ -758,6 +807,237 @@ impl CallView {
     cx.notify();
   }
 
+  /// The head of a panel beside the tiles: its title, and the button that closes it.
+  fn panel_head(
+    title: &'static str,
+    close_id: &'static str,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+  ) -> Div {
+    h_flex()
+      .h(px(40.))
+      .flex_shrink_0()
+      .pl_3()
+      .pr_2()
+      .items_center()
+      .child(
+        div()
+          .flex_1()
+          .text_size(px(13.))
+          .font_weight(FontWeight::SEMIBOLD)
+          .text_color(rgb(TEXT))
+          .child(title),
+      )
+      .child(
+        div()
+          .id(close_id)
+          .size(px(26.))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_full()
+          .cursor_pointer()
+          .hover(|s| s.bg(rgb(FIELD)))
+          .on_click(close)
+          .child(icon(Icon::X, 14., MUTED)),
+      )
+  }
+
+  /// The Audio panel beside the tiles, `width` wide: which microphone the call uses, and how its sound is
+  /// processed. Every row changes `Settings::call_audio`, which the page then follows.
+  fn audio_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    let audio = cx.global::<Settings>().call_audio.clone();
+    let label = |text: &'static str| div().px_2().pt_3().pb_1().text_size(px(11.)).text_color(rgb(MUTED)).child(text);
+    let row = |id: ElementId| {
+      h_flex()
+        .id(id)
+        .w_full()
+        .min_h(px(34.))
+        .px_2()
+        .py_1()
+        .gap_2()
+        .items_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(FIELD)))
+    };
+    // The devices of one kind in a select box: closed it names the chosen one, open it lists Default, each one
+    // there is, and the chosen one while it is unplugged. The list opens in the panel, under the box: nothing
+    // the window draws can float over the call.
+    let section = |title: &'static str,
+                   names: &[SharedString],
+                   chosen: Option<&String>,
+                   in_use: Option<SharedString>,
+                   slot: fn(&mut CallAudio) -> &mut Option<String>,
+                   cx: &mut Context<Self>| {
+      let open = self.device_list == Some(title);
+      let text = |name: SharedString, note: Option<SharedString>| {
+        v_flex()
+          .flex_1()
+          .min_w_0()
+          .child(div().truncate().text_size(px(13.)).text_color(rgb(TEXT)).child(name))
+          .children(note.map(|note| div().truncate().text_size(px(11.)).text_color(rgb(MUTED)).child(note)))
+      };
+      // The chosen one is unplugged: the call uses another until it is back.
+      let unplugged = chosen.filter(|name| !names.iter().any(|known| known.as_ref() == name.as_str()));
+      let note = if unplugged.is_some() {
+        Some(SharedString::from("Not connected"))
+      } else if chosen.is_none() {
+        in_use.clone()
+      } else {
+        None
+      };
+      let name = chosen.map_or_else(|| SharedString::from("Default"), |name| SharedString::from(name.clone()));
+      let head = h_flex()
+        .id(title)
+        .mx_2()
+        .min_h(px(36.))
+        .px_3()
+        .py_1()
+        .gap_2()
+        .items_center()
+        .rounded(px(8.))
+        .bg(rgb(FIELD))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .on_click(cx.listener(move |this, _, _, cx| {
+          this.device_list = (!open).then_some(title);
+          cx.notify();
+        }))
+        .child(text(name, note))
+        .child(icon(
+          if open {
+            Icon::ChevronUp
+          } else {
+            Icon::ChevronDown
+          },
+          14.,
+          MUTED,
+        ));
+      let mut list = v_flex().w_full().child(label(title)).child(head);
+      if !open {
+        return list;
+      }
+      let device = |index: usize,
+                    name: SharedString,
+                    note: Option<SharedString>,
+                    choice: Option<String>,
+                    cx: &mut Context<Self>| {
+        let picked = chosen == choice.as_ref();
+        row((title, index).into())
+          .on_click(cx.listener(move |this, _, _, cx| {
+            this.device_list = None;
+            let choice = choice.clone();
+            Settings::update(cx, |settings| *slot(&mut settings.call_audio) = choice);
+            cx.notify();
+          }))
+          .child(
+            div()
+              .w(px(14.))
+              .flex_shrink_0()
+              .children(picked.then(|| icon(Icon::Check, 14., ACCENT))),
+          )
+          .child(text(name, note))
+      };
+      list = list.child(div().h(px(4.))).child(device(0, "Default".into(), in_use, None, cx));
+      for (index, name) in names.iter().enumerate() {
+        list = list.child(device(index + 1, name.clone(), None, Some(name.to_string()), cx));
+      }
+      if let Some(name) = unplugged {
+        let note = Some("Not connected".into());
+        list = list.child(device(usize::MAX, name.clone().into(), note, Some(name.clone()), cx));
+      }
+      list
+    };
+    let toggle = |id: &'static str, name: &'static str, on: bool, flip: fn(&mut CallAudio), cx: &mut Context<Self>| {
+      row(id.into())
+        .on_click(cx.listener(move |_, _, _, cx| {
+          Settings::update(cx, |settings| flip(&mut settings.call_audio));
+        }))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(rgb(TEXT)).child(name))
+        .child(switch(on, 18.))
+    };
+
+    // Under Default, the microphone that stands for it in this call.
+    let in_use = (audio.mic.is_none() && !self.devices.mic.is_empty()).then(|| self.devices.mic.clone());
+    let microphones = section(
+      "Microphone",
+      &self.devices.mics,
+      audio.mic.as_ref(),
+      in_use,
+      |audio| &mut audio.mic,
+      cx,
+    );
+    // Only where the webview lets a page choose where its sound plays.
+    let speakers = (!self.devices.speakers.is_empty()).then(|| {
+      let chosen = audio.speaker.as_ref();
+      section("Speaker", &self.devices.speakers, chosen, None, |audio| &mut audio.speaker, cx)
+    });
+    let list = v_flex()
+      .w_full()
+      .child(microphones)
+      .children(speakers)
+      .child(label("Processing"))
+      .child(toggle(
+        "echo-cancellation",
+        "Echo cancellation",
+        audio.echo_cancellation,
+        |audio| audio.echo_cancellation.toggle(),
+        cx,
+      ))
+      .child(toggle(
+        "noise-suppression",
+        "Noise suppression",
+        audio.noise_suppression,
+        |audio| audio.noise_suppression.toggle(),
+        cx,
+      ))
+      .child(toggle(
+        "auto-gain",
+        "Automatic volume",
+        audio.auto_gain,
+        |audio| audio.auto_gain.toggle(),
+        cx,
+      ))
+      // While the page opens the microphone again after a change, which takes a few seconds, the note says so:
+      // the voice is not going out meanwhile.
+      .child(if self.devices.switching {
+        div()
+          .px_2()
+          .pt_2()
+          .text_size(px(11.))
+          .text_color(rgb(ACCENT))
+          .child("Switching the microphone. Others can't hear you for a few seconds.")
+      } else {
+        div()
+          .px_2()
+          .pt_2()
+          .text_size(px(11.))
+          .text_color(rgb(MUTED))
+          .child("Turn echo cancellation off only with headphones: without it, the others hear themselves.")
+      });
+    v_flex()
+      .w(px(width))
+      .h_full()
+      .flex_shrink_0()
+      .border_l_1()
+      .border_color(rgb(BORDER))
+      .child(Self::panel_head(
+        "Audio",
+        "audio-close",
+        cx.listener(|this, _, window, cx| this.toggle_audio(window, cx)),
+      ))
+      .child(
+        div()
+          .id("audio-settings")
+          .flex_1()
+          .min_h_0()
+          .overflow_y_scroll()
+          .px_1()
+          .pb_3()
+          .child(list),
+      )
+  }
+
   fn on_report(&mut self, state: CallState, window: &mut Window, cx: &mut Context<Self>) {
     if state.phase == Phase::Ended {
       window.remove_window();
@@ -780,6 +1060,13 @@ impl CallView {
     if let Some(web) = &self.web {
       f(web.read(cx).raw()).ok();
     }
+  }
+
+  /// Gives the page the audio settings as they are now: when they change, and when a page says it is up
+  /// (`ready`), which a page that loaded again does with the settings its script started with.
+  fn send_audio(&mut self, cx: &App) {
+    self.audio = cx.global::<Settings>().call_audio.clone();
+    self.run(&format!("setAudio({})", audio_literal(&self.audio)), cx);
   }
 
   fn control(id: &'static str, name: Icon, background: Tone) -> Stateful<Div> {
@@ -969,6 +1256,7 @@ impl Render for CallView {
       window.defer(cx, move |window, cx| window.focus(&focus, cx));
     }
     let chat_shown = self.chat_shown;
+    let audio_shown = self.audio_shown;
     // Messages from the others that came while the panel was closed.
     let unread = if chat_shown {
       0
@@ -1014,7 +1302,8 @@ impl Render for CallView {
           .gap_2()
           .text_size(px(12.))
           .children(
-            (room >= HINT_MIN_WIDTH).then(|| div().text_color(rgb(TEXT)).child(control.label(state, chat_shown))),
+            (room >= HINT_MIN_WIDTH)
+              .then(|| div().text_color(rgb(TEXT)).child(control.label(state, chat_shown, audio_shown))),
           )
           .child(div().text_color(rgb(MUTED)).child(keys::text(control.keys()))),
       )
@@ -1030,6 +1319,11 @@ impl Render for CallView {
         .gap_3()
         .items_center()
         .justify_center()
+        .child(Self::named(
+          Self::control("audio", Icon::More, if audio_shown { ACCENT_BG } else { FIELD }).size(px(32.)),
+          Control::Audio,
+          cx,
+        ))
         .child(Self::named(Self::mic(state), Control::Mic, cx))
         .children((!camera_off).then(|| {
           Self::named(
@@ -1079,10 +1373,16 @@ impl Render for CallView {
     });
 
     // The chat belongs to the stripped view: Google's interface has its own panel.
-    let chat = (native && chat_shown).then(|| {
-      let panel = (width * CHAT_SHARE).clamp(*CHAT_WIDTH.start(), *CHAT_WIDTH.end());
-      self.chat_panel(panel, cx)
-    });
+    let panel = (width * CHAT_SHARE).clamp(*CHAT_WIDTH.start(), *CHAT_WIDTH.end());
+    let side = if !native {
+      None
+    } else if chat_shown {
+      Some(self.chat_panel(panel, cx))
+    } else if audio_shown {
+      Some(self.audio_panel(panel, cx))
+    } else {
+      None
+    };
     v_flex()
       .size_full()
       .bg(rgb(BG))
@@ -1091,6 +1391,7 @@ impl Render for CallView {
       // Only with the app's controls on screen: in Google's interface the keys are Meet's.
       .when(native, |root| root.key_context(KEY_CONTEXT))
       .on_action(cx.listener(|this, _: &ToggleMic, window, cx| this.press(Control::Mic, window, cx)))
+      .on_action(cx.listener(|this, _: &ToggleAudio, window, cx| this.press(Control::Audio, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleCamera, window, cx| this.press(Control::Camera, window, cx)))
       .on_action(cx.listener(|this, _: &ShareScreen, window, cx| this.press(Control::Share, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleHand, window, cx| this.press(Control::Hand, window, cx)))
@@ -1103,7 +1404,7 @@ impl Render for CallView {
           .min_h_0()
           .w_full()
           .child(div().flex_1().min_w_0().h_full().children(self.web.clone()))
-          .children(chat),
+          .children(side),
       )
       .children(controls)
   }
@@ -1197,6 +1498,23 @@ pub fn show_chat(key: &str, cx: &mut App) -> bool {
       .ok();
   }
   true
+}
+
+/// What the page last said about the microphones (`audio|` and a JSON object): the ones it can open and the one
+/// the call uses, by the names the system gives them.
+#[derive(Default, Deserialize)]
+struct Devices {
+  mics: Vec<SharedString>,
+  mic: SharedString,
+  /// Empty where the webview cannot choose where the call's sound plays.
+  speakers: Vec<SharedString>,
+  /// The page is opening the microphone again after a change of setting.
+  switching: bool,
+}
+
+/// The audio settings as the page reads them: a JSON object is a JavaScript object literal.
+fn audio_literal(audio: &CallAudio) -> String {
+  serde_json::to_string(audio).unwrap_or_else(|_| "{}".into())
 }
 
 #[cfg(test)]

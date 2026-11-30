@@ -2,7 +2,8 @@
 //
 // It strips the page down to the video tiles, joins by itself, keeps the camera away from Meet until the app's
 // camera switch is on, clicks Meet's own buttons on behalf of the app's control bar, reports the call state
-// back through `window.ipc`, and gives Meet the screen the app captures when the user shares one.
+// back through `window.ipc`, gives Meet the screen the app captures when the user shares one, and opens the
+// microphone the way the app's audio settings say.
 //
 // Meet's class names are generated and change; everything here hooks on what stays put: the `main` element that
 // holds the tiles, `jsname` attributes, and (English, forced with `hl=en`) accessibility labels.
@@ -104,7 +105,6 @@
   // How loud the microphone is right now, 0 (silent or muted) to 4: the app draws it on its mic button, in
   // place of the self view Meet floats over the call.
   let voice = 0;
-  let voiceMeter = null;
   const started = Date.now();
 
   const label = (el) => (el && el.getAttribute('aria-label')) || '';
@@ -427,6 +427,8 @@
     MediaStreamTrack.prototype.clone = function () {
       const copy = clone.call(this);
       if (screenTracks.has(this.id)) adoptScreenTrack(copy);
+      const line = micLines.get(this);
+      if (line) adoptMicTrack(line, copy);
       return copy;
     };
   }
@@ -437,6 +439,11 @@
       if (this.getVideoTracks().some((track) => screenTracks.has(track.id))) {
         copy.getVideoTracks().forEach(adoptScreenTrack);
       }
+      const voices = copy.getAudioTracks();
+      this.getAudioTracks().forEach((track, index) => {
+        const line = micLines.get(track);
+        if (line && voices[index]) adoptMicTrack(line, voices[index]);
+      });
       return copy;
     };
   }
@@ -457,30 +464,314 @@
     return blankCanvas.captureStream(5).getVideoTracks()[0];
   }
 
-  function meterVoice(stream) {
-    const track = stream.getAudioTracks()[0];
-    if (!track) return;
-    try {
-      if (voiceMeter) voiceMeter.context.close();
-      const context = new AudioContext();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 512;
-      context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
-      voiceMeter = { context, analyser, track, samples: new Uint8Array(analyser.fftSize) };
-    } catch {
-      voiceMeter = null;
+  // ---- Microphone ----------------------------------------------------------------------------------------
+  // Which microphone a call uses and how its sound is processed are the app's settings (`audio`, changed in the
+  // call window's Audio panel). Meet never holds the microphone's own track: it gets the output of a Web Audio
+  // line that the microphone feeds. A change of setting opens the microphone again and feeds the same line, so
+  // Meet's track, and its mute, go on as they were.
+
+  // `mic` and `speaker` are a device's name, or null: the microphone Meet asks for, the system's output.
+  let audio = {
+    mic: null,
+    speaker: null,
+    echo_cancellation: true,
+    noise_suppression: true,
+    auto_gain: true,
+    ...window.__workingAudio,
+  };
+  // Counts the changes of the microphone's settings, so a microphone being opened knows whether it got the
+  // latest.
+  let audioTurn = 0;
+  // The id of the chosen speaker, empty for the system's output, and whether the app ever chose one: until
+  // then where the page's sound plays is Meet's to say.
+  let speakerId = '';
+  let routing = false;
+  let audioContext = null;
+  let audioSent = '';
+  // The lines in use, and the line of each track Meet holds.
+  const lines = [];
+  const micLines = new WeakMap();
+  const openMedia = Devices && Devices.getUserMedia;
+  // `WKWebView`, whose capture without echo cancellation needs what `docs/workarounds.md` lists; Chromium
+  // (WebView2) does not.
+  const webkit = !/Chrome\//.test(navigator.userAgent);
+
+  const micConstraints = (base, deviceId) => ({
+    ...base,
+    ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    echoCancellation: audio.echo_cancellation,
+    noiseSuppression: audio.noise_suppression,
+    autoGainControl: audio.auto_gain,
+  });
+
+  // Chromium lists the system's default a second time, under ids of their own.
+  const devicesOf = async (kind) =>
+    (await navigator.mediaDevices.enumerateDevices()).filter(
+      (device) => device.kind === kind && device.label && !['default', 'communications'].includes(device.deviceId),
+    );
+  const microphones = () => devicesOf('audioinput');
+
+  // The call's sound plays where the settings say: on every media element of the page, and on the ones Meet
+  // makes later, as they start.
+  function routeSound() {
+    if (!routing) return;
+    for (const element of document.querySelectorAll('audio, video')) {
+      if (element.setSinkId && element.sinkId !== speakerId) element.setSinkId(speakerId).catch(() => {});
     }
+  }
+  if (window.HTMLMediaElement && HTMLMediaElement.prototype.setSinkId) {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (routing && this.sinkId !== speakerId) this.setSinkId(speakerId).catch(() => {});
+      return play.call(this);
+    };
+  }
+
+  // Opens the microphone of the settings, with the `rest` of what Meet asked for (the camera). A microphone is
+  // found by its name, and the page learns the names only once it has had a microphone: before that, the one
+  // Meet asks for opens first and the chosen one takes its place.
+  async function openMic(base, rest = {}) {
+    const open = (more, constraints) => openMedia.call(navigator.mediaDevices, { ...more, audio: constraints });
+    const chosen = async () => audio.mic && (await microphones()).find((device) => device.label === audio.mic);
+    const known = await chosen();
+    // When the chosen one does not open, the call goes on with the one Meet asks for.
+    if (known) return open(rest, micConstraints(base, known.deviceId)).catch(() => open(rest, micConstraints(base)));
+    const stream = await open(rest, micConstraints(base));
+    const first = stream.getAudioTracks()[0];
+    if (!audio.mic || !first || first.label === audio.mic) return stream;
+    const picked = await chosen();
+    // Not plugged in: the call goes on with the one that opened.
+    if (!picked) return stream;
+    first.stop();
+    stream.removeTrack(first);
+    try {
+      const other = await open({}, micConstraints(base, picked.deviceId)).catch(() => open({}, micConstraints(base)));
+      stream.addTrack(other.getAudioTracks()[0]);
+    } catch (error) {
+      // No microphone after all: the camera that opened with the first one is let go too.
+      stream.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+    return stream;
+  }
+
+  async function audioRuns() {
+    try {
+      if (!audioContext) {
+        audioContext = new AudioContext();
+        audioContext.addEventListener('statechange', () => {
+          if (audioContext.state !== 'running') audioContext.resume().catch(() => {});
+        });
+      }
+      if (audioContext.state !== 'running') {
+        await Promise.race([audioContext.resume(), new Promise((done) => setTimeout(done, 500))]);
+      }
+      return audioContext.state === 'running';
+    } catch {
+      return false;
+    }
+  }
+
+  // WebKit evens out how loud the voice is only as part of its echo cancellation: with that off the microphone
+  // comes raw, and a laptop's own is then too quiet for Meet to take as speech. So the line rides its own gain
+  // there: toward VOICE_TARGET while someone speaks, held in the pauses, with a limiter after it for the peaks.
+  const rides = () => webkit && audio.auto_gain && !audio.echo_cancellation;
+  const VOICE_TARGET = 0.07;
+  const MOST_GAIN = 20;
+  // The limiter is a curve with a soft ceiling at full scale, for sound up to LIMIT_SPAN times that. A line's
+  // gain node carries the division by the span, so sound well under the ceiling passes as it is.
+  const LIMIT_SPAN = 4;
+  const limitCurve = new Float32Array(2049).map((_, index) => Math.tanh(LIMIT_SPAN * (index / 1024 - 1)));
+
+  function feedLine(line, real) {
+    line.real = real;
+    line.rides = rides();
+    line.floor = Infinity;
+    line.voice = 0;
+    // This microphone may be far louder than the last: the gain starts over.
+    line.boost = 1;
+    line.gain.gain.cancelScheduledValues(0);
+    line.gain.gain.value = 1 / LIMIT_SPAN;
+    line.source = audioContext.createMediaStreamSource(new MediaStream([real]));
+    line.source.connect(line.rides ? line.gain : line.out);
+    line.source.connect(line.analyser);
+    // Unplugged: the line goes on with a microphone that is left.
+    real.addEventListener('ended', () => line.real === real && refeedLine(line));
+    if (!window.__workingTrace) return;
+    for (const step of ['mute', 'unmute', 'ended']) real.addEventListener(step, () => traceMic(step, line));
+    traceMic('fed', line);
+    for (const wait of [500, 2000, 5000]) setTimeout(() => line.real === real && traceMic(`after ${wait}`, line), wait);
+  }
+
+  // How loud the line's microphone is right now, before the gain: the root mean square of its samples.
+  function loudness(line) {
+    line.analyser.getFloatTimeDomainData(line.samples);
+    let sum = 0;
+    for (const sample of line.samples) sum += sample * sample;
+    return Math.sqrt(sum / line.samples.length);
+  }
+
+  function rideGain(line, loud) {
+    if (!line.rides || loud === 0) return;
+    // The quietest the room gets, creeping up so that it follows a room that got louder.
+    line.floor = Math.min(loud, line.floor * 1.02);
+    // A pause: the gain holds, so the room's noise is not lifted to a voice's level.
+    if (loud < Math.max(line.floor * 3, 0.001)) return;
+    // How loud the voice is, moved a step at a time toward what is heard now: a cough or a key press does not
+    // pull the gain down, the limiter takes those.
+    line.voice = line.voice ? Math.min(Math.max(loud, line.voice * 0.9), line.voice * 1.25) : loud;
+    const wanted = Math.min(MOST_GAIN, Math.max(1, VOICE_TARGET / line.voice));
+    // Down at once, up slowly.
+    line.boost += (wanted - line.boost) * (wanted < line.boost ? 1 : 0.3);
+    line.gain.gain.setTargetAtTime(line.boost / LIMIT_SPAN, audioContext.currentTime, 0.05);
+  }
+
+  function adoptMicTrack(line, track) {
+    line.tracks.add(track);
+    micLines.set(track, line);
+    // Meet reads which microphone it has from its track.
+    Object.defineProperty(track, 'label', { get: () => line.real.label });
+    track.getSettings = () => line.real.getSettings();
+  }
+
+  // Gives Meet a line's track in place of the microphone's own. Where Web Audio does not run, the stream stays
+  // as it is, and a change of setting waits for Meet's next request.
+  async function throughLine(stream, base) {
+    const real = stream.getAudioTracks()[0];
+    if (!real || !(await audioRuns())) return stream;
+    const out = audioContext.createMediaStreamDestination();
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    const gain = audioContext.createGain();
+    const limiter = audioContext.createWaveShaper();
+    limiter.curve = limitCurve;
+    limiter.oversample = '4x';
+    gain.connect(limiter);
+    limiter.connect(out);
+    const samples = new Float32Array(analyser.fftSize);
+    const line = { base, out, analyser, gain, limiter, samples, tracks: new Set() };
+    feedLine(line, real);
+    lines.push(line);
+    adoptMicTrack(line, out.stream.getAudioTracks()[0]);
+    stream.removeTrack(real);
+    stream.addTrack(out.stream.getAudioTracks()[0]);
+    return stream;
+  }
+
+  // Meet stopped every track of the line: the microphone is let go.
+  function closeLine(line) {
+    line.closed = true;
+    lines.splice(lines.indexOf(line), 1);
+    line.source.disconnect();
+    line.gain.disconnect();
+    line.limiter.disconnect();
+    line.real.stop();
+  }
+
+  // Opens the microphone again for a line: a setting changed, its microphone went away, or the chosen one came
+  // back. A line already at it takes a change of setting in the same go, or in one more.
+  async function refeedLine(line) {
+    if (line.closed || line.busy) return;
+    line.busy = true;
+    reportAudio();
+    let turn;
+    do {
+      // Let go first: one microphone is not opened two ways at once.
+      line.source.disconnect();
+      line.real.stop();
+      // WebKit takes a moment to wind its echo cancellation down, and a capture without it that starts
+      // meanwhile stops giving sound for good.
+      if (webkit && !audio.echo_cancellation) await new Promise((done) => setTimeout(done, 2500));
+      turn = audioTurn;
+      try {
+        // Meet may have asked for one microphone by its id, which is gone now: then any will do.
+        const stream = await openMic(line.base).catch(() => openMic({ ...line.base, deviceId: undefined }));
+        const real = stream.getAudioTracks()[0];
+        if (line.closed) real.stop();
+        else feedLine(line, real);
+      } catch (error) {
+        // No microphone to open: the line is silent until one comes or a setting changes.
+        traceMic('failed', line, error);
+      }
+    } while (turn !== audioTurn && !line.closed);
+    line.busy = false;
+    reportAudio();
+  }
+
+  // `WORKING_TRACE=1`: how a line's microphone is doing at `step`, never what it hears.
+  function traceMic(step, line, error) {
+    if (!window.__workingTrace) return;
+    const settings = line.real.getSettings();
+    // What a line that rides its gain sends, after the limiter, read from the second trace on.
+    if (!line.probe) {
+      line.probe = audioContext.createAnalyser();
+      line.probe.fftSize = line.analyser.fftSize;
+      line.limiter.connect(line.probe);
+    }
+    const loud = loudness(line);
+    line.probe.getFloatTimeDomainData(line.samples);
+    const sent = Math.sqrt(line.samples.reduce((sum, sample) => sum + sample * sample, 0) / line.samples.length);
+    const report = {
+      mic: step, error: error ? `${error.name}: ${error.message}` : undefined, state: line.real.readyState,
+      muted: line.real.muted, echo: settings.echoCancellation, rate: settings.sampleRate,
+      context: audioContext.state, lines: lines.length, loud, boost: line.rides ? line.boost : 1, sent,
+    };
+    window.ipc.postMessage('stats|' + JSON.stringify(report));
+  }
+
+  // The microphones and speakers there are, the microphone in use, by name, and whether a line is opening its
+  // microphone again, for the app's Audio panel: `audio|` and a JSON object. The chosen speaker is found by its
+  // name here too.
+  async function reportAudio() {
+    try {
+      const mics = [...new Set((await microphones()).map((device) => device.label))];
+      const outputs = window.HTMLMediaElement && HTMLMediaElement.prototype.setSinkId ? await devicesOf('audiooutput') : [];
+      const speakers = [...new Set(outputs.map((device) => device.label))];
+      const chosen = outputs.find((device) => device.label === audio.speaker);
+      speakerId = chosen ? chosen.deviceId : '';
+      routing = routing || !!audio.speaker;
+      routeSound();
+      const line = lines[lines.length - 1];
+      const switching = lines.some((other) => other.busy);
+      const state = JSON.stringify({ mics, speakers, mic: line ? line.real.label : '', switching });
+      if (state !== audioSent) {
+        audioSent = state;
+        window.ipc.postMessage('audio|' + state);
+      }
+    } catch {
+      // The list could not be read: the panel keeps the last one.
+    }
+  }
+
+  // The app's audio settings changed: when it is the microphone's, every line opens its microphone again.
+  window.__working.setAudio = (next) => {
+    const reopen = ['mic', 'echo_cancellation', 'noise_suppression', 'auto_gain'].some((key) => next[key] !== audio[key]);
+    audio = next;
+    if (reopen) {
+      audioTurn += 1;
+      [...lines].forEach(refeedLine);
+    }
+    reportAudio();
+  };
+
+  if (window.MediaStreamTrack) {
+    const stop = MediaStreamTrack.prototype.stop;
+    MediaStreamTrack.prototype.stop = function () {
+      stop.call(this);
+      const line = micLines.get(this);
+      if (line && !line.closed && ![...line.tracks].some((track) => track.readyState === 'live')) closeLine(line);
+    };
   }
 
   setInterval(() => {
     let level = 0;
-    if (voiceMeter && voiceMeter.track.readyState === 'live' && isOn(mic()) === '1') {
-      const { analyser, samples } = voiceMeter;
-      analyser.getByteTimeDomainData(samples);
-      let sum = 0;
-      for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
+    for (const line of lines) {
+      if (line.real.readyState !== 'live') continue;
+      const loud = loudness(line);
+      rideGain(line, loud);
       // Speech sits around 0.05 to 0.2 on this scale.
-      level = Math.min(4, Math.floor(Math.sqrt(sum / samples.length) * 25));
+      const sent = loud * (line.rides ? line.boost : 1);
+      if (line === lines[lines.length - 1] && isOn(mic()) === '1') level = Math.min(4, Math.floor(sent * 25));
     }
     if (level !== voice) {
       voice = level;
@@ -488,29 +779,38 @@
     }
   }, 120);
 
-  if (Devices && Devices.getUserMedia) {
-    const open = Devices.getUserMedia;
+  if (openMedia) {
+    navigator.mediaDevices.addEventListener('devicechange', async () => {
+      const names = audio.mic ? (await microphones().catch(() => [])).map((device) => device.label) : [];
+      for (const line of [...lines]) {
+        // The microphone in use went away, or the chosen one, which the line went on without, is back.
+        const back = line.real.label !== audio.mic && names.includes(audio.mic);
+        if (line.real.readyState !== 'live' || back) refeedLine(line);
+      }
+      reportAudio();
+    });
     Devices.getUserMedia = async function (constraints = {}) {
       const wanted = { ...constraints };
-      // Echo cancellation and noise suppression are WebKit's to do; a request never turns them off.
-      if (wanted.audio) {
-        const audio = typeof wanted.audio === 'object' ? wanted.audio : {};
-        wanted.audio = { ...audio, echoCancellation: true, noiseSuppression: true };
-      }
-      if (!wanted.video || cameraAllowed) {
-        const stream = await open.call(this, wanted);
-        meterVoice(stream);
-        if (wanted.video) stream.getVideoTracks().forEach((track) => cameraTracks.add(track));
+      const camera = !!wanted.video && cameraAllowed;
+      if (!wanted.audio) {
+        // The camera switch is off: the picture is blank, and the real camera is never opened.
+        if (wanted.video && !camera) return new MediaStream([blankCameraTrack()]);
+        const stream = await openMedia.call(this, wanted);
+        stream.getVideoTracks().forEach((track) => cameraTracks.add(track));
         return stream;
       }
-      // The camera switch is off: the microphone is real, the picture is blank.
-      if (!wanted.audio) return new MediaStream([blankCameraTrack()]);
-      const stream = await open.call(this, { ...wanted, video: false });
-      meterVoice(stream);
-      stream.addTrack(blankCameraTrack());
+      const base = typeof wanted.audio === 'object' ? wanted.audio : {};
+      const stream = await throughLine(await openMic(base, { ...wanted, video: camera && wanted.video }), base);
+      stream.getVideoTracks().forEach((track) => cameraTracks.add(track));
+      if (wanted.video && !camera) stream.addTrack(blankCameraTrack());
+      reportAudio();
       return stream;
     };
   }
+
+  // The page is up. The app answers with the settings it has now (`setAudio`), which are newer than the ones
+  // this script started with when the page loaded again after a change.
+  window.ipc.postMessage('ready');
 
   const sharpen = (parameters) => {
     parameters.degradationPreference = 'maintain-resolution';
@@ -696,6 +996,7 @@
   setInterval(() => {
     tick();
     boostScreenSenders();
+    routeSound();
   }, 300);
   setInterval(() => reportScreenStats().catch(() => {}), 2000);
   setInterval(paintFeed, 1000);
