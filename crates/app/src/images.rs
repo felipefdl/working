@@ -75,6 +75,9 @@ pub struct Images {
   core: Core,
 }
 
+/// The call window draws people's pictures without the `Store`.
+impl Global for Images {}
+
 impl Images {
   pub fn new(core: Core, cx: &mut App) -> Self {
     Self {

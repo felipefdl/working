@@ -285,6 +285,35 @@
     }
   }
 
+  // The people in the call, for the pictures in the app's top bar: `people|` and a JSON array with each one's
+  // id, name, picture, and whether they are speaking. Meet marks everyone it draws with `data-participant-id`:
+  // the others in their tiles, the user in the self view it floats over the call. Someone speaks while the bars
+  // of their tile's sound mark (`jsname="QgSmzd"`, the last one in the tile) are animated; for the user it is
+  // the microphone's own level.
+  let peopleSent = '';
+  function reportPeople() {
+    if (!summary.startsWith('call')) return;
+    const people = [];
+    for (const el of document.querySelectorAll('main [data-participant-id]')) {
+      const tile = el.closest('main > div');
+      const me = !tile || !(tile.getAttribute('style') || '').includes('left:');
+      // A shared screen has a tile of its own, which is not a person.
+      if (!me && tile.dataset.working !== 'person') continue;
+      const picture = el.querySelector('img[src*="googleusercontent.com"]');
+      const name = [...el.querySelectorAll('span.notranslate')].map((span) => span.textContent.trim()).find(Boolean);
+      const mark = [...el.querySelectorAll('[jsname="QgSmzd"]')].pop();
+      const speaking = me
+        ? voice > 0
+        : !!mark && [...mark.children].some((bar) => getComputedStyle(bar).animationName !== 'none');
+      people.push({ id: el.dataset.participantId, name: name || '', avatar: picture ? picture.src : '', speaking, me });
+    }
+    const state = JSON.stringify(people);
+    if (state !== peopleSent) {
+      peopleSent = state;
+      window.ipc.postMessage('people|' + state);
+    }
+  }
+
   window.__working = {
     setCustom(on) {
       custom = on;
@@ -777,6 +806,7 @@
       voice = level;
       report();
     }
+    reportPeople();
   }, 120);
 
   if (openMedia) {

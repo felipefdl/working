@@ -21,7 +21,9 @@ use gpui_webview::WebView;
 use serde::Deserialize;
 
 use crate::call_chat::{Chat, ChatMessage};
+use crate::call_people::{self, Person};
 use crate::chrome;
+use crate::images::Images;
 use crate::keys;
 #[cfg(target_os = "macos")]
 use crate::root::ShowMain;
@@ -31,7 +33,7 @@ use crate::session;
 use crate::settings::{CallAudio, Settings};
 use crate::theme::{self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, GREEN, HANGUP, MUTED, OFF_BG, TEXT, Tone, WHITE, rgb};
 
-use crate::ui::{Icon, icon, switch};
+use crate::ui::{Icon, avatar, icon, switch};
 use crate::webview;
 
 /// Meet supports Safari; the default agent of macOS's `WKWebView` has no browser name and gets the "unsupported"
@@ -45,6 +47,11 @@ const CONTROLS_HEIGHT: f32 = 68.0;
 /// The chat panel takes this share of the window's width, within these limits.
 const CHAT_SHARE: f32 = 0.3;
 const CHAT_WIDTH: std::ops::RangeInclusive<f32> = 240.0..=360.0;
+/// A person's picture in the top bar, and the room it takes with the glow around it while they speak.
+const PERSON_SIZE: f32 = 24.0;
+const PERSON_SLOT: f32 = 38.0;
+/// What the rest of the top bar takes of the window's width: the pictures get what is left.
+const PEOPLE_RESERVED: f32 = 600.0;
 /// The widest the control buttons get, side by side: what is left of the bar beside them can show a message.
 const CONTROLS_WIDTH: f32 = 460.0;
 /// A message's preview beside the controls needs at least this much room.
@@ -232,6 +239,10 @@ struct CallView {
   audio: CallAudio,
   /// How many of the chat's messages the panel has shown: the ones after them count on the chat button.
   chat_seen: usize,
+  /// Who is in the call and who is speaking, as the page last said.
+  people: Vec<Person>,
+  /// Redraws the bar when a person's picture arrives.
+  _images: Subscription,
   chat_scroll: ScrollHandle,
   draft: Entity<TextareaState>,
   /// The text on its way to Meet: the field keeps it until the page says it went.
@@ -327,6 +338,17 @@ impl CallView {
           }
           continue;
         }
+        if let Some(people) = report.strip_prefix("people|") {
+          if let Some(people) = call_people::parse(people) {
+            this
+              .update(cx, |this, cx| {
+                this.people = people;
+                cx.notify();
+              })
+              .ok();
+          }
+          continue;
+        }
         if let Some(chat) = report.strip_prefix("chat|") {
           if let Some(chat) = Chat::parse(chat) {
             cx.update(|window, cx| this.update(cx, |this, cx| this.on_chat(chat, window, cx)))
@@ -408,6 +430,8 @@ impl CallView {
     Self {
       focus,
       hint: None,
+      people: Vec::new(),
+      _images: cx.observe(&cx.global::<Images>().tick().clone(), |_, _, cx| cx.notify()),
       web: None,
       url: url.to_string(),
       code: code.into(),
@@ -1121,6 +1145,67 @@ impl CallView {
     )
   }
 
+  /// The people in the call as round pictures, in the room the top bar has left: as many as fit, then how many
+  /// more there are. It takes the bar's spare width, which pushes the buttons after it to the right.
+  fn people_row(&self, width: f32, cx: &App) -> Div {
+    let slots = ((width - PEOPLE_RESERVED) / PERSON_SLOT).max(0.) as usize;
+    let (shown, rest) = call_people::shown(self.people.len(), slots);
+    let images = cx.global::<Images>();
+    h_flex()
+      .flex_1()
+      .min_w_0()
+      .h_full()
+      .overflow_hidden()
+      .items_center()
+      .children(self.people.iter().take(shown).map(|person| Self::person(person, images, cx)))
+      .children((rest > 0).then(|| {
+        div()
+          .px_1()
+          .flex_shrink_0()
+          .text_size(px(12.))
+          .text_color(rgb(MUTED))
+          .child(format!("+{rest}"))
+      }))
+  }
+
+  /// One person's picture. While they speak it has a ring in the accent color and a glow that pulses around it.
+  fn person(person: &Person, images: &Images, cx: &App) -> Div {
+    let url = (!person.avatar.is_empty()).then_some(person.avatar.as_ref());
+    let ring = div()
+      .size(px(PERSON_SIZE + 6.))
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded_full()
+      .when(person.speaking, |ring| ring.bg(rgb(ACCENT)))
+      .child(
+        div()
+          .size(px(PERSON_SIZE + 2.))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_full()
+          .bg(rgb(BG))
+          .child(avatar(images, cx, url, None, &person.name, PERSON_SIZE)),
+      );
+    let glow = person.speaking.then(|| {
+      div().absolute().inset_0().rounded_full().bg(rgb(ACCENT)).with_animation(
+        ElementId::Name(format!("speaking-{}", person.id).into()),
+        Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+        |glow, delta| glow.opacity(0.3f32.mul_add((delta * std::f32::consts::PI).sin(), 0.1)),
+      )
+    });
+    div()
+      .relative()
+      .size(px(PERSON_SLOT))
+      .flex_shrink_0()
+      .flex()
+      .items_center()
+      .justify_center()
+      .children(glow)
+      .child(ring)
+  }
+
   /// The button that opens the main window again, only while it is closed: macOS keeps the app and the call going
   /// without it, and a click on the Dock icon then only brings this window forward. `labeled` is false where the
   /// bar has no room for the button's words; the icon alone then stands as tall as a line of them, so the button
@@ -1196,7 +1281,7 @@ impl Render for CallView {
           }))
           .child("WebUI"),
       )
-      .child(div().flex_1());
+      .child(self.people_row(width, cx));
     // Under this width the bar has no room for the button's words beside the others.
     #[cfg(target_os = "macos")]
     let bar = bar.children(Self::main_button(width >= 720., window, cx));

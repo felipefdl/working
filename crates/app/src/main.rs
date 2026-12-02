@@ -39,6 +39,8 @@ mod calendar_layout;
 mod call;
 #[cfg(not(target_os = "linux"))]
 mod call_chat;
+#[cfg(not(target_os = "linux"))]
+mod call_people;
 /// `WebKitGTK` as Fedora builds it has no WebRTC (`RTCPeerConnection` stays undefined with the setting on), so a
 /// call window could never join: on Linux a meeting opens in the default browser.
 #[cfg(target_os = "linux")]
@@ -317,6 +319,7 @@ fn main() {
     updater::start(cx);
 
     let images = Images::new(core.clone(), cx);
+    cx.set_global(images.clone());
     let store = cx.new(|_| Store::new(core.clone(), images));
     #[cfg(target_os = "macos")]
     let main_window = {
