@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use crate::model::{Chip, Span, SpanKind};
+use crate::model::{Chip, ChipKind, Span, SpanKind};
 
 /// A typed message with its markers read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,27 +37,124 @@ pub fn parse(text: &str, chips: &[Chip]) -> Parsed {
 }
 
 /// A sent message as it would be typed, for a composer that changes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+  /// The message with the markers of its formatting back in.
+  pub text: String,
+  /// The mentions of the message, at their places in `text`.
+  pub mentions: Vec<Span>,
+  /// The formatting no marker in `text` says, over the text of the message as it was: an underline, which has no
+  /// marker, and what `parse` would not read back (inside a word, or ending in white space). `reparse` puts it on
+  /// the changed message.
+  pub kept: Vec<Span>,
+}
+
+/// Writes the markers of `spans` back into `text`, a message that was sent: the reverse of `parse`.
 ///
-/// The answer is `text` with the markers of `spans` back in, and its mentions at their places in that text. It is
-/// the reverse of `parse` as far as the markers can say it: an underline has no marker and is lost, and so is
-/// formatting where `parse` would not read its markers back (inside a word, or ending in white space).
-pub fn as_typed(text: &str, spans: &[Span]) -> (String, Vec<Span>) {
+/// A marker goes in only where `parse` reads it back as the same formatting, so the composer never shows one that
+/// would be sent as a character.
+pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
+  let mentions: Vec<&Span> = spans
+    .iter()
+    .filter(|span| matches!(span.kind, SpanKind::Mention(_) | SpanKind::MentionAll))
+    .collect();
+  let whole = |span: &&Span| !span.range.is_empty() && text.get(span.range.clone()).is_some();
+  let (mut said, kept): (Vec<&Span>, Vec<&Span>) = spans
+    .iter()
+    .filter(|span| !matches!(span.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll))
+    .filter(whole)
+    .partition(|span| markers(&span.kind).is_some());
+  let mut kept: Vec<Span> = kept.into_iter().cloned().collect();
+  loop {
+    let (typed, moved) = write(text, &said, &mentions);
+    let chips: Vec<Chip> = moved
+      .iter()
+      .map(|span| Chip {
+        range: span.range.clone(),
+        kind: ChipKind::MentionAll,
+      })
+      .collect();
+    let read = parse(&typed, &chips);
+    // One at a time, from the start: a marker that stays a character moves everything after it.
+    let lost = said
+      .iter()
+      .enumerate()
+      .filter(|(_, span)| !read.spans.contains(span))
+      .min_by_key(|(_, span)| span.range.start)
+      .map(|(index, _)| index);
+    let Some(lost) = lost else {
+      return Typed { text: typed, mentions: moved, kept };
+    };
+    kept.push(said.remove(lost).clone());
+  }
+}
+
+/// Reads the changed text of a message that was sent, as `parse` does, and puts back the formatting of the message
+/// as it was (`old`, `spans`) that the markers could not say (`Typed::kept`), where its text was not changed.
+pub fn reparse(old: &str, spans: &[Span], text: &str, chips: &[Chip]) -> Parsed {
+  let mut parsed = parse(text, chips);
+  let kept = as_typed(old, spans).kept;
+  if kept.is_empty() {
+    return parsed;
+  }
+  // What changed lies between what the two texts start with and what they end with.
+  let new = parsed.text.as_str();
+  let start: usize = old
+    .chars()
+    .zip(new.chars())
+    .take_while(|(was, is)| was == is)
+    .map(|(was, _)| was.len_utf8())
+    .sum();
+  let tail: usize = old
+    .get(start..)
+    .unwrap_or_default()
+    .chars()
+    .rev()
+    .zip(new.get(start..).unwrap_or_default().chars().rev())
+    .take_while(|(was, is)| was == is)
+    .map(|(was, _)| was.len_utf8())
+    .sum();
+  let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+  // Formatting around the change goes on around it; formatting that reached into it stops at its edge.
+  parsed.spans.extend(kept.into_iter().filter_map(|span| {
+    let from = match span.range.start {
+      at if at < start => at,
+      at if at >= old_end => at - old_end + new_end,
+      _ => new_end,
+    };
+    let to = match span.range.end {
+      at if at > old_end => at - old_end + new_end,
+      at if at <= start => at,
+      _ => start,
+    };
+    (from < to).then_some(Span { range: from..to, kind: span.kind })
+  }));
+  parsed.spans.sort_by_key(|span| (span.range.start, span.range.end));
+  parsed
+}
+
+/// The markers that open and close a kind of formatting, when it has any.
+const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
+  match kind {
+    SpanKind::Bold => Some(("*", "*")),
+    SpanKind::Italic => Some(("_", "_")),
+    SpanKind::Strike => Some(("~", "~")),
+    SpanKind::Code => Some(("`", "`")),
+    SpanKind::CodeBlock => Some(("```\n", "\n```")),
+    SpanKind::ListItem => Some(("- ", "")),
+    SpanKind::Underline | SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => None,
+  }
+}
+
+/// `text` with the markers of `spans` in, and `mentions` at their places in it.
+fn write(text: &str, spans: &[&Span], mentions: &[&Span]) -> (String, Vec<Span>) {
   // Where a marker goes, whether it opens, its place among the ones at the same offset, and the marker.
   let mut marks = Vec::new();
   for (index, span) in spans.iter().enumerate() {
-    let (open, close) = match span.kind {
-      SpanKind::Bold => ("*", "*"),
-      SpanKind::Italic => ("_", "_"),
-      SpanKind::Strike => ("~", "~"),
-      SpanKind::Code => ("`", "`"),
-      SpanKind::CodeBlock => ("```\n", "\n```"),
-      SpanKind::ListItem => ("- ", ""),
-      SpanKind::Underline | SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => continue,
+    let Some((open, close)) = markers(&span.kind) else {
+      continue;
     };
     let size = span.range.len();
-    if size == 0 || text.get(span.range.clone()).is_none() {
-      continue;
-    }
     // The bullet starts its line; then the wider formatting opens first and closes last, and of two over the same
     // text the one that opens first closes last.
     let outer = if span.kind == SpanKind::ListItem {
@@ -83,9 +180,8 @@ pub fn as_typed(text: &str, spans: &[Span]) -> (String, Vec<Span>) {
     let before = |at: usize| at < until || (through && at == until);
     marks.iter().filter(|mark| before(mark.0)).map(|mark| mark.3.len()).sum()
   };
-  let mentions = spans
+  let mentions = mentions
     .iter()
-    .filter(|span| matches!(span.kind, SpanKind::Mention(_) | SpanKind::MentionAll))
     .map(|span| Span {
       range: span.range.start + added(span.range.start, true)..span.range.end + added(span.range.end, false),
       kind: span.kind.clone(),
@@ -464,18 +560,19 @@ const fn rank(kind: &SpanKind) -> u8 {
 mod tests {
   use std::ops::Range;
 
-  use super::{Parsed, as_typed, parse};
+  use super::{Parsed, as_typed, parse, reparse};
   use crate::convert::pending_spans;
-  use crate::model::SpanKind::{Bold, Code, CodeBlock, Italic, ListItem, Strike};
-  use crate::model::{Chip, ChipKind, SpanKind};
+  use crate::model::SpanKind::{Bold, Code, CodeBlock, Italic, ListItem, Strike, Underline};
+  use crate::model::{Chip, ChipKind, Span, SpanKind};
 
   /// Reads `typed`, writes the result back as typed text, and checks that it is `typed` again with its mentions.
   #[track_caller]
   fn round_trip(typed: &str, chips: &[Chip]) {
     let parsed = parse(typed, chips);
-    let (again, mentions) = as_typed(&parsed.text, &pending_spans(&parsed));
-    assert_eq!(again, typed);
-    let ranges: Vec<_> = mentions.into_iter().map(|span| span.range).collect();
+    let again = as_typed(&parsed.text, &pending_spans(&parsed));
+    assert_eq!(again.text, typed);
+    assert_eq!(again.kept, [], "every marker of {typed:?} says its formatting");
+    let ranges: Vec<_> = again.mentions.into_iter().map(|span| span.range).collect();
     let chips: Vec<_> = chips.iter().map(|chip| chip.range.clone()).collect();
     assert_eq!(ranges, chips, "the mentions of {typed:?}");
   }
@@ -491,6 +588,44 @@ mod tests {
     let first = mention(typed, "@Riley Brooks");
     let second = Chip { range: 28..41, kind: first.kind.clone() };
     round_trip(typed, &[first, second]);
+  }
+
+  #[test]
+  fn formatting_no_marker_says_gets_no_marker() {
+    let spans = [
+      Span { range: 0..3, kind: Bold },
+      Span { range: 6..9, kind: Italic },
+      Span { range: 14..18, kind: Underline },
+      Span { range: 19..24, kind: Strike },
+    ];
+    let typed = as_typed("say unbelief. Read this ", &spans);
+    assert_eq!(typed.text, "*say* unbelief. Read this ");
+    let kept: Vec<_> = typed.kept.iter().map(|span| span.kind.clone()).collect();
+    assert_eq!(kept, [Underline, Italic, Strike]);
+  }
+
+  #[test]
+  fn a_change_keeps_the_formatting_no_marker_says() {
+    let old = "see the docs now";
+    let spans = [Span { range: 8..12, kind: Underline }];
+    let after = |typed: &str| {
+      let parsed = reparse(old, &spans, typed, &[]);
+      marked(&parsed)
+        .into_iter()
+        .map(|(text, kind)| (text.to_string(), kind))
+        .collect::<Vec<_>>()
+    };
+    let (bold, underline) = (
+      |text: &str| (text.to_string(), Bold),
+      |text: &str| (text.to_string(), Underline),
+    );
+    assert_eq!(after("see the docs now"), [underline("docs")]);
+    assert_eq!(after("*see* the docs right now"), [bold("see"), underline("docs")]);
+    assert_eq!(after("please see the docs now"), [underline("docs")]);
+    assert_eq!(after("see the do-cs now"), [underline("do-cs")]);
+    assert_eq!(after("see the docket now"), [underline("doc")]);
+    assert_eq!(after("see the manual now"), []);
+    assert_eq!(after("gone"), []);
   }
 
   fn covered<'a>(text: &'a str, range: &Range<usize>) -> &'a str {

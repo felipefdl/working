@@ -1857,7 +1857,7 @@ impl Engine {
             *bot = *bot || users.get(user_id.as_str()).is_some_and(|user| user.is_bot);
           }
         }
-        let typed = markup::parse(&text, &chips);
+        let typed = markup::reparse(&original.text, &original.spans, &text, &chips);
         // Shown at once; the server's answer brings the final message, a failure puts the old one back.
         let mut edited = (*original).clone();
         edited.text.clone_from(&typed.text);

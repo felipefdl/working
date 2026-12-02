@@ -1383,8 +1383,9 @@ impl ConversationView {
           in_thread,
         });
         // The composer holds the message as it would be typed: the core reads the markers again when it is sent.
-        let (text, mentions) = gchat_core::as_typed(&message.text, &message.spans);
-        let mentions = completion::mentions(&text, &mentions);
+        let typed = gchat_core::as_typed(&message.text, &message.spans);
+        let text = typed.text;
+        let mentions = completion::mentions(&text, &typed.mentions);
         composer.update(cx, |state, cx| {
           state.set_value(text, window, cx);
           for (range, token) in mentions {

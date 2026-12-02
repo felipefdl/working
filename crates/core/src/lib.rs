@@ -27,7 +27,7 @@ pub use calendar::{EVENT_COLORS, boundary_date, local_instant, local_midnight, l
 pub use engine::device_time_zone;
 pub use http::SessionCookie;
 pub use mail::{image_addresses, image_type, reply_recipients};
-pub use markup::as_typed;
+pub use markup::{Typed, as_typed};
 pub use model::*;
 pub use paths::{cache_dir, config_dir, scratch_dir, write_private};
 #[cfg(target_os = "windows")]

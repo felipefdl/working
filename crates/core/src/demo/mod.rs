@@ -927,8 +927,8 @@ impl Demo {
   }
 
   fn edit(&mut self, group: &GroupId, message_id: &str, text: &str, chips: &[Chip]) {
-    let typed = crate::markup::parse(text, chips);
     self.change_message(group, message_id, |message| {
+      let typed = crate::markup::reparse(&message.text, &message.spans, text, chips);
       message.spans = crate::convert::pending_spans(&typed);
       message.text = typed.text;
       message.edited = true;
