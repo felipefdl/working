@@ -100,6 +100,7 @@
   let sent = '';
   let summary = '';
   let tilesSeen = '';
+  let micSeen = '';
   let chatSent = '';
   let chatNudged = 0;
   // How loud the microphone is right now, 0 (silent or muted) to 4: the app draws it on its mic button, in
@@ -121,6 +122,19 @@
   const byText = (pattern) => [...document.querySelectorAll('button')].find((b) => pattern.test(b.textContent.trim()));
   // A device toggle is on exactly when its label offers to turn it off; a missing device reads as unknown.
   const isOn = (el) => (!el ? '-' : /^turn off/i.test(label(el)) ? '1' : /^turn on/i.test(label(el)) ? '0' : '-');
+  // Meet's microphone button reads "Microphone problem" once Meet has lost its microphone and sees none in its
+  // place, as when one is unplugged in a call: everyone sees the user as muted. A click on the button then only
+  // opens a note, and leaves the button reading "Turn off microphone" with still no microphone, so it is never
+  // clicked in that state. Meet looks for a microphone again when the devices change, and only then: it does not
+  // notice the one a line opened since, so it is told they changed (`nudgeMic`).
+  const micLost = () => /^microphone problem/i.test(label(mic()));
+  // The microphone as the app's button shows it: one Meet lost is off.
+  const micState = () => (micLost() ? '0' : isOn(mic()));
+  let micNudged = 0;
+  const nudgeMic = () => {
+    micNudged = Date.now();
+    if (navigator.mediaDevices) navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+  };
   const click = (el) => el && el.click();
   const stopPresenting = () => byText(/^Stop presenting$/);
   // Meet's chat lives in its side panel, which stays in the page once it has been opened.
@@ -217,8 +231,17 @@
     const raised = /^lower hand/i.test(label(hand())) ? '1' : '0';
     const camera = !cam() ? '-' : cameraAllowed && isOn(cam()) === '1' ? '1' : '0';
     const presenting = sharing ? '1' : '0';
-    summary = [phase, isOn(mic()), camera, raised, custom ? '1' : '0', presenting].join('|');
+    summary = [phase, micState(), camera, raised, custom ? '1' : '0', presenting].join('|');
     report();
+    if (phase === 'call' && micLost() && Date.now() - micNudged > 3000) nudgeMic();
+    if (window.__workingTrace) {
+      const button = mic();
+      const seen = `${label(button)}|${button ? button.dataset.isMuted : ''}`;
+      if (seen !== micSeen) {
+        micSeen = seen;
+        window.ipc.postMessage('stats|' + JSON.stringify({ micButton: seen }));
+      }
+    }
 
     // The app's chat panel shows what Meet's own holds, so Meet's is kept open behind the tiles: it is where
     // the messages are, and an open panel is what Meet keeps up to date.
@@ -319,7 +342,7 @@
       custom = on;
       tick();
     },
-    toggleMic: () => click(mic()),
+    toggleMic: () => (micLost() ? nudgeMic() : click(mic())),
     // The camera's master switch. Turning it on makes Meet ask for the camera again, this time for real.
     setCamera(on) {
       cameraAllowed = on;
@@ -624,8 +647,17 @@
     line.source = audioContext.createMediaStreamSource(new MediaStream([real]));
     line.source.connect(line.rides ? line.gain : line.out);
     line.source.connect(line.analyser);
-    // Unplugged: the line goes on with a microphone that is left.
-    real.addEventListener('ended', () => line.real === real && refeedLine(line));
+    // Unplugged: the line goes on with a microphone that is left. One that ends as soon as it opens, or comes
+    // already ended (and then never says so), is opened again after a pause that doubles up to 8 seconds, not at
+    // once and without end: WebKit ends a capture that starts too soon after the last one.
+    const fedAt = Date.now();
+    const again = () => {
+      if (line.real !== real) return;
+      line.pause = Date.now() - fedAt < 2000 ? Math.min(8000, (line.pause || 500) * 2) : 0;
+      setTimeout(() => line.real === real && refeedLine(line), line.pause);
+    };
+    real.addEventListener('ended', again);
+    if (real.readyState === 'ended') again();
     if (!window.__workingTrace) return;
     for (const step of ['mute', 'unmute', 'ended']) real.addEventListener(step, () => traceMic(step, line));
     traceMic('fed', line);
