@@ -2,6 +2,11 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.19.1 - 2026-12-02
+
+- **A call's microphone after it is unplugged.** When the microphone in use was unplugged during a Meet call, the microphone button could keep showing it as on while nobody heard you, and pressing the button did nothing. The button now shows the microphone as off, and the app asks Meet to use another microphone, by itself and when you press the button.
+- On Windows, an email scrolled partly out of the Mail reading pane no longer draws over the thread's subject, the Mail toolbar, and the top of the window.
+
 ## 0.19.0 - 2026-12-02
 
 - **A menu on the conversation's title.** Click the title of a conversation to search in it, see its members, add people, name a group chat, start a new chat with the same person, turn history on or off, copy its link, and reach what the right-click menu of the list already had: mark as unread, pin, mute, notifications, leave, hide, block, and delete.
