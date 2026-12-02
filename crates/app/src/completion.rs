@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gchat_core::{Chip, ChipKind, SlashCommand, User};
+use gchat_core::{Chip, ChipKind, SlashCommand, Span, SpanKind, User};
 use gpui_kit::component::input::{InlineToken, InlineTokenSpan, InputContent};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -186,6 +186,23 @@ fn chip_kind(token: &InlineToken) -> Option<ChipKind> {
   }
 }
 
+/// The chips to put back in a composer that changes a sent message: one over each mention in `spans`, the
+/// formatting of the message `text` has. The spans do not say who is an app; the core does when the change is sent.
+pub fn mentions(text: &str, spans: &[Span]) -> Vec<(Range<usize>, InlineToken)> {
+  spans
+    .iter()
+    .filter_map(|span| {
+      let id = match &span.kind {
+        SpanKind::Mention(user_id) => format!("user:{user_id}"),
+        SpanKind::MentionAll => "all".to_string(),
+        _ => return None,
+      };
+      let covered = text.get(span.range.clone()).filter(|covered| !covered.is_empty())?;
+      Some((span.range.clone(), InlineToken::new(id, covered.to_string())))
+    })
+    .collect()
+}
+
 /// Where the chips of a draft land in its rewrite: each at the first place after the previous one where its text
 /// still appears. Chips whose text the rewrite changed are dropped.
 pub fn reattach(text: &str, tokens: &[InlineTokenSpan]) -> Vec<(Range<usize>, InlineToken)> {
@@ -270,10 +287,10 @@ impl Menu {
 
 #[cfg(test)]
 mod tests {
-  use gchat_core::{Chip, ChipKind, SlashCommand, User};
+  use gchat_core::{Chip, ChipKind, SlashCommand, Span, SpanKind, User};
   use gpui_kit::component::input::{InlineToken, InputContent};
 
-  use super::{Item, Member, Trigger, find, items, message, reattach};
+  use super::{Item, Member, Trigger, find, items, mentions, message, reattach};
 
   fn user(id: &str, name: &str, email: &str) -> User {
     User {
@@ -392,5 +409,39 @@ mod tests {
     let placed = reattach("Hello @Avery, and @Avery again", content.tokens());
     let ranges: Vec<_> = placed.into_iter().map(|(range, _)| range).collect();
     assert_eq!(ranges, [6..12, 18..24]);
+  }
+
+  #[test]
+  fn a_sent_message_gives_its_mentions_back_as_chips() {
+    let text = "ask @Riley Brooks and @all";
+    let spans = [
+      Span { range: 0..3, kind: SpanKind::Bold },
+      Span {
+        range: 4..17,
+        kind: SpanKind::Mention("7".into()),
+      },
+      Span {
+        range: 22..26,
+        kind: SpanKind::MentionAll,
+      },
+    ];
+    let mut content = InputContent::new(text);
+    for (range, token) in mentions(text, &spans) {
+      content = content.with_token(range, token).unwrap_or_else(|_| InputContent::new(""));
+    }
+    let (_, chips) = message(&content);
+    assert_eq!(
+      chips,
+      [
+        Chip {
+          range: 4..17,
+          kind: ChipKind::Mention { user_id: "7".into(), bot: false }
+        },
+        Chip {
+          range: 22..26,
+          kind: ChipKind::MentionAll
+        },
+      ]
+    );
   }
 }

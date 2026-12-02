@@ -1843,14 +1843,21 @@ impl Engine {
           engine.report(result);
         });
       },
-      Command::Edit { group, message_id, text } => {
+      Command::Edit { group, message_id, text, mut chips } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the message was not edited.".into()));
         }
         let Some(original) = self.held(&group, &message_id) else {
           return;
         };
-        let typed = markup::parse(&text, &[]);
+        // A composer refills the mentions of the message from its spans, which do not say who is an app.
+        let users = self.users();
+        for chip in &mut chips {
+          if let crate::model::ChipKind::Mention { user_id, bot } = &mut chip.kind {
+            *bot = *bot || users.get(user_id.as_str()).is_some_and(|user| user.is_bot);
+          }
+        }
+        let typed = markup::parse(&text, &chips);
         // Shown at once; the server's answer brings the final message, a failure puts the old one back.
         let mut edited = (*original).clone();
         edited.text.clone_from(&typed.text);
@@ -1858,10 +1865,12 @@ impl Engine {
         edited.edited = true;
         self.upsert_message(Arc::new(edited), None);
         tokio::spawn(async move {
+          let mut annotations = convert::chip_annotations(&typed.text, &typed.chips);
+          annotations.extend(convert::format_annotations(&typed.text, &typed.spans));
           let request = proto::EditMessageRequest {
             request_header: Some(request_header()),
             id: Some(proto_message_id(&group, &original.topic_id, &original.id)),
-            annotations: convert::format_annotations(&typed.text, &typed.spans),
+            annotations,
             text_body: Some(typed.text),
             message_info: Some(proto::MessageInfo {
               accept_format_annotations: Some(true),

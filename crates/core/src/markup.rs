@@ -36,6 +36,64 @@ pub fn parse(text: &str, chips: &[Chip]) -> Parsed {
   scan.finish(&chips)
 }
 
+/// A sent message as it would be typed, for a composer that changes it.
+///
+/// The answer is `text` with the markers of `spans` back in, and its mentions at their places in that text. It is
+/// the reverse of `parse` as far as the markers can say it: an underline has no marker and is lost, and so is
+/// formatting where `parse` would not read its markers back (inside a word, or ending in white space).
+pub fn as_typed(text: &str, spans: &[Span]) -> (String, Vec<Span>) {
+  // Where a marker goes, whether it opens, its place among the ones at the same offset, and the marker.
+  let mut marks = Vec::new();
+  for (index, span) in spans.iter().enumerate() {
+    let (open, close) = match span.kind {
+      SpanKind::Bold => ("*", "*"),
+      SpanKind::Italic => ("_", "_"),
+      SpanKind::Strike => ("~", "~"),
+      SpanKind::Code => ("`", "`"),
+      SpanKind::CodeBlock => ("```\n", "\n```"),
+      SpanKind::ListItem => ("- ", ""),
+      SpanKind::Underline | SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => continue,
+    };
+    let size = span.range.len();
+    if size == 0 || text.get(span.range.clone()).is_none() {
+      continue;
+    }
+    // The bullet starts its line; then the wider formatting opens first and closes last, and of two over the same
+    // text the one that opens first closes last.
+    let outer = if span.kind == SpanKind::ListItem {
+      (0, 0)
+    } else {
+      (usize::MAX - size, index)
+    };
+    marks.push((span.range.start, true, outer, open));
+    marks.push((span.range.end, false, (size, usize::MAX - index), close));
+  }
+  // At one offset, what ends there closes before what starts there opens.
+  marks.sort_by_key(|&(at, opens, place, _)| (at, opens, place));
+  let mut typed = String::with_capacity(text.len() + marks.iter().map(|mark| mark.3.len()).sum::<usize>());
+  let mut from = 0;
+  for &(at, _, _, marker) in &marks {
+    typed.push_str(text.get(from..at).unwrap_or_default());
+    typed.push_str(marker);
+    from = at;
+  }
+  typed.push_str(text.get(from..).unwrap_or_default());
+  // A mention stays inside the markers at its ends: those at its start come before it, those at its end after.
+  let added = |until: usize, through: bool| -> usize {
+    let before = |at: usize| at < until || (through && at == until);
+    marks.iter().filter(|mark| before(mark.0)).map(|mark| mark.3.len()).sum()
+  };
+  let mentions = spans
+    .iter()
+    .filter(|span| matches!(span.kind, SpanKind::Mention(_) | SpanKind::MentionAll))
+    .map(|span| Span {
+      range: span.range.start + added(span.range.start, true)..span.range.end + added(span.range.end, false),
+      kind: span.kind.clone(),
+    })
+    .collect();
+  (typed, mentions)
+}
+
 /// One character of the typed text.
 struct Cell {
   /// Byte offset in the typed text.
@@ -406,9 +464,34 @@ const fn rank(kind: &SpanKind) -> u8 {
 mod tests {
   use std::ops::Range;
 
-  use super::{Parsed, parse};
+  use super::{Parsed, as_typed, parse};
+  use crate::convert::pending_spans;
   use crate::model::SpanKind::{Bold, Code, CodeBlock, Italic, ListItem, Strike};
   use crate::model::{Chip, ChipKind, SpanKind};
+
+  /// Reads `typed`, writes the result back as typed text, and checks that it is `typed` again with its mentions.
+  #[track_caller]
+  fn round_trip(typed: &str, chips: &[Chip]) {
+    let parsed = parse(typed, chips);
+    let (again, mentions) = as_typed(&parsed.text, &pending_spans(&parsed));
+    assert_eq!(again, typed);
+    let ranges: Vec<_> = mentions.into_iter().map(|span| span.range).collect();
+    let chips: Vec<_> = chips.iter().map(|chip| chip.range.clone()).collect();
+    assert_eq!(ranges, chips, "the mentions of {typed:?}");
+  }
+
+  #[test]
+  fn a_sent_message_reads_as_it_was_typed() {
+    round_trip("plain", &[]);
+    round_trip("*bold* _italic_ ~strike~ `code`", &[]);
+    round_trip("*_both_*", &[]);
+    round_trip("- one\n- *two*\nafter", &[]);
+    round_trip("see\n```\nlet a = 1;\n*not bold*\n```", &[]);
+    let typed = "hi *@Riley Brooks* and _ask @Riley Brooks_";
+    let first = mention(typed, "@Riley Brooks");
+    let second = Chip { range: 28..41, kind: first.kind.clone() };
+    round_trip(typed, &[first, second]);
+  }
 
   fn covered<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
     text.get(range.clone()).expect("a range inside the text, on char boundaries")

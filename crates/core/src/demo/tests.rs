@@ -473,6 +473,7 @@ fn react_star_edit_delete_and_read() {
     group: group.clone(),
     message_id: first.id.clone(),
     text: "Changed".into(),
+    chips: Vec::new(),
   });
   assert!(
     demo
@@ -499,6 +500,7 @@ fn edited_markers_become_formatting() {
     group: group.clone(),
     message_id: first.id.clone(),
     text: "~old~ and `new`\n- one\n- two".into(),
+    chips: Vec::new(),
   });
   let held = demo.held(&group, &first.id).unwrap();
   assert_eq!(held.text, "old and new\none\ntwo");
@@ -509,6 +511,31 @@ fn edited_markers_become_formatting() {
       ("new", SpanKind::Code),
       ("one", SpanKind::ListItem),
       ("two", SpanKind::ListItem)
+    ]
+  );
+}
+
+#[test]
+fn an_edit_keeps_its_mentions() {
+  let (mut demo, _events) = demo();
+  let group = GroupId::Dm("demo-jordan-dm".into());
+  let first = demo.messages(&group).first().unwrap().clone();
+  demo.handle(Command::Edit {
+    group: group.clone(),
+    message_id: first.id.clone(),
+    text: "*ask* @Riley Brooks".into(),
+    chips: vec![Chip {
+      range: 6..19,
+      kind: ChipKind::Mention { user_id: "demo-riley".into(), bot: false },
+    }],
+  });
+  let held = demo.held(&group, &first.id).unwrap();
+  assert_eq!(held.text, "ask @Riley Brooks");
+  assert_eq!(
+    marked(&held),
+    [
+      ("ask", SpanKind::Bold),
+      ("@Riley Brooks", SpanKind::Mention("demo-riley".into()))
     ]
   );
 }

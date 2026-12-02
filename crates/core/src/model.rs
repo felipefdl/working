@@ -1414,6 +1414,8 @@ pub enum Command {
     message_id: String,
     /// New body.
     text: String,
+    /// Mentions in `text`.
+    chips: Vec<Chip>,
   },
   /// Deletes one of the user's own messages.
   Delete {

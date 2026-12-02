@@ -1271,6 +1271,7 @@ impl ConversationView {
         group,
         message_id: editing.message_id,
         text,
+        chips,
       });
     } else {
       // A new message belongs at the end: leave a window around a search hit first.
@@ -1381,9 +1382,14 @@ impl ConversationView {
           message_id: message.id.clone(),
           in_thread,
         });
-        let text = message.text.clone();
+        // The composer holds the message as it would be typed: the core reads the markers again when it is sent.
+        let (text, mentions) = gchat_core::as_typed(&message.text, &message.spans);
+        let mentions = completion::mentions(&text, &mentions);
         composer.update(cx, |state, cx| {
           state.set_value(text, window, cx);
+          for (range, token) in mentions {
+            state.replace_range_with_token(range, token, window, cx).ok();
+          }
           // A multi-line value puts the caret at the start; editing goes on from the end.
           let end = state.text().offset_to_position(state.text().len());
           state.set_cursor_position(end, window, cx);
@@ -1602,6 +1608,7 @@ impl ConversationView {
         group,
         message_id: editing.message_id,
         text,
+        chips,
       });
     } else {
       let files = std::mem::take(&mut thread.files);

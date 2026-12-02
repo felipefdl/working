@@ -305,7 +305,7 @@ impl Demo {
       },
       Command::StartMeet(group) => self.start_meet(&group),
       Command::CreateMeeting => self.create_meeting(),
-      Command::Edit { group, message_id, text } => self.edit(&group, &message_id, &text),
+      Command::Edit { group, message_id, text, chips } => self.edit(&group, &message_id, &text, &chips),
       Command::Delete { group, message_id } => self.delete(&group, &message_id),
       Command::MarkRead(group) => self.mark_read(&group),
       Command::MarkUnread(group) => self.mark_unread(&group),
@@ -926,8 +926,8 @@ impl Demo {
     self.answer(&group, &topic, in_thread, &text, &typed.chips);
   }
 
-  fn edit(&mut self, group: &GroupId, message_id: &str, text: &str) {
-    let typed = crate::markup::parse(text, &[]);
+  fn edit(&mut self, group: &GroupId, message_id: &str, text: &str, chips: &[Chip]) {
+    let typed = crate::markup::parse(text, chips);
     self.change_message(group, message_id, |message| {
       message.spans = crate::convert::pending_spans(&typed);
       message.text = typed.text;
