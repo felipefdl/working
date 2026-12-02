@@ -9,17 +9,17 @@
   clippy::indexing_slicing,
   clippy::option_if_let_else,
   clippy::unnecessary_wraps,
-  reason = "protobuf i32 enums, UTF-16 offsets, and static regexes"
+  reason = "protobuf i32 enums and UTF-16 offsets"
 )]
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::LazyLock;
 
 use crate::markup::Parsed;
 use crate::model::{
   Attachment, AttachmentKind, Card, CardAction, CardButton, CardLine, CardSection, Chip, ChipKind, Group, GroupId,
-  GroupKind, Message, Notify, Placement, Quote, Reaction, ReadReceipt, SlashCommand, Snippet, Span, SpanKind, User,
+  GroupKind, Message, Notify, Placement, Quote, Reaction, ReadReceipt, SectionId, SidebarSection, SlashCommand,
+  Snippet, Span, SpanKind, User,
 };
 use crate::proto;
 
@@ -106,14 +106,19 @@ pub fn is_member(item: &proto::WorldItemLite) -> bool {
 }
 
 /// The custom section label key of the Meetings section.
-const MEETING_SECTION: &str = "predefined_meeting_chat";
+pub const MEETING_SECTION: &str = "predefined_meeting_chat";
 
-pub fn group(
-  item: &proto::WorldItemLite,
-  me: &str,
-  users: &Users,
-  sections: &HashMap<String, String>,
-) -> Option<Group> {
+/// The id of the user's section a conversation is in: the key of its first `CUSTOM_SECTION` label.
+pub fn section_key(item: &proto::WorldItemLite) -> Option<&str> {
+  item
+    .read_state
+    .iter()
+    .flat_map(|state| &state.group_label_id)
+    .filter(|label| label.group_label_type == Some(proto::group_label_id::GroupLabelType::CustomSection as i32))
+    .find_map(|label| label.label_secondary_key.as_deref())
+}
+
+pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Roster]) -> Option<Group> {
   use proto::SharedAttributeCheckerGroupType as Type;
   let id = group_id(item.group_id.as_ref()?)?;
   let room_name = item.room_name.clone().unwrap_or_default();
@@ -199,20 +204,23 @@ pub fn group(
     settings.state == Some(proto::group_notification_settings::GroupNotificationState::Muted as i32)
       || settings.mute.as_ref().and_then(|mute| mute.state) == Some(proto::group_mute_setting::MuteState::Muted as i32)
   });
-  let placement = state
-    .into_iter()
-    .flat_map(|state| &state.group_label_id)
-    .filter(|label| label.group_label_type == Some(proto::group_label_id::GroupLabelType::CustomSection as i32))
-    .filter_map(|label| label.label_secondary_key.as_deref())
-    .map(|key| match key {
-      MEETING_SECTION => Placement::Meeting,
-      id => Placement::Custom {
+  let placement = match section_key(item) {
+    None => Placement::ByKind,
+    Some(MEETING_SECTION) => Placement::Meeting,
+    Some(id) => match section_name(sidebar, id) {
+      Some(name) => Placement::Custom {
         id: id.to_string(),
-        name: sections.get(id).cloned().unwrap_or_else(|| "Section".into()),
+        name: name.to_string(),
       },
-    })
-    .next()
-    .unwrap_or_default();
+      // Before the sidebar is read, the section is named for what it is; once read, a section it does not list is
+      // gone, and the conversation is back in the section of its kind.
+      None if sidebar.is_empty() => Placement::Custom {
+        id: id.to_string(),
+        name: "Section".into(),
+      },
+      None => Placement::ByKind,
+    },
+  };
   Some(Group {
     id,
     kind,
@@ -266,30 +274,107 @@ pub const fn room_state(notify: Notify) -> i32 {
   }
 }
 
-/// Names of the user's own sidebar sections, read from the data embedded in the web app's page. Each section
-/// there starts with `[[13,"<id>"` and ends with `["<name>",n,null,[..],n,null,n],[]]`.
-pub fn section_names(page: &str) -> HashMap<String, String> {
-  static HEAD: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r#"\[\[13,"(-?\d+)""#).expect("valid pattern"));
-  static TAIL: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r#"\["((?:[^"\\]|\\.)*)",\d+,null,\[[\d,]*\],\d+,null,\d+\],\[[^\]]*\]\]"#)
-      .expect("valid pattern")
-  });
-  let (head, tail) = (&*HEAD, &*TAIL);
-  let mut names = HashMap::new();
-  for section in head.captures_iter(page) {
-    let start = section.get(0).map_or(0, |found| found.end());
-    let Some(name) = tail.captures(&page[start..]).and_then(|found| found.get(1)) else {
-      continue;
-    };
-    let Ok(name) = serde_json::from_str::<String>(&format!("\"{}\"", name.as_str())) else {
-      continue;
-    };
-    if !name.is_empty() {
-      names.entry(section[1].to_string()).or_insert(name);
+/// One section of the Google Chat sidebar, a roster section on the wire. The server keeps every section here, in
+/// the user's order, including the ones the app does not list (the pinned conversations, Meetings), since a move
+/// counts positions among all of them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Roster {
+  /// The roster section type: `ROSTER_DMS`, `ROSTER_SPACES`, `ROSTER_CUSTOM`, `ROSTER_APPS`, or 5, the pinned
+  /// conversations.
+  pub kind: i64,
+  /// A custom section's id, the key its conversations' `CUSTOM_SECTION` labels carry; empty for a built-in one.
+  pub key: String,
+  /// The user's name for a custom section; empty for a built-in one.
+  pub name: String,
+  /// Its place in the sidebar, from 0 at the top.
+  pub order: i64,
+}
+
+/// Roster section types, as the web client's code numbers them.
+pub const ROSTER_DMS: i64 = 1;
+pub const ROSTER_SPACES: i64 = 2;
+pub const ROSTER_CUSTOM: i64 = 3;
+pub const ROSTER_APPS: i64 = 4;
+
+impl Roster {
+  /// The section as the app knows it; `None` for the ones it does not list: the pinned conversations, and the
+  /// predefined custom sections (Meetings, whose conversations carry `Placement::Meeting`, and its like).
+  pub fn section_id(&self) -> Option<SectionId> {
+    match self.kind {
+      ROSTER_DMS => Some(SectionId::Dms),
+      ROSTER_SPACES => Some(SectionId::Spaces),
+      ROSTER_APPS => Some(SectionId::Apps),
+      ROSTER_CUSTOM if !self.key.is_empty() && !self.key.starts_with("predefined_") => {
+        Some(SectionId::Custom(self.key.clone()))
+      },
+      _ => None,
     }
   }
-  names
+
+  /// The section's id in positional JSON: `[type, <label>, "<key>"]`, the label a custom section's
+  /// `GroupLabelId` (`[4, "<key>"]`).
+  pub fn wire_id(&self) -> serde_json::Value {
+    let label = if self.kind == ROSTER_CUSTOM {
+      serde_json::json!([proto::group_label_id::GroupLabelType::CustomSection as i32, self.key])
+    } else {
+      serde_json::Value::Null
+    };
+    serde_json::json!([self.kind, label, self.key])
+  }
+}
+
+/// The name of the user's own section `id`, as the sidebar last read names it.
+pub fn section_name<'a>(sidebar: &'a [Roster], id: &str) -> Option<&'a str> {
+  sidebar
+    .iter()
+    .find(|section| section.kind == ROSTER_CUSTOM && section.key == id)
+    .map(|section| section.name.as_str())
+}
+
+/// The sections the app lists, in the user's order.
+pub fn listed_sections(sidebar: &[Roster]) -> Vec<SidebarSection> {
+  sidebar
+    .iter()
+    .filter_map(|section| {
+      let id = section.section_id()?;
+      let name = if matches!(id, SectionId::Custom(_)) {
+        section.name.clone()
+      } else {
+        String::new()
+      };
+      Some(SidebarSection { id, name })
+    })
+    .collect()
+}
+
+/// The sidebar in the user's order, from a positional-JSON `paginated_world` answer to a section request with
+/// `fetch_roster_sections`: the first world section response (`[0][1][0]`) lists every roster section at `[9]`, each
+/// entry `[…, <section>, …]` with the section `[<id>, "<sort order>", "<name>", …]`. `None` when the answer has no
+/// such list.
+pub fn sidebar(answer: &serde_json::Value) -> Option<Vec<Roster>> {
+  let mut sections: Vec<Roster> = answer
+    .get(0)?
+    .get(1)?
+    .as_array()?
+    .iter()
+    .find_map(|response| response.get(9)?.as_array())?
+    .iter()
+    .map(|entry| {
+      let section = entry.get(1)?;
+      let id = section.get(0)?;
+      let kind = id.get(0)?.as_i64()?;
+      let key = id.get(2).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+      let order = section.get(1)?.as_str()?.parse().ok()?;
+      let name = section
+        .get(2)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+      Some(Roster { kind, key, name, order })
+    })
+    .collect::<Option<_>>()?;
+  sections.sort_by_key(|section| section.order);
+  Some(sections)
 }
 
 /// A person's id, name, and avatar: the profile the wire carries, else the one `users` already knows.
@@ -1036,16 +1121,110 @@ pub fn emoji_text(emoji: &proto::Emoji) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-  use std::collections::HashMap;
 
   use super::{
     Users, Utf16Index, absolute, annotations, emoji_text, format_annotations, group, group_id, is_member,
-    merge_receipts, message, notify, pending_spans, proto_group_id, read_receipts, room_state, strip_tags, user,
-    with_links,
+    listed_sections, merge_receipts, message, notify, pending_spans, proto_group_id, read_receipts, room_state,
+    sidebar, strip_tags, user, with_links,
   };
   use crate::markup::parse;
-  use crate::model::{Chip, ChipKind, GroupId, Notify, ReadReceipt, Span, SpanKind, User};
+  use crate::model::{Chip, ChipKind, GroupId, Notify, ReadReceipt, SectionId, Span, SpanKind, User};
   use crate::proto;
+
+  /// A `paginated_world` answer with `fetch_roster_sections`, as the server sends it: entries out of order, the
+  /// pinned conversations (5) and Meetings among them.
+  fn roster_answer() -> serde_json::Value {
+    serde_json::json!([[
+      "dfe.w.pwr",
+      [[
+        "dfe.w.wsr",
+        null,
+        null,
+        "1",
+        [],
+        true,
+        "token",
+        null,
+        null,
+        [
+          [
+            null,
+            [[2, [0, ""], ""], "4", "", false, false, 23, null, null, null, [1], 0],
+            null,
+            false
+          ],
+          [
+            null,
+            [[5, [0, ""], ""], "0", "", false, false, 0, null, null, null, null, 0],
+            null,
+            false
+          ],
+          [
+            "token",
+            [
+              [3, [4, "-17"], "-17"],
+              "1",
+              "Clients",
+              false,
+              false,
+              15,
+              null,
+              null,
+              null,
+              [1],
+              15
+            ],
+            [],
+            true
+          ],
+          [
+            null,
+            [[1, [0, ""], ""], "2", "", false, false, 15, null, null, null, [1], 15],
+            null,
+            false
+          ],
+          [
+            null,
+            [[4, [0, ""], ""], "3", "", false, false, 0, null, null, null, [1], 0],
+            null,
+            false
+          ],
+          [
+            "token",
+            [[3, [4, "predefined_meeting_chat"], "predefined_meeting_chat"], "5", "Meetings"],
+            [],
+            true
+          ]
+        ]
+      ]]
+    ]])
+  }
+
+  #[test]
+  fn the_sidebar_lists_its_sections_in_order_without_pins_or_meetings() {
+    let held = sidebar(&roster_answer()).expect("a sidebar");
+    assert_eq!(held.iter().map(|section| section.order).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    let listed = listed_sections(&held);
+    assert_eq!(
+      listed
+        .iter()
+        .map(|section| (&section.id, section.name.as_str()))
+        .collect::<Vec<_>>(),
+      [
+        (&SectionId::Custom("-17".into()), "Clients"),
+        (&SectionId::Dms, ""),
+        (&SectionId::Apps, ""),
+        (&SectionId::Spaces, ""),
+      ]
+    );
+    assert_eq!(held[1].wire_id(), serde_json::json!([3, [4, "-17"], "-17"]));
+    assert_eq!(held[2].wire_id(), serde_json::json!([1, null, ""]));
+  }
+
+  #[test]
+  fn an_answer_without_sections_is_no_sidebar() {
+    assert!(sidebar(&serde_json::json!([["dfe.w.pwr", [["dfe.w.wsr", null, null, "1"]]]])).is_none());
+  }
 
   #[test]
   fn utf16_offsets_map_to_character_boundaries() {
@@ -1099,13 +1278,12 @@ mod tests {
   #[test]
   fn hidden_and_blocked_conversations_stay_but_never_count_as_unread() {
     let users = Users::default();
-    let sections = HashMap::new();
     let hidden = space_item(proto::GroupReadState {
       hide_timestamp: Some(10),
       unread_message_count: Some(3),
       ..Default::default()
     });
-    let shown = group(&hidden, "me", &users, &sections).expect("listed");
+    let shown = group(&hidden, "me", &users, &[]).expect("listed");
     assert!(is_member(&hidden));
     assert!(shown.hidden && !shown.blocked && !shown.unread);
 
@@ -1114,7 +1292,7 @@ mod tests {
       unread_message_count: Some(3),
       ..Default::default()
     });
-    let shown = group(&blocked, "me", &users, &sections).expect("listed");
+    let shown = group(&blocked, "me", &users, &[]).expect("listed");
     assert!(shown.blocked && !shown.hidden && !shown.unread);
 
     let left = space_item(proto::GroupReadState {
@@ -1127,13 +1305,12 @@ mod tests {
   #[test]
   fn only_the_owner_of_a_space_can_delete_it() {
     let users = Users::default();
-    let sections = HashMap::new();
     let role = |role: proto::MembershipRole| {
       let item = space_item(proto::GroupReadState {
         membership_role: Some(role as i32),
         ..Default::default()
       });
-      group(&item, "me", &users, &sections).expect("listed").can_delete
+      group(&item, "me", &users, &[]).expect("listed").can_delete
     };
     assert!(role(proto::MembershipRole::RoleOwner));
     assert!(!role(proto::MembershipRole::RoleMember));
@@ -1142,8 +1319,7 @@ mod tests {
   #[test]
   fn threads_follow_the_in_line_threading_flag_whatever_the_kind() {
     let users = Users::default();
-    let sections = HashMap::new();
-    let threads = |item: proto::WorldItemLite| group(&item, "me", &users, &sections).expect("listed").threads;
+    let threads = |item: proto::WorldItemLite| group(&item, "me", &users, &[]).expect("listed").threads;
     let mut space = space_item(proto::GroupReadState::default());
     assert!(!threads(space.clone()), "a flat space without in-line threading");
     space.inline_threading_enabled = Some(true);

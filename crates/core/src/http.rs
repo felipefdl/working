@@ -495,11 +495,22 @@ impl Http {
       bail!("{rpc} answered {status}");
     }
     // The answer is a stream of length-prefixed JSON lines; the one for this RPC starts with `[["wrb.fr"`.
-    // Writes such as do-not-disturb often have no payload; the HTTP status is the answer.
+    // Writes such as do-not-disturb often have no payload; the HTTP status is the answer. A refusal comes with a 200
+    // too: no payload and an error at `[0][5]` (`[16, null, [[<error type>, …]]]` for an invalid argument).
     for line in text.lines().filter(|line| line.starts_with("[[\"wrb.fr\"")) {
       let envelope: serde_json::Value = serde_json::from_str(line)?;
       if let Some(payload) = envelope[0][2].as_str() {
         return Ok(serde_json::from_str(payload)?);
+      }
+      let error = &envelope[0][5];
+      if !error.is_null() {
+        let kind = error[2][0][0]
+          .as_str()
+          .unwrap_or_default()
+          .rsplit('.')
+          .next()
+          .unwrap_or_default();
+        bail!("{rpc} refused the request: {} {kind}", error[0]);
       }
     }
     Ok(serde_json::Value::Null)
@@ -731,6 +742,8 @@ pub fn request_header() -> proto::RequestHeader {
       starred_shortcut_level: full,
       // Without it, a forward is stored as a quote in reply.
       forward_level: full,
+      // Without it, `list_members` reports a manager as a plain member.
+      manager_role_level: full,
       ..Default::default()
     }),
     ..Default::default()

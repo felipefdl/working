@@ -6,7 +6,7 @@ use super::{Action, Demo, Window};
 use crate::mail::SignaturePlace;
 use crate::model::{
   AttachmentKind, Chip, ChipKind, Command, Event, GroupId, MailAddress, MailCompose, MailReply, MailThread, Mailbox,
-  Message, Quoting, Reaction, ReadReceipt, Shortcut, SpanKind,
+  MemberRole, Message, Placement, Quoting, Reaction, ReadReceipt, SectionId, Shortcut, SidebarSection, SpanKind,
 };
 
 fn demo() -> (Demo, flume::Receiver<Event>) {
@@ -431,7 +431,7 @@ fn shortcuts_and_search_find_messages() {
     shortcut: Shortcut::Starred,
     cursor: None,
   });
-  demo.handle(Command::Search("embargo".into()));
+  demo.handle(Command::Search { query: "embargo".into(), group: None });
   let events = drain(&events);
   let count = |wanted: Shortcut| {
     events.iter().find_map(|event| match event {
@@ -1625,4 +1625,362 @@ fn reactor_ids_leave_the_demo_user_out_when_not_mine() {
   let ids = super::reactor_ids(&members, &theirs, "m1👍");
   assert_eq!(ids.len(), 2);
   assert!(!ids.iter().any(|id| id == ME));
+}
+
+fn info(event: &Event) -> Option<&crate::model::GroupInfo> {
+  match event {
+    Event::Info { info: Ok(info), .. } => Some(info),
+    _ => None,
+  }
+}
+
+fn role_of(info: &crate::model::GroupInfo, user: &str) -> Option<MemberRole> {
+  info
+    .members
+    .iter()
+    .find(|member| member.user.id == user)
+    .map(|member| member.role)
+}
+
+#[test]
+fn info_lists_owners_then_managers_then_members_by_name() {
+  let (mut demo, events) = demo();
+  demo.handle(Command::LoadInfo(GroupId::Space("demo-launch".into())));
+  let events = drain(&events);
+  let [Event::Info { info: Ok(launch), .. }] = events.as_slice() else {
+    panic!("one Info, got {events:?}");
+  };
+  let listed: Vec<(&str, MemberRole)> = launch
+    .members
+    .iter()
+    .map(|member| (member.user.name.as_str(), member.role))
+    .collect();
+  assert_eq!(listed[0], ("Diego Alvarez", MemberRole::Owner));
+  assert_eq!(listed[1], ("Jordan Park", MemberRole::Manager));
+  let rest: Vec<&str> = listed[2..].iter().map(|(name, _)| *name).collect();
+  let mut sorted = rest.clone();
+  sorted.sort_unstable();
+  assert_eq!(rest, sorted);
+  assert!(listed[2..].iter().all(|(_, role)| *role == MemberRole::Member));
+  assert_eq!(role_of(launch, ME), Some(MemberRole::Member));
+  assert!(launch.can_add && !launch.can_manage && !launch.can_edit);
+  assert_ne!(launch.description, "");
+}
+
+#[test]
+fn a_refused_write_sends_an_error_then_the_unchanged_info() {
+  let (mut demo, events) = demo();
+  let launch = GroupId::Space("demo-launch".into());
+  demo.handle(Command::RemoveMember {
+    group: launch,
+    user_id: "demo-jordan".into(),
+  });
+  let events = drain(&events);
+  let [Event::Error(_), Event::Info { info: Ok(after), .. }] = events.as_slice() else {
+    panic!("Error then Info, got {events:?}");
+  };
+  assert_eq!(role_of(after, "demo-jordan"), Some(MemberRole::Manager));
+}
+
+#[test]
+fn an_owner_changes_roles_and_removes_members_with_one_info_each() {
+  let (mut demo, events) = demo();
+  let coffee = GroupId::Space("demo-coffee".into());
+  demo.handle(Command::SetRole {
+    group: coffee.clone(),
+    user_id: "demo-noah".into(),
+    role: MemberRole::Manager,
+  });
+  let changed = drain(&events);
+  assert_eq!(changed.len(), 1);
+  assert_eq!(
+    changed.first().and_then(info).and_then(|info| role_of(info, "demo-noah")),
+    Some(MemberRole::Manager)
+  );
+
+  demo.handle(Command::RemoveMember {
+    group: coffee.clone(),
+    user_id: "demo-mei".into(),
+  });
+  let removed = drain(&events);
+  assert_eq!(removed.len(), 1);
+  assert_eq!(removed.first().and_then(info).map(|info| role_of(info, "demo-mei")), Some(None));
+
+  // The only owner cannot step down.
+  demo.handle(Command::SetRole {
+    group: coffee,
+    user_id: ME.into(),
+    role: MemberRole::Member,
+  });
+  let refused = drain(&events);
+  assert!(matches!(refused.first(), Some(Event::Error(_))));
+  assert_eq!(
+    refused.get(1).and_then(info).and_then(|info| role_of(info, ME)),
+    Some(MemberRole::Owner)
+  );
+}
+
+#[test]
+fn naming_a_group_chat_publishes_it_then_answers_info() {
+  let (mut demo, events) = demo();
+  let trio = GroupId::Dm("demo-trio".into());
+  demo.handle(Command::Rename {
+    group: trio.clone(),
+    name: "  Offsite crew ".into(),
+  });
+  let events = drain(&events);
+  let [Event::GroupUpsert(group), Event::Info { group: answered, info: Ok(_) }] = events.as_slice() else {
+    panic!("GroupUpsert then Info, got {events:?}");
+  };
+  assert_eq!(group.name, "Offsite crew");
+  assert_eq!(*answered, trio);
+}
+
+#[test]
+fn adding_people_to_a_group_chat_lists_them() {
+  let (mut demo, events) = demo();
+  let trio = GroupId::Dm("demo-trio".into());
+  demo.handle(Command::AddMembers {
+    group: trio,
+    user_ids: vec!["demo-noah".into(), "demo-jordan".into()],
+  });
+  let events = drain(&events);
+  let Some(Event::GroupUpsert(group)) = events.first() else {
+    panic!("GroupUpsert first, got {events:?}");
+  };
+  assert!(group.member_ids.iter().any(|id| id == "demo-noah"));
+  let after = events.last().and_then(info).expect("Info last");
+  assert_eq!(after.members.iter().filter(|member| member.user.id == "demo-jordan").count(), 1);
+  assert_eq!(role_of(after, "demo-noah"), Some(MemberRole::Member));
+}
+
+#[test]
+fn a_scoped_search_finds_only_that_conversation() {
+  let (mut demo, events) = demo();
+  let hits = |demo: &mut Demo, group: Option<GroupId>| {
+    demo.handle(Command::Search { query: "the".into(), group });
+    drain(&events).into_iter().find_map(|event| match event {
+      Event::SearchResults { hits, group, .. } => Some((group, hits)),
+      _ => None,
+    })
+  };
+  let (_, everywhere) = hits(&mut demo, None).expect("results");
+  let (scope, scoped) = hits(&mut demo, Some(release())).expect("results");
+  assert_eq!(scope, Some(release()));
+  assert!(!scoped.is_empty());
+  assert!(scoped.len() < everywhere.len());
+  assert!(scoped.iter().all(|hit| hit.group == release()));
+}
+
+/// The sidebar a section write answers: exactly one `Sections`, last, with an `Error` before it when `refused`.
+fn sections_after(events: &[Event], refused: bool) -> Vec<SidebarSection> {
+  let sent: Vec<&Arc<Vec<SidebarSection>>> = events
+    .iter()
+    .filter_map(|event| match event {
+      Event::Sections(sections) => Some(sections),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(sent.len(), 1, "one Sections per write, got {events:?}");
+  assert!(
+    matches!(events.last(), Some(Event::Sections(_))),
+    "Sections last, got {events:?}"
+  );
+  let error = events.iter().position(|event| matches!(event, Event::Error(_)));
+  assert_eq!(error.is_some(), refused, "an Error only when refused, got {events:?}");
+  if let Some(error) = error {
+    assert_eq!(error + 2, events.len(), "the Error right before Sections, got {events:?}");
+  }
+  sent[0].as_ref().clone()
+}
+
+fn custom(id: &str) -> SectionId {
+  SectionId::Custom(id.into())
+}
+
+fn coffee() -> GroupId {
+  GroupId::Space("demo-coffee".into())
+}
+
+#[test]
+fn sections_come_with_the_first_world() {
+  let (demo, events) = demo();
+  demo.greet();
+  let events = drain(&events);
+  let world = events.iter().position(|event| matches!(event, Event::World(_)));
+  let sent = events.iter().position(|event| matches!(event, Event::Sections(_)));
+  assert!(world.is_some() && world < sent, "Sections after the world, got {events:?}");
+  let Some(Event::Sections(sections)) = sent.map(|index| &events[index]) else {
+    panic!("no Sections");
+  };
+  let ids: Vec<&SectionId> = sections.iter().map(|section| &section.id).collect();
+  assert_eq!(
+    ids,
+    [&SectionId::Dms, &SectionId::Spaces, &SectionId::Apps, &custom("demo-social")]
+  );
+}
+
+#[test]
+fn a_new_section_goes_last_and_moves_one_place_at_a_time() {
+  let (mut demo, events) = demo();
+  demo.handle(Command::CreateSection { name: "  Clients ".into() });
+  let after = sections_after(&drain(&events), false);
+  let created = after.last().expect("the new section").clone();
+  assert_eq!(created.name, "Clients");
+  assert!(matches!(&created.id, SectionId::Custom(_)));
+
+  demo.handle(Command::MoveSection { id: created.id.clone(), up: true });
+  let ids: Vec<SectionId> = sections_after(&drain(&events), false)
+    .into_iter()
+    .map(|section| section.id)
+    .collect();
+  assert_eq!(
+    ids,
+    [
+      SectionId::Dms,
+      SectionId::Spaces,
+      SectionId::Apps,
+      created.id.clone(),
+      custom("demo-social")
+    ]
+  );
+
+  demo.handle(Command::MoveSection { id: SectionId::Dms, up: false });
+  let ids: Vec<SectionId> = sections_after(&drain(&events), false)
+    .into_iter()
+    .map(|section| section.id)
+    .collect();
+  assert_eq!(
+    ids,
+    [
+      SectionId::Spaces,
+      SectionId::Dms,
+      SectionId::Apps,
+      created.id,
+      custom("demo-social")
+    ]
+  );
+
+  demo.handle(Command::MoveSection { id: custom("demo-social"), up: false });
+  let unchanged: Vec<SectionId> = sections_after(&drain(&events), true)
+    .into_iter()
+    .map(|section| section.id)
+    .collect();
+  assert_eq!(unchanged, ids);
+}
+
+#[test]
+fn refused_section_writes_say_why_and_change_nothing() {
+  let (mut demo, events) = demo();
+  let before = demo.sections.clone();
+  demo.handle(Command::CreateSection { name: "   ".into() });
+  assert_eq!(sections_after(&drain(&events), true), before);
+  demo.handle(Command::RenameSection {
+    id: "demo-gone".into(),
+    name: "Later".into(),
+  });
+  assert_eq!(sections_after(&drain(&events), true), before);
+  demo.handle(Command::RenameSection {
+    id: "demo-social".into(),
+    name: " ".into(),
+  });
+  assert_eq!(sections_after(&drain(&events), true), before);
+  demo.handle(Command::DeleteSection { id: "demo-gone".into() });
+  assert_eq!(sections_after(&drain(&events), true), before);
+  demo.handle(Command::MoveSection { id: SectionId::Dms, up: true });
+  assert_eq!(sections_after(&drain(&events), true), before);
+}
+
+#[test]
+fn deleting_a_section_sends_its_conversations_back_to_their_kind() {
+  let (mut demo, events) = demo();
+  assert!(matches!(&demo.groups[&coffee()].placement, Placement::Custom { id, .. } if id == "demo-social"));
+  demo.handle(Command::DeleteSection { id: "demo-social".into() });
+  let events = drain(&events);
+  assert!(events.iter().any(
+    |event| matches!(event, Event::GroupUpsert(group) if group.id == coffee() && group.placement == Placement::ByKind)
+  ));
+  let after = sections_after(&events, false);
+  assert!(after.iter().all(|section| section.id != custom("demo-social")));
+  assert_eq!(demo.groups[&coffee()].placement, Placement::ByKind);
+}
+
+#[test]
+fn a_conversation_moved_into_a_new_section_carries_its_name() {
+  let (mut demo, events) = demo();
+  demo.handle(Command::CreateSection { name: "Clients".into() });
+  let Some(SidebarSection { id: SectionId::Custom(id), .. }) = sections_after(&drain(&events), false).pop() else {
+    panic!("a custom section last");
+  };
+  demo.handle(Command::MoveToSection {
+    group: release(),
+    section: Some(id.clone()),
+  });
+  let named = |demo: &Demo| match &demo.groups[&release()].placement {
+    Placement::Custom { id: held, name } if *held == id => name.clone(),
+    other => panic!("in the new section, got {other:?}"),
+  };
+  assert_eq!(named(&demo), "Clients");
+  assert!(
+    drain(&events)
+      .iter()
+      .any(|event| matches!(event, Event::GroupUpsert(group) if group.id == release()))
+  );
+
+  demo.handle(Command::RenameSection { id: id.clone(), name: "Customers".into() });
+  let after = sections_after(&drain(&events), false);
+  assert!(
+    after
+      .iter()
+      .any(|section| section.id == custom(&id) && section.name == "Customers")
+  );
+  assert_eq!(named(&demo), "Customers");
+
+  demo.handle(Command::DeleteSection { id: id.clone() });
+  drain(&events);
+  demo.handle(Command::MoveToSection { group: release(), section: Some(id) });
+  let events = drain(&events);
+  assert!(
+    matches!(events.as_slice(), [Event::Error(_)]),
+    "a gone section is refused, got {events:?}"
+  );
+  assert_eq!(demo.groups[&release()].placement, Placement::ByKind);
+}
+
+#[test]
+fn create_space_starts_then_lists_and_opens_it() {
+  let (mut demo, events) = demo();
+  demo.handle(Command::CreateSpace {
+    name: " Launch party ".into(),
+    emoji: Some("🎉".into()),
+    user_ids: vec!["demo-mei".into(), ME.into(), "demo-mei".into()],
+  });
+  let events = drain(&events);
+  let [
+    Event::ChatStarting(starting),
+    Event::GroupUpsert(listed),
+    Event::OpenChat(opened),
+  ] = events.as_slice()
+  else {
+    panic!("ChatStarting, GroupUpsert, OpenChat, got {events:?}");
+  };
+  assert_eq!(starting.id, GroupId::starting());
+  assert_eq!(starting.name, "Launch party");
+  assert_eq!(listed.name, "Launch party");
+  assert_eq!(listed.emoji.as_deref(), Some("🎉"));
+  assert!(matches!(listed.id, GroupId::Space(_)));
+  assert!(listed.can_delete);
+  assert_eq!(*opened, listed.id);
+  assert_eq!(demo.members[opened], ["demo-mei"]);
+}
+
+#[test]
+fn create_space_without_a_name_fails() {
+  let (mut demo, events) = demo();
+  demo.handle(Command::CreateSpace {
+    name: " ".into(),
+    emoji: None,
+    user_ids: Vec::new(),
+  });
+  assert!(matches!(drain(&events).as_slice(), [Event::ChatFailed(_)]));
 }

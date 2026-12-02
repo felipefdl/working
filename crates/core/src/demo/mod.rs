@@ -5,7 +5,9 @@
 mod calendar;
 mod data;
 mod image;
+mod info;
 mod mail;
+mod sections;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,7 +20,8 @@ use crate::engine::{FetchReply, Fetcher};
 use crate::model::{
   Attachment, AttachmentKind, CardAction, Chip, ChipKind, Command, Connection, DndFor, DndSchedule, DndSchedules,
   Event, Group, GroupId, GroupKind, MailCompose, MailReply, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus,
-  Notify, PersonStatus, Placement, Quote, Quoting, Reaction, ReadReceipt, SearchHit, Shortcut, Snippet, User,
+  Notify, PersonStatus, Placement, Quote, Quoting, Reaction, ReadReceipt, SearchHit, SectionId, Shortcut, Snippet,
+  User,
 };
 use data::{APPROVE, BUILD_BOT, CANCEL, ME, World};
 
@@ -162,6 +165,10 @@ struct Demo {
   mail: mail::DemoMail,
   /// The event reminder was delivered: it comes once per run.
   reminded: bool,
+  /// Each conversation's roles, details, and history, made when something first asks about it.
+  settings: HashMap<GroupId, info::Settings>,
+  /// The sidebar's sections, in the user's order.
+  sections: Vec<crate::model::SidebarSection>,
 }
 
 impl Demo {
@@ -202,6 +209,8 @@ impl Demo {
       serial: 0,
       ambient: 0,
       reminded: false,
+      settings: HashMap::new(),
+      sections: sections::seed(),
     }
   }
 
@@ -226,6 +235,7 @@ impl Demo {
   fn greet(&self) {
     self.emit(Event::Me(self.me.clone()));
     self.emit(Event::World(Arc::new(self.groups.values().cloned().collect())));
+    self.emit_sections();
     let mut people: Vec<User> = self
       .users
       .values()
@@ -269,6 +279,7 @@ impl Demo {
     }
   }
 
+  #[expect(clippy::too_many_lines, reason = "one arm per command")]
   fn handle(&mut self, command: Command) {
     match command {
       Command::Open(group) => self.open(group),
@@ -276,7 +287,7 @@ impl Demo {
       Command::LoadOlder(group) => self.load_older(&group),
       Command::LoadNewer(group) => self.load_newer(&group),
       Command::Jump { group, message_id, .. } => self.jump(group, &message_id),
-      Command::Search(query) => self.search(query),
+      Command::Search { query, group } => self.search(query, group),
       Command::LoadShortcut { shortcut, cursor } => self.shortcut(shortcut, cursor.is_some()),
       Command::Send {
         group,
@@ -328,7 +339,19 @@ impl Demo {
       },
       Command::LoadReactors { group, message_id, emoji, .. } => self.load_reactors(group, message_id, emoji),
       Command::LoadMembers(group) => self.load_members(group),
+      Command::LoadInfo(group) => self.load_info(group),
+      Command::AddMembers { group, user_ids } => self.add_members(group, user_ids),
+      Command::RemoveMember { group, user_id } => self.remove_member(group, &user_id),
+      Command::SetRole { group, user_id, role } => self.set_role(group, &user_id, role),
+      Command::Rename { group, name } => self.rename(group, &name),
+      Command::SetDetails { group, description, guidelines } => self.set_details(group, description, guidelines),
+      Command::SetHistory { group, on } => self.set_history(group, on),
       Command::LoadSlashCommands(group) => self.load_slash_commands(group),
+      Command::CreateSection { name } => self.create_section(&name),
+      Command::RenameSection { id, name } => self.rename_section(&id, &name),
+      Command::DeleteSection { id } => self.delete_section(&id),
+      Command::MoveSection { id, up } => self.move_section(&id, up),
+      Command::CreateSpace { name, emoji, user_ids } => self.create_space(&name, emoji, user_ids),
       Command::CreateChat { user_ids } => self.create_chat(user_ids),
       Command::SetMcp(config) => self.emit(Event::Mcp(mcp_status(config.as_ref()))),
       Command::LoadDnd => self.emit(Event::Dnd(self.dnd.clone())),
@@ -836,6 +859,7 @@ impl Demo {
       self.histories.remove(group);
       self.members.remove(group);
       self.read.remove(group);
+      self.settings.remove(group);
       if self.open.as_ref() == Some(group) {
         self.open = None;
       }
@@ -843,8 +867,8 @@ impl Demo {
     }
   }
 
-  /// Moves a conversation to one of the user's sections, named as the list names it, or back to the section of its
-  /// kind. A meeting chat is never moved back, as in the engine.
+  /// Moves a conversation to one of the user's sections, named as the sidebar names it now, or back to the section of
+  /// its kind. A meeting chat is never moved back, as in the engine.
   fn move_to_section(&mut self, group: &GroupId, section: Option<String>) {
     let meeting = self
       .groups
@@ -853,14 +877,19 @@ impl Demo {
     if meeting && section.is_none() {
       return;
     }
-    let placement = section.map_or(Placement::ByKind, |id| {
-      let name = data::SECTIONS
-        .iter()
-        .find(|(known, _)| *known == id)
-        .map_or("Section", |(_, name)| *name)
-        .to_string();
-      Placement::Custom { id, name }
-    });
+    let placement = match section {
+      None => Placement::ByKind,
+      Some(id) => {
+        let Some(held) = self
+          .sections
+          .iter()
+          .find(|held| matches!(&held.id, SectionId::Custom(known) if *known == id))
+        else {
+          return self.emit(Event::Error("That section is no longer there.".into()));
+        };
+        Placement::Custom { name: held.name.clone(), id }
+      },
+    };
     self.update_group(group, |group| group.placement = placement);
   }
 
@@ -1164,11 +1193,16 @@ impl Demo {
     hits
   }
 
-  fn search(&self, query: String) {
+  /// Every held message with the words, in one conversation or in all of them.
+  fn search(&self, query: String, group: Option<GroupId>) {
     let needle = query.to_lowercase();
-    let mut hits = self.hits(|message| !message.system && message.text.to_lowercase().contains(&needle));
+    let mut hits = self.hits(|message| {
+      !message.system
+        && group.as_ref().is_none_or(|only| message.group == *only)
+        && message.text.to_lowercase().contains(&needle)
+    });
     hits.truncate(SEARCH_LIMIT);
-    self.emit(Event::SearchResults { query, hits: Arc::new(hits) });
+    self.emit(Event::SearchResults { query, group, hits: Arc::new(hits) });
   }
 
   fn shortcut(&self, shortcut: Shortcut, appended: bool) {

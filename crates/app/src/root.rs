@@ -26,6 +26,7 @@ use crate::changelog::{WhatsNew, WhatsNewEvent};
 use crate::choice_picker::{Choice, ChoicePicker, ChoicePickerEvent};
 use crate::chrome;
 use crate::conv_list::ConvList;
+use crate::conversation_info::{ConversationInfo, InfoHandle};
 use crate::emoji_font;
 use crate::emoji_picker::{EmojiHandle, EmojiPicker};
 use crate::forward::{ForwardDialog, ForwardHandle};
@@ -34,8 +35,9 @@ use crate::keys::{self, Hotkey1, Hotkey2, Hotkey3, Hotkey4, Hotkey5, Hotkey6, Ho
 use crate::mail::{MailView, OpenMail};
 use crate::meet::{MeetEvent, MeetView, OpenMeet};
 use crate::menu::{ContextMenu, MenuHandle};
-use crate::new_chat::{NewChat, NewChatEvent, OpenNewChat};
+use crate::new_chat::{NewChat, NewChatEvent, NewChatOpener, OpenNewChat, Purpose};
 use crate::rail::{RAIL_WIDTH, Rail};
+use crate::section_dialog::{SectionDialog, SectionDialogHandle};
 use crate::settings::{self, Layout, Place, SidebarMode, SidebarSide};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::shortcut::ShortcutView;
@@ -345,6 +347,10 @@ pub struct RootView {
   menu: Entity<ContextMenu>,
   text_panel: Entity<TextPanel>,
   forward: Entity<ForwardDialog>,
+  /// A conversation's members and details, opened from its title menu.
+  info: Entity<ConversationInfo>,
+  /// A sidebar section menu's dialog: Create a space, Create new section, Rename section.
+  section_dialog: Entity<SectionDialog>,
   emoji: Entity<EmojiPicker>,
   composer: Entity<StatusComposer>,
   switcher: Option<(Entity<Switcher>, Subscription)>,
@@ -370,6 +376,11 @@ pub struct RootView {
   _opened: Task<()>,
 }
 
+/// The top bar's search field, which `Store::search_in` puts the keyboard in.
+pub struct SearchField(pub Entity<InputState>);
+
+impl Global for SearchField {}
+
 impl RootView {
   pub fn new(core: Core, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
     let sidebar = cx.new(|cx| Sidebar::new(store.clone(), cx));
@@ -390,14 +401,25 @@ impl RootView {
     let menu = cx.new(ContextMenu::new);
     let text_panel = cx.new(|cx| TextPanel::new(store.clone(), window, cx));
     let forward = cx.new(|cx| ForwardDialog::new(store.clone(), window, cx));
+    let info = cx.new(|cx| ConversationInfo::new(store.clone(), window, cx));
+    let section_dialog = cx.new(|cx| SectionDialog::new(store.clone(), window, cx));
     let emoji = cx.new(|cx| EmojiPicker::new(window, cx));
     let composer = cx.new(|cx| StatusComposer::new(core.clone(), window, cx));
     cx.set_global(ViewerHandle(viewer.clone()));
     cx.set_global(MenuHandle(menu.clone()));
     cx.set_global(TextPanelHandle(text_panel.clone()));
     cx.set_global(ForwardHandle(forward.clone()));
+    cx.set_global(InfoHandle(info.clone()));
+    cx.set_global(SectionDialogHandle(section_dialog.clone()));
+    let root = cx.weak_entity();
+    cx.set_global(NewChatOpener(std::rc::Rc::new(move |picked, purpose, window, cx| {
+      root
+        .update(cx, |root, cx| root.open_new_chat_with(picked, purpose, window, cx))
+        .ok();
+    })));
     cx.set_global(EmojiHandle(emoji.clone()));
     cx.set_global(ComposerHandle(composer.clone()));
+    cx.set_global(SearchField(search.clone()));
 
     let subs = vec![
       cx.subscribe_in(&search, window, |this, search, event: &InputEvent, _, cx| match event {
@@ -440,6 +462,8 @@ impl RootView {
       cx.observe(&viewer, |_, _, cx| cx.notify()),
       cx.observe(&text_panel, |_, _, cx| cx.notify()),
       cx.observe(&forward, |_, _, cx| cx.notify()),
+      cx.observe(&info, |_, _, cx| cx.notify()),
+      cx.observe(&section_dialog, |_, _, cx| cx.notify()),
       cx.observe(&emoji, |_, _, cx| cx.notify()),
       cx.observe(&composer, |_, _, cx| cx.notify()),
       // Mail's labels popover is one of them.
@@ -515,6 +539,8 @@ impl RootView {
       menu,
       text_panel,
       forward,
+      info,
+      section_dialog,
       emoji,
       composer,
       switcher: None,
@@ -778,11 +804,22 @@ impl RootView {
   }
 
   fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.open_new_chat_with(Vec::new(), Purpose::Start, window, cx);
+  }
+
+  /// The New chat picker for `purpose`, with `picked` already chosen.
+  fn open_new_chat_with(
+    &mut self,
+    picked: Vec<gchat_core::User>,
+    purpose: Purpose,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
     if self.new_chat.is_some() {
       self.close_new_chat(window, cx);
     }
     let store = self.store.clone();
-    let view = cx.new(|cx| NewChat::new(store, window, cx));
+    let view = cx.new(|cx| NewChat::new(store, picked, purpose, window, cx));
     let sub = cx.subscribe_in(&view, window, |this, _, event: &NewChatEvent, window, cx| match event {
       NewChatEvent::Close => this.close_new_chat(window, cx),
       NewChatEvent::Open(id) => {
@@ -799,7 +836,14 @@ impl RootView {
     if self.new_chat.take().is_none() {
       return;
     }
-    self.refocus(window, cx);
+    // Picking people from the info panel or the Create a space dialog: the keyboard goes back to it.
+    if self.section_dialog.read(cx).is_open() {
+      self.section_dialog.update(cx, |dialog, cx| dialog.refocus(window, cx));
+    } else if self.info.read(cx).is_open() {
+      self.info.update(cx, |info, cx| info.refocus(window, cx));
+    } else {
+      self.refocus(window, cx);
+    }
     cx.notify();
   }
 
@@ -1118,6 +1162,10 @@ impl RootView {
       self.forward.update(cx, |forward, cx| forward.close(window, cx));
     } else if self.new_chat.is_some() {
       self.close_new_chat(window, cx);
+    } else if self.info.read(cx).is_open() {
+      self.info.update(cx, |info, cx| info.close(window, cx));
+    } else if self.section_dialog.read(cx).is_open() {
+      self.section_dialog.update(cx, |dialog, cx| dialog.close(window, cx));
     } else if self.switcher.is_some() {
       self.close_switcher(window, cx);
     } else if self.theme_picker.is_some() {
@@ -1135,6 +1183,8 @@ impl RootView {
     } else if !self.store.read(cx).query.is_empty() {
       self.search.update(cx, |state, cx| state.set_value("", window, cx));
       self.store.update(cx, |store, cx| store.set_query(String::new(), cx));
+      window.focus(&self.focus, cx);
+    } else if self.store.update(cx, Store::clear_search_scope) {
       window.focus(&self.focus, cx);
     } else if self.store.read(cx).view != View::Home {
       let conv = self.store.read(cx).conv.clone();
@@ -1165,6 +1215,8 @@ impl RootView {
       || self.about.is_some()
       || self.whats_new.is_some()
       || self.new_chat.is_some()
+      || self.info.read(cx).is_open()
+      || self.section_dialog.read(cx).is_open()
       || self.calendar.read(cx).has_modal()
   }
 
@@ -1366,6 +1418,51 @@ impl RootView {
       .into_any_element()
   }
 
+  /// The chip before the search text while it looks in one conversation: its picture, its name, and a button that
+  /// makes the search look everywhere again.
+  fn scope_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    let store = self.store.read(cx);
+    let conv = store.search_scope.as_ref().and_then(|scope| store.group(scope))?;
+    let picture = crate::ui::group_avatar(&store.images, cx, &conv.g, 18.);
+    let name = format!("in {}", conv.name);
+    Some(
+      h_flex()
+        .id("search-scope")
+        .flex_shrink_0()
+        .max_w(px(200.))
+        .h(px(24.))
+        .pl_1()
+        .gap_1p5()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(BG))
+        .text_size(px(12.))
+        .text_color(rgb(TEXT))
+        .child(picture)
+        .child(div().min_w_0().truncate().child(emoji_font::text(name)))
+        .child(
+          div()
+            .id("search-scope-clear")
+            .size(px(20.))
+            .mr(px(2.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ROW_HOVER)))
+            .tooltip(|window, cx| Tooltip::new("Search every conversation").build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+              this.store.update(cx, Store::clear_search_scope);
+              this.search.update(cx, |state, cx| state.focus(window, cx));
+            }))
+            .child(icon(Icon::X, 12., MUTED)),
+        )
+        .into_any_element(),
+    )
+  }
+
   fn indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
     let connection = self.store.read(cx).connection;
     let mine = cx.global::<status::Mine>().0.clone();
@@ -1547,7 +1644,15 @@ impl Render for RootView {
             .bg(rgb(FIELD))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Backspace in the empty field takes the scope's chip away, as the last letter of text before it.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+              let plain = !event.keystroke.modifiers.modified();
+              if plain && event.keystroke.key == "backspace" && this.search.read(cx).value().is_empty() {
+                this.store.update(cx, Store::clear_search_scope);
+              }
+            }))
             .child(icon(Icon::Search, 15., MUTED))
+            .children(self.scope_chip(cx))
             .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false))),
         ),
       );
@@ -1667,6 +1772,8 @@ impl Render for RootView {
       .children(self.theme_picker.as_ref().map(|(picker, _)| picker.clone()))
       .children(self.choice_picker.as_ref().map(|picker| picker.view.clone()))
       .children(self.about.as_ref().map(|(about, _)| about.clone()))
+      .child(self.info.clone())
+      .child(self.section_dialog.clone())
       .children(self.new_chat.as_ref().map(|(view, _)| view.clone()))
       .children(self.thread_popup(window, cx))
       .child(self.forward.clone())

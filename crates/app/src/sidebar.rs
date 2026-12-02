@@ -1,6 +1,7 @@
-//! Fixed-width, virtualized sidebar: New chat, Home, Mentions, Starred, Calendar, Meet, and Mail, then the Direct
-//! messages / Apps / Spaces sections, each header with its unread count. It scrolls to the row of the open view (a
-//! button's row or the open conversation's) whenever a view is asked for or changes.
+//! Fixed-width, virtualized sidebar: New chat, Home, Mentions, Starred, Calendar, Meet, and Mail, then the sections in
+//! the user's order (`Store::sections`), each header with its unread count and its menu (`menu::section_items`). It
+//! scrolls to the row of the open view (a button's row or the open conversation's) whenever a view is asked for or
+//! changes.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -173,22 +174,16 @@ impl Sidebar {
             store.section_unread(&section)
           };
           let store_handle = self.store.clone();
-          // Shortcuts is not a list of conversations: it has no order to pick.
-          let sort_menu: Option<Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>> = if section == Section::Shortcuts {
-            None
-          } else {
-            let current = store.section_sort(&section);
-            let key = section.key();
-            Some(Rc::new(move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
-              let key = key.clone();
-              let items = menu::sort_items(current, move |sort, cx| {
-                Settings::update(cx, |settings| {
-                  settings.section_sort.insert(key.clone(), sort);
-                });
-              });
-              menu::show(at, items, window, cx);
-            }))
-          };
+          // Shortcuts is the app's own: it has no menu. Every other section's menu (`menu::section_items`) has its
+          // orders, the one place to pick them in this layout.
+          let section_menu: Option<Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>> = (section != Section::Shortcuts)
+            .then(|| {
+              let (handle, section) = (self.store.clone(), section.clone());
+              Rc::new(move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                let items = menu::section_items(&handle, &section, at, cx);
+                menu::show(at, items, window, cx);
+              }) as Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>
+            });
           let group = format!("hdr-group-{ix}");
           let header = h_flex()
             .id(("hdr", ix))
@@ -221,7 +216,7 @@ impl Sidebar {
                 .child(title),
             )
             .when(unread > 0, |header| header.child(count_badge(unread).flex_shrink_0()));
-          let header = match sort_menu {
+          let header = match section_menu {
             Some(open) => {
               let right_click = open.clone();
               header
@@ -281,6 +276,18 @@ impl Sidebar {
             )
             .into_any_element()
         },
+        SidebarItem::Empty => row
+          .child(
+            div()
+              .size_full()
+              .pl(px(30.))
+              .flex()
+              .items_center()
+              .text_size(px(12.))
+              .text_color(rgb(MUTED))
+              .child("This section is empty"),
+          )
+          .into_any_element(),
         SidebarItem::Toggle(section) => {
           let section = section.clone();
           let expanded = store.is_expanded(&section);
@@ -323,7 +330,7 @@ fn view_row(items: &[SidebarItem], view: &View) -> Option<usize> {
     SidebarItem::Meet => *view == View::Meet,
     SidebarItem::Mail => *view == View::Mail,
     SidebarItem::Conv(conv) => view.conversation() == Some(&conv.g.id),
-    SidebarItem::Header(_) | SidebarItem::Toggle(_) => false,
+    SidebarItem::Header(_) | SidebarItem::Toggle(_) | SidebarItem::Empty => false,
   })
 }
 

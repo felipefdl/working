@@ -1103,11 +1103,12 @@ async fn search_messages(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
   };
   let me = engine.me().map_or_default(|me| me.id);
 
-  let mut hits = engine.search_hits(query).await.map_err(offline)?;
-  let filtered = only.is_some() || args.from.is_some();
-  if let Some(group) = &only {
-    hits.retain(|hit| hit.group == group.id);
-  }
+  // Google Chat searches the one conversation itself; `from` filters its best matches.
+  let mut hits = engine
+    .search_hits(query, only.as_ref().map(|group| &group.id))
+    .await
+    .map_err(offline)?;
+  let filtered = args.from.is_some();
   match args.from.as_deref() {
     Some(from) if ["me", "myself", "you"].contains(&from.to_lowercase().as_str()) => {
       hits.retain(|hit| hit.sender_id == me);
@@ -1120,7 +1121,7 @@ async fn search_messages(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
   }
   if hits.is_empty() {
     let narrowed = if filtered {
-      " The filters apply to the best matches overall: add words to `query` to narrow it instead."
+      " The `from` filter applies to the best matches: add words to `query` to narrow it instead."
     } else {
       ""
     };

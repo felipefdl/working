@@ -311,6 +311,9 @@ message ClientFeatureCapabilities {
 	// Observed: the web client sends it FULLY_SUPPORTED, and without it `create_topic` stores a forward (a FORWARD
 	// `reply_to`) as a quote in reply.
 	optional CapabilityLevel forward_level = 53;
+	// Observed: the web client sends it FULLY_SUPPORTED, and without it `list_members` reports a space's managers as
+	// ROLE_MEMBER (3) instead of ROLE_MANAGER (6). The web client's code does not name it; the name is ours.
+	optional CapabilityLevel manager_role_level = 56;
 }
 
 message RequestHeader {
@@ -3100,13 +3103,20 @@ message GetGroupResponse {
 	optional ReadReceiptSet read_receipt_set = 9;
 	optional Message snippet = 10;
 	// repeated enumCapabilities capabilities = 11;
-	// optional GroupScopedCapabilityList group_scoped_capabilities = 12;
+	optional GroupScopedCapabilityList group_scoped_capabilities = 12;
 	// repeated TargetAudience recommended_target_audiences = 13;
 	// optional TargetAudience selected_target_audience = 14;
 	// optional TargetAudienceSelection target_audience_selection = 15;
 	repeated User name_users_profile = 16;
 	// optional ListTopicsResponse list_topics_response = 17;
 	// optional RequestToJoinMetadata request_to_join_metadata = 18;
+}
+
+// What the signed-in user may do in one group, as the server computes it. Only the fields the web client names are
+// here (`canUpdateRoomMembershipRoles`, `canUpdateManagerRoles`); the rest are left out.
+message GroupScopedCapabilityList {
+	optional bool can_update_room_membership_roles = 2;
+	optional bool can_update_manager_roles = 60;
 }
 
 message WorldSection {

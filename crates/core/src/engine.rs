@@ -44,6 +44,12 @@ use crate::model::{
 };
 use crate::proto;
 
+mod info;
+mod sections;
+
+use info::InfoWrite;
+use sections::SectionWrite;
+
 /// Topics per history page, as the web client asks.
 const LATEST_PAGE: i32 = 40;
 const OLDER_PAGE: i32 = 30;
@@ -337,9 +343,13 @@ struct State {
   open: Option<GroupId>,
   connection: Option<Connection>,
   world_refresh_queued: bool,
-  /// Names of the user's own sidebar sections, by section id.
-  sections: HashMap<String, String>,
-  /// Section ids already looked up on the web app's page, found or not: each is read once a session.
+  /// The sidebar's sections in the user's order, as last read (`Engine::refresh_sidebar`).
+  sidebar: Vec<convert::Roster>,
+  /// The sidebar was read in this session.
+  sidebar_read: bool,
+  /// A sidebar read the stream asked for is waiting to run.
+  sidebar_refresh_queued: bool,
+  /// Custom section ids a conversation carried that the sidebar did not know, each read again once a session.
   section_lookups: HashSet<String>,
   /// The users changed since `Event::People` was last sent.
   people_stale: bool,
@@ -433,6 +443,8 @@ pub(crate) struct Engine {
   history_queued: Wake,
   /// Held while histories are written, so a later snapshot of a conversation always lands last.
   writing: tokio::sync::Mutex<()>,
+  /// Held by each sidebar section write, so a write reads positions only after the one before it was told.
+  section_writes: tokio::sync::Mutex<()>,
   /// Wakes `statuses_loop` when the conversation list is rebuilt.
   groups_changed: Wake,
   /// Wakes the polling loops when a sign-in brings the session back.
@@ -575,6 +587,9 @@ async fn run(
   if !world.groups.is_empty() {
     let _ = events.send(Event::World(Arc::new(world.groups.clone())));
   }
+  if !world.sidebar.is_empty() {
+    let _ = events.send(Event::Sections(Arc::new(convert::listed_sections(&world.sidebar))));
+  }
   if !world.users.is_empty() {
     let me = world.me.as_ref().map_or("", |me| me.id.as_str());
     let _ = events.send(Event::People(people_list(&world.users, me)));
@@ -607,7 +622,7 @@ async fn run(
   let state = State {
     me: world.me,
     users: Arc::new(world.users.into_iter().map(|user| (user.id.clone(), user)).collect()),
-    sections: world.sections,
+    sidebar: world.sidebar,
     groups: world.groups.into_iter().map(|group| (group.id.clone(), group)).collect(),
     ..Default::default()
   };
@@ -635,6 +650,7 @@ async fn run(
     unsaved: Mutex::new(HashMap::new()),
     history_queued: Wake::new(),
     writing: tokio::sync::Mutex::new(()),
+    section_writes: tokio::sync::Mutex::new(()),
     groups_changed: Wake::new(),
     session_restored: Wake::new(),
     prefetch_slots: Semaphore::new(3),
@@ -821,57 +837,35 @@ impl Engine {
       self.rebuild_groups(&me_id);
     }
     self.save_world();
-    // Section names are not in the list answer; they are read from the web app's page when one is unknown.
-    let unnamed: Vec<String> = {
+    // The sidebar is not in the list answer: it is read with the first list of a session, and again when a
+    // conversation is labelled with a section it does not know (once a session for each).
+    let read = {
       let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
       let state = &mut *guard;
-      let ids: HashSet<String> = state
-        .groups
+      let unknown: Vec<String> = state
+        .items
         .values()
-        .filter_map(|group| match &group.placement {
-          Placement::Custom { id, .. } if !state.sections.contains_key(id) && !state.section_lookups.contains(id) => {
-            Some(id.clone())
-          },
-          _ => None,
+        .filter_map(convert::section_key)
+        .filter(|id| {
+          *id != convert::MEETING_SECTION
+            && convert::section_name(&state.sidebar, id).is_none()
+            && !state.section_lookups.contains(*id)
         })
+        .map(str::to_string)
         .collect();
-      state.section_lookups.extend(ids.iter().cloned());
-      ids.into_iter().collect()
+      let read = !state.sidebar_read || !unknown.is_empty();
+      state.section_lookups.extend(unknown);
+      state.sidebar_read = true;
+      read
     };
-    if !unnamed.is_empty() {
-      tokio::spawn(self.clone().name_sections(unnamed, me_id));
+    if read {
+      let engine = self.clone();
+      tokio::spawn(async move {
+        let result = engine.refresh_sidebar().await;
+        engine.report(result);
+      });
     }
     Ok(())
-  }
-
-  /// Reads the names of the user's own sections from the web app's page and publishes the list with them. A failed
-  /// read lets the next list refresh look `ids` up again.
-  async fn name_sections(self: Arc<Self>, ids: Vec<String>, me_id: String) {
-    let page = match self.http.get_bytes("https://chat.google.com/u/0/app/home").await {
-      Ok(page) => page,
-      Err(error) => {
-        self
-          .state
-          .lock()
-          .unwrap_or_else(std::sync::PoisonError::into_inner)
-          .section_lookups
-          .retain(|id| !ids.contains(id));
-        return self.report(Err(error));
-      },
-    };
-    let names = tokio::task::spawn_blocking(move || convert::section_names(&String::from_utf8_lossy(&page)))
-      .await
-      .unwrap_or_default();
-    if !names.is_empty() {
-      self
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sections
-        .extend(names);
-      self.rebuild_groups(&me_id);
-      self.save_world();
-    }
   }
 
   async fn fetch_users(self: &Arc<Self>, ids: Vec<String>) -> Result<()> {
@@ -929,7 +923,7 @@ impl Engine {
     let groups: HashMap<GroupId, Group> = state
       .items
       .values()
-      .filter_map(|item| convert::group(item, me_id, &state.users, &state.sections))
+      .filter_map(|item| convert::group(item, me_id, &state.users, &state.sidebar))
       .map(|mut group| {
         // The list carries no mention: the held history decides it, else the earlier flag while the cursor stays.
         let known = state
@@ -992,13 +986,13 @@ impl Engine {
 
   /// Saves the conversation list; the cache leaves the file alone when nothing in it changed.
   fn save_world(&self) {
-    let (me, users, groups, sections) = {
+    let (me, users, groups, sidebar) = {
       let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
       (
         state.me.clone(),
         Arc::clone(&state.users),
         state.groups.values().cloned().collect::<Vec<Group>>(),
-        state.sections.clone(),
+        state.sidebar.clone(),
       )
     };
     let now = SystemTime::now()
@@ -1012,7 +1006,7 @@ impl Engine {
         users: users.values().cloned().collect(),
         groups,
         xsrf,
-        sections,
+        sidebar,
       });
     });
   }
@@ -1426,15 +1420,35 @@ impl Engine {
     Ok(())
   }
 
-  /// Searches messages in every conversation through the web app's search RPC.
-  async fn search(&self, query: String) -> Result<()> {
-    let hits = self.search_hits(&query).await?;
-    self.emit(Event::SearchResults { query, hits: Arc::new(hits) });
+  /// Searches messages through the web app's search RPC, in every conversation or only in `group`.
+  async fn search(&self, query: String, group: Option<GroupId>) -> Result<()> {
+    let hits = self.search_hits(&query, group.as_ref()).await?;
+    self.emit(Event::SearchResults { query, group, hits: Arc::new(hits) });
     Ok(())
   }
 
-  pub(crate) async fn search_hits(&self, query: &str) -> Result<Vec<SearchHit>> {
-    Ok(self.search_page(query, None, None).await?.0)
+  /// The best matches for `query`, in every conversation or only in `within`. The search RPC's own conversation
+  /// filter (the web client's, field 2 of the filter's first field) was ignored by the server when tried live, so a
+  /// scoped search reads the overall best matches page by page and keeps that conversation's, up to a page of them
+  /// or `SCOPED_PAGES` pages read.
+  pub(crate) async fn search_hits(&self, query: &str, within: Option<&GroupId>) -> Result<Vec<SearchHit>> {
+    const SCOPED_PAGES: usize = 10;
+    const WANTED: usize = 20;
+    let Some(only) = within else {
+      return Ok(self.search_page(query, None, None).await?.0);
+    };
+    let mut found = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..SCOPED_PAGES {
+      let (hits, next) = self.search_page(query, None, cursor.as_deref()).await?;
+      found.extend(hits.into_iter().filter(|hit| hit.group == *only));
+      match next {
+        Some(next) if found.len() < WANTED => cursor = Some(next),
+        _ => break,
+      }
+    }
+    found.truncate(WANTED);
+    Ok(found)
   }
 
   /// One page of the web app's message search. With `mentioning`, only messages that @mention that user, newest
@@ -1659,12 +1673,21 @@ impl Engine {
           engine.report(result);
         });
       },
-      Command::Search(query) => {
+      Command::Search { query, group } => {
         tokio::spawn(async move {
-          let result = engine.search(query).await;
+          let result = engine.search(query, group).await;
           engine.report(result);
         });
       },
+      Command::LoadInfo(group) => self.load_info(group),
+      Command::AddMembers { group, user_ids } => self.write_info(group, InfoWrite::Add(user_ids)),
+      Command::RemoveMember { group, user_id } => self.write_info(group, InfoWrite::Remove(user_id)),
+      Command::SetRole { group, user_id, role } => self.write_info(group, InfoWrite::Role(user_id, role)),
+      Command::Rename { group, name } => self.write_info(group, InfoWrite::Rename(name)),
+      Command::SetDetails { group, description, guidelines } => {
+        self.write_info(group, InfoWrite::Details { description, guidelines });
+      },
+      Command::SetHistory { group, on } => self.write_info(group, InfoWrite::History(on)),
       Command::Jump { group, message_id, time } => {
         {
           let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2202,6 +2225,23 @@ impl Engine {
         compose,
         thread: crate::mail::new_thread_id(),
       }),
+      Command::CreateSection { name } => self.write_section(SectionWrite::Create(name)),
+      Command::RenameSection { id, name } => self.write_section(SectionWrite::Rename { id, name }),
+      Command::DeleteSection { id } => self.write_section(SectionWrite::Delete(id)),
+      Command::MoveSection { id, up } => self.write_section(SectionWrite::Move { id, up }),
+      Command::CreateSpace { name, emoji, user_ids } => {
+        if self.readonly {
+          return self.emit(Event::ChatFailed("Read-only mode: the space was not created.".into()));
+        }
+        tokio::spawn(async move {
+          match engine.create_space(&name, emoji, user_ids).await {
+            Err(error) if error.downcast_ref::<SignedOut>().is_none() => {
+              engine.emit(Event::ChatFailed(format!("{error:#}")));
+            },
+            result => engine.report(result),
+          }
+        });
+      },
       Command::CreateChat { user_ids } => {
         if self.readonly {
           return self.emit(Event::ChatFailed("Read-only mode: the chat was not created.".into()));
@@ -2570,7 +2610,7 @@ impl Engine {
   /// The title of one of the user's sections, as the list names it.
   fn section_name(&self, id: &str) -> String {
     let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.sections.get(id).cloned().unwrap_or_else(|| "Section".into())
+    convert::section_name(&state.sidebar, id).unwrap_or("Section").to_string()
   }
 
   /// Takes a conversation out of the custom section `from` and puts it in `to`.
@@ -2828,7 +2868,23 @@ impl Engine {
 
   /// Joined members of a conversation, as `load_members` gives them to the UI.
   pub(crate) async fn members(self: &Arc<Self>, group: &GroupId) -> Result<Vec<User>> {
-    let mut ids = Vec::new();
+    let me = self.me_id();
+    let mut users: Vec<User> = self
+      .joined(group)
+      .await?
+      .into_iter()
+      .filter(|(user, _)| user.id != me)
+      .map(|(user, _)| user)
+      .collect();
+    users.sort_by_cached_key(|user| user.name.to_lowercase());
+    Ok(users)
+  }
+
+  /// Joined members of a conversation, the signed-in user included, with the raw `MembershipRole` each has: every
+  /// page of `list_members` followed, ids the users map does not know looked up, people without a name or whose
+  /// account is gone left out.
+  async fn joined(self: &Arc<Self>, group: &GroupId) -> Result<Vec<(User, i32)>> {
+    let mut ids: Vec<(String, i32)> = Vec::new();
     let mut page_token = None;
     loop {
       let request = proto::ListMembersRequest {
@@ -2855,35 +2911,37 @@ impl Engine {
           .memberships
           .iter()
           .filter(|membership| membership.membership_state.is_none_or(|state| state == joined))
-          .filter_map(|membership| membership.id.as_ref()?.member_id.as_ref()?.user_id.as_ref()?.id.clone()),
+          .filter_map(|membership| {
+            let id = membership.id.as_ref()?.member_id.as_ref()?.user_id.as_ref()?.id.clone()?;
+            Some((id, membership.membership_role.unwrap_or_default()))
+          }),
       );
       match response.next_page_token.filter(|token| !token.is_empty()) {
         Some(token) => page_token = Some(token),
         None => break,
       }
     }
-    let me = self.me_id();
-    ids.retain(|id| *id != me);
     ids.sort();
-    ids.dedup();
+    ids.dedup_by(|a, b| a.0 == b.0);
     let unknown: Vec<String> = {
       let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-      ids.iter().filter(|id| !state.users.contains_key(*id)).cloned().collect()
+      ids
+        .iter()
+        .filter(|(id, _)| !state.users.contains_key(id))
+        .map(|(id, _)| id.clone())
+        .collect()
     };
     if !unknown.is_empty() {
       self.fetch_users(unknown).await?;
     }
-    let mut users: Vec<User> = {
-      let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(
       ids
         .iter()
-        .filter_map(|id| state.users.get(id))
-        .filter(|user| !user.name.is_empty() && !user.deleted)
-        .cloned()
-        .collect()
-    };
-    users.sort_by_cached_key(|user| user.name.to_lowercase());
-    Ok(users)
+        .filter_map(|(id, role)| Some((state.users.get(id)?.clone(), *role)))
+        .filter(|(user, _)| !user.name.is_empty() && !user.deleted)
+        .collect(),
+    )
   }
 
   /// The commands of the apps in a conversation. The web app's other `/` entries (Drive, Calendar, Docs) are not
@@ -3421,9 +3479,17 @@ impl Engine {
             | EventType::GroupLabelApplied
             | EventType::GroupLabelRemoved
             | EventType::ClearHistory
+            | EventType::RetentionSettingsUpdated
+            | EventType::GroupRetentionSettingsUpdated
         )
       ) {
         self.queue_world_refresh();
+      }
+      if matches!(
+        kind,
+        Some(EventType::RosterSectionCreated | EventType::RosterSectionDeleted | EventType::RosterSectionUpdated)
+      ) {
+        self.queue_sidebar_refresh();
       }
     }
   }

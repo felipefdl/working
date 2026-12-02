@@ -31,7 +31,7 @@ fn main() {
   let deadline = started + Duration::from_secs(listen);
   let mut jumped = false;
   if let Some(query) = std::env::args().nth(2) {
-    core.send(Command::Search(query));
+    core.send(Command::Search { query, group: None });
   }
   // `WORKING_MCP_PORT=<port>` also serves the MCP server for the run at `/mcp`, with every tool group on (sending,
   // mail changes, and calendar changes are offered, and still refused under `WORKING_READONLY=1`).
@@ -167,7 +167,7 @@ fn main() {
           }
         }
       },
-      Event::SearchResults { query, hits } => {
+      Event::SearchResults { query, hits, .. } => {
         let exact = hits.iter().position(|hit| hit.text == query);
         let named = hits.iter().filter(|hit| !hit.sender_name.is_empty()).count();
         println!(
@@ -509,6 +509,12 @@ fn main() {
         );
       },
       Event::EventReminder { minutes, .. } => println!("[{at}ms] event reminder: {minutes} minutes before"),
+      Event::Info { info, .. } => match info {
+        // Counts, never names.
+        Ok(info) => println!("[{at}ms] info: {} members", info.members.len()),
+        Err(error) => println!("[{at}ms] info failed: {error}"),
+      },
+      Event::Sections(sections) => println!("[{at}ms] sections: {}", sections.len()),
       Event::Error(error) => println!("[{at}ms] error: {error}"),
     }
   }

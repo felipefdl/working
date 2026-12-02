@@ -63,6 +63,7 @@ mod completion;
 mod console;
 mod conv_list;
 mod conversation;
+mod conversation_info;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod emoji_font;
@@ -73,6 +74,7 @@ mod format_logic;
 mod forward;
 mod home;
 mod images;
+mod info_logic;
 mod keys;
 mod listen_dialog;
 mod mail;
@@ -98,6 +100,8 @@ mod rewrite;
 mod root;
 #[cfg(target_os = "macos")]
 mod screen;
+mod section_dialog;
+mod section_logic;
 mod session;
 mod settings;
 mod settings_view;

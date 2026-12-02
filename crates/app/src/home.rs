@@ -86,18 +86,34 @@ pub fn minute_clock<V: 'static>(cx: &Context<V>) -> Task<()> {
   })
 }
 
-/// The conversations Home lists. Beside a conversation list (`kept`) they are already there, so Home has none.
+/// The conversations Home lists. Beside a conversation list (`kept`) they are already there, so Home has none, and a
+/// search in one conversation lists only its messages.
 fn conversations(store: &Store, kept: bool) -> &[Arc<Conv>] {
-  if kept { &[] } else { &store.home }
+  if kept || store.search_scope.is_some() {
+    &[]
+  } else {
+    &store.home
+  }
 }
 
-/// What the header says: the search under way or done, or the plain Home.
-fn heading(store: &Store) -> SharedString {
-  match &store.search {
-    Some(search) if search.hits.is_none() => format!("Searching messages for \"{}\"…", search.query).into(),
-    Some(search) => format!("Results for \"{}\"", search.query).into(),
-    None if !store.query.is_empty() => "Conversations (Enter searches messages)".into(),
-    None => "Home".into(),
+/// What the header says: the search under way or done, the conversation the field looks in, or the plain Home.
+fn heading(store: &Store) -> String {
+  let name = |group: Option<&GroupId>| group.and_then(|group| store.group(group)).map(|conv| conv.g.name.as_str());
+  match (&store.search, name(store.search_scope.as_ref())) {
+    (Some(search), _) => search_title(&search.query, name(search.group.as_ref()), search.hits.is_some()),
+    (None, Some(name)) => format!("Search in {name}"),
+    (None, None) if !store.query.is_empty() => "Conversations (Enter searches messages)".into(),
+    (None, None) => "Home".into(),
+  }
+}
+
+/// The title of a message search, under way or `done`: for what, and the conversation it looked in, if only one.
+fn search_title(query: &str, place: Option<&str>, done: bool) -> String {
+  let place = place.map_or_default(|name| format!(" in {name}"));
+  if done {
+    format!("Results for \"{query}\"{place}")
+  } else {
+    format!("Searching messages for \"{query}\"{place}…")
   }
 }
 
@@ -107,6 +123,8 @@ fn empty_text(store: &Store) -> &'static str {
     "Searching…"
   } else if store.search.is_some() {
     "No results"
+  } else if store.search_scope.is_some() {
+    "Press Enter to search this conversation's messages."
   } else if !store.query.is_empty() {
     "No conversations match. Press Enter to search messages."
   } else if store.unread_only {
@@ -132,6 +150,8 @@ impl Render for HomeView {
       .map_or(0, |hits| hits.len());
     let count = conversations(store, kept).len() + hits;
     let unread_only = store.unread_only;
+    // The sort, the Unread switch, and the kind chips pick conversations: a search in one conversation lists none.
+    let lists = !kept && store.search_scope.is_none();
     let store_handle = self.store.clone();
 
     let header = v_flex()
@@ -142,8 +162,15 @@ impl Render for HomeView {
           .px_4()
           .items_center()
           .justify_between()
-          .child(div().text_size(px(22.)).text_color(rgb(TEXT)).child(heading(store)))
-          .when(!kept, |header| {
+          .child(
+            div()
+              .min_w_0()
+              .truncate()
+              .text_size(px(22.))
+              .text_color(rgb(TEXT))
+              .child(emoji_font::text(heading(store))),
+          )
+          .when(lists, |header| {
             header.child(h_flex().gap_3().items_center().child(sort_button("sort-home", cx)).child(
               unread_toggle(unread_only).on_click(move |_, _, cx| {
                 store_handle.update(cx, |s, cx| s.set_unread_only(!s.unread_only, cx));
@@ -152,7 +179,7 @@ impl Render for HomeView {
           }),
       )
       // The filters under the title, while the account has a kind to pick besides All.
-      .when(!kept && kinds_present(store).next().is_some(), |header| {
+      .when(lists && kinds_present(store).next().is_some(), |header| {
         header.child(chips(&self.store, store).w_full().px_4().pb_2())
       });
 
@@ -419,4 +446,23 @@ pub fn hit_row(handle: &Entity<Store>, store: &Store, ix: usize, hit: &SearchHit
         .child(util::rel_time(hit.time)),
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::search_title;
+
+  #[test]
+  fn a_search_title_names_the_one_conversation_it_looked_in() {
+    assert_eq!(search_title("lunch", None, true), "Results for \"lunch\"");
+    assert_eq!(
+      search_title("lunch", Some("Jordan Park"), true),
+      "Results for \"lunch\" in Jordan Park"
+    );
+    assert_eq!(search_title("lunch", None, false), "Searching messages for \"lunch\"…");
+    assert_eq!(
+      search_title("lunch", Some("Design team"), false),
+      "Searching messages for \"lunch\" in Design team…"
+    );
+  }
 }

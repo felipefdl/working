@@ -5,19 +5,21 @@ use std::sync::Arc;
 
 use gchat_core::fuzzy::Fuzzy;
 use gchat_core::{
-  AttachmentKind, Calendar, CalendarEvent, Command, Connection, Core, Event, Group, GroupId, GroupKind, MailCompose,
-  MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox, Message, Micros, Notify, Placement,
-  ReadReceipt, SearchHit, Shortcut, Snippet, User,
+  AttachmentKind, Calendar, CalendarEvent, Command, Connection, Core, Event, Group, GroupId, GroupInfo, GroupKind,
+  MailCompose, MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox, Message, Micros, Notify,
+  Placement, ReadReceipt, SearchHit, SectionId, Shortcut, SidebarSection, Snippet, User,
 };
 use gpui_kit::*;
 
 use crate::conversation::ConversationView;
 use crate::images::Images;
 use crate::mail_lists::{MailLists, mailbox_kind};
+use crate::section_logic::{self, sidebar_order};
 use crate::settings::{Features, Layout, ListWindow, Settings, Sort};
 
-/// Sidebar sections, laid out as the Google Chat web app does.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Sidebar sections, laid out as the Google Chat web app does. A custom section is its id: two with the same id are
+/// the same section whatever name each carries, since a conversation's placement can still hold an old name.
+#[derive(Clone, Debug)]
 pub enum Section {
   /// Holds Home, Mentions, and Starred.
   Shortcuts,
@@ -30,6 +32,26 @@ pub enum Section {
   Apps,
   Spaces,
   Meetings,
+}
+
+impl PartialEq for Section {
+  fn eq(&self, other: &Self) -> bool {
+    match (self, other) {
+      (Self::Custom { id, .. }, Self::Custom { id: other, .. }) => id == other,
+      _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+    }
+  }
+}
+
+impl Eq for Section {}
+
+impl std::hash::Hash for Section {
+  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    std::mem::discriminant(self).hash(state);
+    if let Self::Custom { id, .. } = self {
+      id.hash(state);
+    }
+  }
 }
 
 impl Section {
@@ -132,6 +154,15 @@ pub enum SidebarItem {
   Header(Section),
   Conv(Arc<Conv>),
   Toggle(Section),
+  /// The one line of a custom section that holds no conversation, while it is unfolded.
+  Empty,
+}
+
+/// A space the Create a space dialog asked for: on its way until it starts (`Event::ChatStarting`), or why it failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpaceAsk {
+  Waiting,
+  Failed(String),
 }
 
 /// What the Home chips, the Messages chips, and the Rail select: the conversations listed. The Unread filter
@@ -410,6 +441,56 @@ struct OpenReceipts {
   receipts: Arc<Vec<ReadReceipt>>,
 }
 
+/// A write about a conversation's info, as the info panel's controls wait for it: whose role or removal, or which form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InfoWrite {
+  Add,
+  Remove(String),
+  Role(String),
+  Rename,
+  Details,
+  History,
+}
+
+/// What the core owes the open conversation's info: each `LoadInfo` and each write is answered by one `Event::Info`,
+/// in the order they were sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InfoAsk {
+  Load,
+  Write(InfoWrite),
+}
+
+/// What the title menu and the info panel show about the open conversation: the last `Event::Info` for it, and the
+/// asks still unanswered. Dropped as soon as another view takes the conversation's place.
+pub struct OpenInfo {
+  pub group: GroupId,
+  /// `None` until the first answer.
+  pub info: Option<Result<Arc<GroupInfo>, String>>,
+  asked: VecDeque<InfoAsk>,
+  /// Why the last write was refused (`Event::Error` while a write waited), until the next write.
+  pub failed: Option<String>,
+}
+
+impl OpenInfo {
+  /// The info, once an answer said it.
+  pub fn known(&self) -> Option<&Arc<GroupInfo>> {
+    self.info.as_ref().and_then(|info| info.as_ref().ok())
+  }
+
+  /// Whether `write` was sent and its answer has not come.
+  pub fn waiting(&self, write: &InfoWrite) -> bool {
+    self
+      .asked
+      .iter()
+      .any(|ask| matches!(ask, InfoAsk::Write(held) if held == write))
+  }
+
+  /// Whether a `LoadInfo` was sent and its answer has not come.
+  pub fn loading(&self) -> bool {
+    self.asked.contains(&InfoAsk::Load)
+  }
+}
+
 /// A message on its way to another conversation (Forward message): held for `to` until it is sent from that
 /// conversation's main composer or dropped, whatever the user opens meanwhile. The view of `to` keeps a copy
 /// (`ConversationView::set_forward`), handed to it each time it opens.
@@ -423,10 +504,19 @@ pub struct Forwarding {
   pub message: Arc<Message>,
 }
 
-/// A message search: `hits` is `None` until the core answers.
+/// A message search: `hits` is `None` until the core answers. `group` is the one conversation it looks in, or `None`
+/// for every conversation.
 pub struct Search {
   pub query: String,
+  pub group: Option<GroupId>,
   pub hits: Option<Arc<Vec<SearchHit>>>,
+}
+
+impl Search {
+  /// Whether an answer of the core is for this search: an answer for other text or another scope came late.
+  pub fn answered_by(&self, query: &str, group: Option<&GroupId>) -> bool {
+    self.query == query && self.group.as_ref() == group
+  }
 }
 
 /// The messages of the shortcut on screen: `hits` is `None` until the core answers the first page.
@@ -595,6 +685,9 @@ pub struct Store {
   pub query: String,
   /// The message search started by Enter in the search field, shown under the conversation matches.
   pub search: Option<Search>,
+  /// The conversation the search field looks in (`search_in`), shown as a chip before its text. While it is set,
+  /// typing filters no conversation names: Enter searches that conversation's messages.
+  pub search_scope: Option<GroupId>,
   /// What the Mentions or Starred view shows.
   pub shortcut: Option<ShortcutList>,
   /// The Unread filter of every layout: Home and the list keep only the conversations that show as unread
@@ -624,6 +717,9 @@ pub struct Store {
   /// Who has read the open conversation. Each event for that conversation replaces it, and it is dropped as soon as
   /// another view takes the conversation's place: the core sends it again whenever a conversation opens.
   receipts: Option<OpenReceipts>,
+  /// What the title menu and the info panel show about the open conversation, from `Command::LoadInfo` and the writes
+  /// after it. Dropped, as `receipts` are, once another view takes the conversation's place.
+  pub info: Option<OpenInfo>,
   /// Recently opened conversations, newest first.
   pub recent: Vec<GroupId>,
   /// What the Dock icon shows: unread conversations, and unread inbox threads while Mail is on.
@@ -634,6 +730,11 @@ pub struct Store {
   notified: HashMap<GroupId, Vec<String>>,
   /// People the user can start a chat with, name order.
   pub people: Directory,
+  /// The Google Chat sidebar's sections in the user's order, as `Event::Sections` last said: where the sidebar takes
+  /// their order and the custom ones, empty ones included, and what Move conversation offers.
+  pub sections: Arc<Vec<SidebarSection>>,
+  /// The space the Create a space dialog asked for, until it starts or fails.
+  pub space: Option<SpaceAsk>,
   pub calendar: CalendarData,
   pub meet: MeetData,
   pub mail: MailData,
@@ -674,6 +775,7 @@ impl Store {
       forwarding: None,
       query: String::new(),
       search: None,
+      search_scope: None,
       shortcut: None,
       unread_only: false,
       list_sort: Sort::default(),
@@ -690,11 +792,14 @@ impl Store {
       show_all: HashSet::new(),
       histories: HashMap::new(),
       receipts: None,
+      info: None,
       recent: Vec::new(),
       badge: 0,
       badge_dirty: false,
       notified: HashMap::new(),
       people: Directory::default(),
+      sections: Arc::default(),
+      space: None,
       calendar: CalendarData::default(),
       meet: MeetData::default(),
       mail: MailData::default(),
@@ -825,9 +930,9 @@ impl Store {
             self.receipts = Some(OpenReceipts { group, enabled, receipts });
           }
         },
-        Event::SearchResults { query, hits } => {
+        Event::SearchResults { query, group, hits } => {
           if let Some(search) = &mut self.search
-            && search.query == query
+            && search.answered_by(&query, group.as_ref())
           {
             search.hits = Some(hits);
             changed = true;
@@ -924,6 +1029,13 @@ impl Store {
           self.people = Directory(people.into_iter().map(Arc::new).collect());
           changed = true;
         },
+        Event::Info { group, info } => {
+          if let Some(held) = self.info.as_mut().filter(|held| held.group == group) {
+            held.asked.pop_front();
+            held.info = Some(info);
+            changed = true;
+          }
+        },
         Event::Members { group, users } => {
           if self.is_open(&group)
             && let Some(view) = &self.conv
@@ -945,7 +1057,16 @@ impl Store {
             view.update(cx, |view, cx| view.set_reactors(&message_id, &emoji, users, cx));
           }
         },
+        Event::Sections(sections) => {
+          self.sections = sections;
+          groups_dirty = true;
+        },
         Event::ChatStarting(group) => {
+          // A space being created shows as it starts: its dialog is done.
+          if self.space == Some(SpaceAsk::Waiting) {
+            self.space = None;
+            changed = true;
+          }
           // A chat made for a call is not opened: the call goes on in its own window.
           let for_call = self
             .meet
@@ -958,6 +1079,9 @@ impl Store {
           }
         },
         Event::OpenChat(id) => {
+          if self.space == Some(SpaceAsk::Waiting) {
+            self.space = None;
+          }
           let members = self.groups.get(&id).map(|conv| &conv.g.member_ids);
           let started = members.is_some() && members == self.starting.as_ref();
           if self.is_call_chat(&id) {
@@ -972,6 +1096,11 @@ impl Store {
         },
         Event::ChatFailed(message) => {
           tracing::warn!("chat not created: {message}");
+          // The space being created says why in its dialog.
+          if self.space == Some(SpaceAsk::Waiting) {
+            self.space = Some(SpaceAsk::Failed(message.clone()));
+            changed = true;
+          }
           // The call that was being started failed: the Meet view says why.
           if self.meet.calling.take().is_some() {
             self.meet.error = Some(message);
@@ -1030,6 +1159,13 @@ impl Store {
         },
         Event::Error(message) => {
           tracing::warn!("core error: {message}");
+          // A write of the info panel that was refused: its `Event::Info` follows, and the panel says why.
+          if let Some(held) = &mut self.info
+            && matches!(held.asked.front(), Some(InfoAsk::Write(_)))
+          {
+            held.failed = Some(message.clone());
+            changed = true;
+          }
           // The call that was being started failed: the Meet view says why.
           if self.meet.calling.take().is_some() {
             self.meet.error = Some(message);
@@ -1378,6 +1514,11 @@ impl Store {
     every.sort_by(|a, b| b.g.sort_time.cmp(&a.g.sort_time).then_with(|| a.g.name.cmp(&b.g.name)));
     self.all = every.iter().filter(|conv| listed(&conv.g)).cloned().collect();
     self.every = every;
+    // A conversation that is gone (left, or deleted) is no place to search.
+    if self.search_scope.as_ref().is_some_and(|scope| !self.groups.contains_key(scope)) {
+      self.search_scope = None;
+      self.search = None;
+    }
     self.rebuild_sidebar();
     self.rebuild_lists();
   }
@@ -1387,7 +1528,12 @@ impl Store {
   /// after another, each with its pinned, then the others, then the muted ones. Home, and search results, keep their
   /// own order.
   fn rebuild_lists(&mut self) {
-    let query = self.query.trim();
+    // A search in one conversation filters no names.
+    let query = if self.search_scope.is_some() {
+      ""
+    } else {
+      self.query.trim()
+    };
     // Searching finds hidden and blocked conversations too, so they can be opened, unhidden, or unblocked again.
     let source = if query.is_empty() {
       &self.all
@@ -1454,8 +1600,12 @@ impl Store {
         });
       }
     }
-    // The user's own sections, then the kinds the account has, then Meetings.
-    let sections = ordered(by_section.keys().copied());
+    // The user's own sections in their order, then the kinds the account has, then Meetings.
+    let present: HashSet<Section> = by_section.keys().map(|section| (*section).clone()).collect();
+    let sections: Vec<Section> = sidebar_order(&self.sections, &present)
+      .into_iter()
+      .filter(|section| present.contains(section))
+      .collect();
     let section_tab = |section: &Section| Tab {
       unread: by_section[section],
       pane: Pane::Section(section.clone()),
@@ -1538,14 +1688,16 @@ impl Store {
     for conv in &self.all {
       by_section.entry(&conv.section).or_default().push(conv);
     }
-    let order = ordered(by_section.keys().copied());
-    for section in order {
-      // `all` is newest first, so each section starts in that order.
-      let Some(members) = by_section.remove(&section) else {
-        continue;
-      };
+    let present: HashSet<Section> = by_section.keys().map(|section| (*section).clone()).collect();
+    for section in sidebar_order(&self.sections, &present) {
+      // `all` is newest first, so each section starts in that order. A custom section can hold none.
+      let members = by_section.remove(&section).unwrap_or_default();
       items.push(SidebarItem::Header(section.clone()));
       if self.collapsed.contains(&section) {
+        continue;
+      }
+      if members.is_empty() {
+        items.push(SidebarItem::Empty);
         continue;
       }
       let (pinned, unpinned) = section_order(members, self.section_sort(&section));
@@ -1591,12 +1743,50 @@ impl Store {
     if self.search.as_ref().is_some_and(|search| search.query != self.query.trim()) {
       self.search = None;
     }
+    self.query_changed(cx);
+  }
+
+  /// The lists follow the search text and its scope. Layouts with a list beside the conversation filter it in place;
+  /// the others filter Home. A search in one conversation stays where it is until Enter.
+  fn query_changed(&mut self, cx: &mut Context<Self>) {
     self.rebuild_lists();
-    // Layouts with a list beside the conversation filter it in place; the others filter Home.
-    if !self.query.is_empty() && self.view != View::Home && !cx.global::<Settings>().layout.keeps_list() {
+    if self.search_scope.is_none()
+      && !self.query.is_empty()
+      && self.view != View::Home
+      && !cx.global::<Settings>().layout.keeps_list()
+    {
       self.go_home(cx);
     }
     cx.notify();
+  }
+
+  /// Scopes the search field to one conversation and puts the keyboard in it, keeping the text typed.
+  pub fn search_in(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.groups.contains_key(&group) {
+      return;
+    }
+    if self.search.as_ref().is_some_and(|search| search.group.as_ref() != Some(&group)) {
+      self.search = None;
+    }
+    self.search_scope = Some(group);
+    if let Some(field) = cx.try_global::<crate::root::SearchField>() {
+      let field = field.0.clone();
+      field.update(cx, |state, cx| state.focus(window, cx));
+    }
+    self.rebuild_lists();
+    cx.notify();
+  }
+
+  /// Makes the search field look in every conversation again. Whether anything was scoped.
+  pub fn clear_search_scope(&mut self, cx: &mut Context<Self>) -> bool {
+    if self.search_scope.take().is_none() {
+      return false;
+    }
+    if self.search.as_ref().is_some_and(|search| search.group.is_some()) {
+      self.search = None;
+    }
+    self.query_changed(cx);
+    true
   }
 
   /// Picks what the Messages and Rail list shows. Mentions and Starred load their messages into the list and leave
@@ -1650,15 +1840,31 @@ impl Store {
     }
   }
 
-  /// The sections the user made in Google Chat, A to Z: those its conversations are placed in.
+  /// The sections the user made in Google Chat, in the user's order (`Event::Sections`), empty ones included.
   pub fn custom_sections(&self) -> Vec<Section> {
-    let present: HashSet<&Section> = self
-      .every
+    self
+      .sections
       .iter()
-      .map(|conv| &conv.section)
-      .filter(|section| matches!(section, Section::Custom { .. }))
-      .collect();
-    ordered(present.into_iter())
+      .filter(|listed| matches!(listed.id, SectionId::Custom(_)))
+      .map(section_logic::section)
+      .collect()
+  }
+
+  /// Sends `command`, a `Command::CreateSpace`, and waits for the space to start (`Event::ChatStarting`) or fail.
+  pub fn create_space(&mut self, command: Command, cx: &mut Context<Self>) {
+    if self.space == Some(SpaceAsk::Waiting) {
+      return;
+    }
+    self.space = Some(SpaceAsk::Waiting);
+    self.core.send(command);
+    cx.notify();
+  }
+
+  /// Forgets a space creation that failed, as its dialog closes or asks again.
+  pub fn clear_space(&mut self) {
+    if matches!(self.space, Some(SpaceAsk::Failed(_))) {
+      self.space = None;
+    }
   }
 
   /// The order of a Google Chat sidebar section: the user's pick, or the section's default.
@@ -1794,6 +2000,7 @@ impl Store {
       self.query.clear();
       self.search = None;
     }
+    self.search_scope = None;
     self.starting = Some(group.member_ids.clone());
     let id = group.id.clone();
     let history = History {
@@ -1836,7 +2043,8 @@ impl Store {
     self.rebuild_lists();
     self.rebuild_sidebar();
     self.core.send(Command::Open(id.clone()));
-    self.core.send(Command::MarkRead(id));
+    self.core.send(Command::MarkRead(id.clone()));
+    self.load_info(id);
     if let Some(view) = &self.conv {
       view.update(cx, |view, cx| view.started(group, window, cx));
     }
@@ -1859,6 +2067,8 @@ impl Store {
       self.query.clear();
       self.search = None;
     }
+    // The field looked in another conversation.
+    self.search_scope = None;
     self.recent.retain(|r| r != &id);
     self.recent.insert(0, id.clone());
     self.recent.truncate(50);
@@ -1874,7 +2084,49 @@ impl Store {
     self.drop_shortcut(cx);
     self.core.send(Command::Open(id.clone()));
     self.clear_notifications(&id);
-    self.core.send(Command::MarkRead(id));
+    self.core.send(Command::MarkRead(id.clone()));
+    self.load_info(id);
+    cx.notify();
+  }
+
+  /// Asks the core for what the open conversation `id` is (`Command::LoadInfo`), keeping what was known of it.
+  pub fn load_info(&mut self, id: GroupId) {
+    if !self.is_open(&id) {
+      return;
+    }
+    let held = match &mut self.info {
+      Some(held) if held.group == id => held,
+      _ => self.info.insert(OpenInfo {
+        group: id.clone(),
+        info: None,
+        asked: VecDeque::new(),
+        failed: None,
+      }),
+    };
+    held.asked.push_back(InfoAsk::Load);
+    self.core.send(Command::LoadInfo(id));
+  }
+
+  /// Asks for the open conversation's info unless it is known or on its way: as its title menu opens.
+  pub fn want_info(&mut self, id: &GroupId) {
+    let held = self.info.as_ref().filter(|held| held.group == *id);
+    if held.is_none_or(|held| held.known().is_none() && !held.loading()) {
+      self.load_info(id.clone());
+    }
+  }
+
+  /// Sends `command`, a write about the open conversation's info, unless the same `write` still waits for its answer.
+  /// The panel shows it waiting until its `Event::Info`.
+  pub fn write_info(&mut self, write: InfoWrite, command: Command, cx: &mut Context<Self>) {
+    let Some(held) = &mut self.info else {
+      return;
+    };
+    if held.waiting(&write) {
+      return;
+    }
+    held.asked.push_back(InfoAsk::Write(write));
+    held.failed = None;
+    self.core.send(command);
     cx.notify();
   }
 
@@ -1918,6 +2170,9 @@ impl Store {
     // Who has read a conversation belongs to it alone.
     if self.receipts.as_ref().is_some_and(|held| !self.is_open(&held.group)) {
       self.receipts = None;
+    }
+    if self.info.as_ref().is_some_and(|held| !self.is_open(&held.group)) {
+      self.info = None;
     }
     if reopened {
       self.rebuild_sidebar();
@@ -2344,8 +2599,12 @@ impl Store {
     if query.is_empty() {
       return;
     }
-    self.core.send(Command::Search(query.clone()));
-    self.search = Some(Search { query, hits: None });
+    let group = self.search_scope.clone();
+    self.core.send(Command::Search {
+      query: query.clone(),
+      group: group.clone(),
+    });
+    self.search = Some(Search { query, group, hits: None });
     if self.view != View::Home {
       self.go_home(cx);
     }
@@ -2463,23 +2722,6 @@ pub const fn shows_mention(group: &Group) -> bool {
   group.unread && group.mentioned
 }
 
-/// Sections in sidebar order: the user's own A to Z, then the fixed ones. Only those in `present`.
-fn ordered<'a>(present: impl Iterator<Item = &'a Section>) -> Vec<Section> {
-  let present: Vec<&Section> = present.collect();
-  let mut order: Vec<Section> = present
-    .iter()
-    .filter(|section| matches!(section, Section::Custom { .. }))
-    .map(|section| (*section).clone())
-    .collect();
-  order.sort_by_key(|section| section.title().to_lowercase());
-  order.extend(
-    [Section::Dms, Section::Apps, Section::Spaces, Section::Meetings]
-      .into_iter()
-      .filter(|section| present.contains(&section)),
-  );
-  order
-}
-
 /// Whether `view` can be on screen while `features` are on: a feature's view only while it is on.
 pub const fn shows(view: &View, features: Features) -> bool {
   match view {
@@ -2495,8 +2737,8 @@ mod tests {
   use std::sync::Arc;
 
   use super::{
-    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Pane, Section, View, conv, is_older, list_key, section_order,
-    shows, shows_mention, shows_unread, sidebar_rows,
+    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Pane, Search, Section, View, conv, is_older, list_key,
+    section_order, shows, shows_mention, shows_unread, sidebar_rows,
   };
   use crate::settings::{Features, Layout, ListWindow, Sort};
   use gchat_core::{Group, GroupId, GroupKind, Micros, Notify, Placement};
@@ -2812,5 +3054,29 @@ mod tests {
       names(shown.iter()),
       ["ops", "riley", "jordan", "sam", "launch", "design", "budget"]
     );
+  }
+
+  #[test]
+  fn a_search_takes_only_the_answer_for_its_text_and_scope() {
+    let team = GroupId::Space("team".into());
+    let other = GroupId::Dm("rbrooks".into());
+    let everywhere = Search {
+      query: "invoice".into(),
+      group: None,
+      hits: None,
+    };
+    assert!(everywhere.answered_by("invoice", None));
+    assert!(!everywhere.answered_by("invoice", Some(&team)));
+    assert!(!everywhere.answered_by("invoic", None));
+
+    let scoped = Search {
+      query: "invoice".into(),
+      group: Some(team.clone()),
+      hits: None,
+    };
+    assert!(scoped.answered_by("invoice", Some(&team)));
+    // A late answer for every conversation, or for the conversation searched before, never shows.
+    assert!(!scoped.answered_by("invoice", None));
+    assert!(!scoped.answered_by("invoice", Some(&other)));
   }
 }

@@ -1,6 +1,8 @@
-//! New chat: pick people, open their DM, or create a group DM when that set does not exist.
+//! New chat: pick people, open their DM, or create a group DM when that set does not exist. The same picker adds
+//! people to a space or group chat for the info panel (`Purpose::Add`).
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gchat_core::fuzzy::Fuzzy;
@@ -10,7 +12,7 @@ use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::store::Store;
+use crate::store::{InfoWrite, Store};
 use crate::theme::{ACCENT, BORDER, FIELD, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, rgb};
 use crate::ui::{Icon, avatar, icon};
 
@@ -26,12 +28,49 @@ pub enum NewChatEvent {
   Open(GroupId),
 }
 
+/// What the people picked are for.
+#[derive(Clone)]
+pub enum Purpose {
+  /// Their one-to-one chat or group chat opens, made first when there is none.
+  Start,
+  /// They join `group`, which `members` are in already, so none of them is offered.
+  Add {
+    group: GroupId,
+    members: Arc<HashSet<String>>,
+  },
+  /// They are handed back, the chips as they are when Done is pressed: the Create a space dialog's people.
+  Pick(Rc<dyn Fn(Vec<User>, &mut Window, &mut App)>),
+}
+
+impl Purpose {
+  /// The confirming button's label.
+  const fn action(&self) -> &'static str {
+    match self {
+      Self::Start => "Start chat",
+      Self::Add { .. } => "Add",
+      Self::Pick(_) => "Done",
+    }
+  }
+}
+
+/// Opens the picker over the window, with `picked` already chosen. The window root sets it.
+pub struct NewChatOpener(pub Rc<dyn Fn(Vec<User>, Purpose, &mut Window, &mut App)>);
+
+impl Global for NewChatOpener {}
+
+/// Opens the picker for `purpose`, with `picked` already chosen, from any click handler.
+pub fn show(picked: Vec<User>, purpose: Purpose, window: &mut Window, cx: &mut App) {
+  let open = cx.global::<NewChatOpener>().0.clone();
+  open(picked, purpose, window, cx);
+}
+
 pub struct NewChat {
   store: Entity<Store>,
   /// Holds the panel's focus trap, so Tab stays in the dialog.
   focus: FocusHandle,
   input: Entity<InputState>,
   selected: Vec<User>,
+  purpose: Purpose,
   results: Vec<Arc<User>>,
   selected_row: usize,
   _sub: Subscription,
@@ -66,8 +105,18 @@ pub fn match_people(store: &Store, query: &str, skip: impl Fn(&User) -> bool) ->
 }
 
 impl NewChat {
-  pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add 1 or more people"));
+  pub fn new(
+    store: Entity<Store>,
+    picked: Vec<User>,
+    purpose: Purpose,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> Self {
+    let placeholder = match purpose {
+      Purpose::Start => "Add 1 or more people",
+      Purpose::Add { .. } | Purpose::Pick(_) => "Add people by name or email",
+    };
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
       InputEvent::Change => this.refresh(cx),
       InputEvent::PressEnter { .. } => this.on_enter(window, cx),
@@ -78,7 +127,8 @@ impl NewChat {
       store,
       focus: cx.focus_handle(),
       input,
-      selected: Vec::new(),
+      selected: picked,
+      purpose,
       results: Vec::new(),
       selected_row: 0,
       _sub: sub,
@@ -94,7 +144,13 @@ impl NewChat {
   fn refresh(&mut self, cx: &mut Context<Self>) {
     let store = self.store.read(cx);
     let picked: HashSet<&str> = self.selected.iter().map(|user| user.id.as_str()).collect();
-    self.results = match_people(store, &self.query(cx), |user| picked.contains(user.id.as_str()));
+    let members = match &self.purpose {
+      Purpose::Start | Purpose::Pick(_) => None,
+      Purpose::Add { members, .. } => Some(members),
+    };
+    self.results = match_people(store, &self.query(cx), |user| {
+      picked.contains(user.id.as_str()) || members.is_some_and(|members| members.contains(&user.id))
+    });
     if self.selected_row >= self.results.len() {
       self.selected_row = self.results.len().saturating_sub(1);
     }
@@ -128,18 +184,30 @@ impl NewChat {
       self.add_highlighted(window, cx);
       return;
     }
-    if !self.selected.is_empty() {
-      self.start(cx);
+    if !self.selected.is_empty() || matches!(self.purpose, Purpose::Pick(_)) {
+      self.start(window, cx);
       return;
     }
     self.add_highlighted(window, cx);
   }
 
-  fn start(&mut self, cx: &mut Context<Self>) {
+  fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if let Purpose::Pick(done) = &self.purpose {
+      let (done, picked) = (done.clone(), self.selected.clone());
+      cx.emit(NewChatEvent::Close);
+      done(picked, window, cx);
+      return;
+    }
     if self.selected.is_empty() {
       return;
     }
     let ids: Vec<String> = self.selected.iter().map(|user| user.id.clone()).collect();
+    if let Purpose::Add { group, .. } = &self.purpose {
+      let command = Command::AddMembers { group: group.clone(), user_ids: ids };
+      self.store.update(cx, |store, cx| store.write_info(InfoWrite::Add, command, cx));
+      cx.emit(NewChatEvent::Close);
+      return;
+    }
     let store = self.store.read(cx);
     if let Some(id) = store.existing_chat(&ids) {
       cx.emit(NewChatEvent::Open(id));
@@ -178,7 +246,8 @@ impl NewChat {
 impl Render for NewChat {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let images = self.store.read(cx).images.clone();
-    let can_start = !self.selected.is_empty();
+    // Picking for another dialog is done with nobody picked too.
+    let can_start = !self.selected.is_empty() || matches!(self.purpose, Purpose::Pick(_));
     // Enter on an empty field starts the chat once someone is picked, so don't tint a row as if it would be added.
     let arm_row = self.query(cx).is_empty() && can_start;
 
@@ -237,12 +306,12 @@ impl Render for NewChat {
           .cursor_pointer()
           .when(picked, |d| d.bg(rgb(ROW_SELECTED)))
           .when(!picked, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
-          .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+          .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.selected_row = ix;
-            if event.click_count() >= 2 {
+            if event.click_count() >= 2 && !matches!(this.purpose, Purpose::Pick(_)) {
               this.selected.clear();
               this.selected.push(direct.clone());
-              this.start(cx);
+              this.start(window, cx);
             } else {
               this.toggle(person.clone(), cx);
             }
@@ -336,10 +405,10 @@ impl Render for NewChat {
                     d.bg(rgb(ACCENT))
                       .text_color(rgb(WHITE))
                       .cursor_pointer()
-                      .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                      .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                   })
                   .when(!can_start, |d| d.bg(rgb(FIELD)).text_color(rgb(MUTED)))
-                  .child("Start chat"),
+                  .child(self.purpose.action()),
               ),
           )
           .focus_trap("new-chat", &self.focus),

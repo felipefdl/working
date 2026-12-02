@@ -4,7 +4,6 @@
   reason = "read/write stay methods so call sites stay on Cache"
 )]
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,9 +22,9 @@ pub struct WorldCache {
   pub groups: Vec<Group>,
   /// XSRF token with the Unix second it was read, to skip the bootstrap request on the next start.
   pub xsrf: Option<(String, u64)>,
-  /// Names of the user's own sidebar sections, by section id.
+  /// The sidebar's sections in the user's order, as last read.
   #[serde(default)]
-  pub sections: HashMap<String, String>,
+  pub sidebar: Vec<crate::convert::Roster>,
 }
 
 #[derive(Default, Serialize, Deserialize)]

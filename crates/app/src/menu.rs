@@ -9,10 +9,14 @@ use gpui_kit::*;
 
 use gchat_core::{Command, Core, Group, GroupId, GroupKind, Notify, Placement};
 
+use crate::conversation_info;
 use crate::emoji_font;
+use crate::info_logic::{history_switch, people_entries};
 use crate::keys;
+use crate::section_dialog::{self, Ask};
+use crate::section_logic::{self, Entry as SectionEntry};
 use crate::settings::{Place, Settings, Sort};
-use crate::store::{Section, Store};
+use crate::store::{InfoWrite, OpenInfo, Section, Store};
 use crate::theme::{self, ACCENT, BORDER, MUTED, POPOVER, RED, ROW_HOVER, TEXT, rgb};
 use crate::ui::{Icon, icon};
 
@@ -102,8 +106,114 @@ pub fn sort_items(current: Sort, set: impl Fn(Sort, &mut App) + 'static) -> Vec<
     .collect()
 }
 
+/// What a sidebar section header's menu offers, opened at `at`: Create a space (Spaces), Create new section, and for
+/// the user's own sections Rename and Delete section; then the section's two orders; then Move section up and down
+/// where it can move (`section_logic::entries`). Shortcuts offers nothing.
+pub fn section_items(handle: &Entity<Store>, section: &Section, at: Point<Pixels>, cx: &App) -> Vec<MenuItem> {
+  if *section == Section::Shortcuts {
+    return Vec::new();
+  }
+  let store = handle.read(cx);
+  let (creating, moving) = section_logic::entries(&store.sections, section);
+  // Rename, Delete, and the moves are offered only where they apply, so each finds the id it needs.
+  let entry_item = |entry: SectionEntry| -> Option<MenuItem> {
+    let core = store.core.clone();
+    let label = entry.label();
+    Some(match (entry, section) {
+      (SectionEntry::CreateSpace, _) => MenuItem::new(label, |window, cx| {
+        section_dialog::show(Ask::CreateSpace, window, cx);
+      }),
+      (SectionEntry::CreateSection, _) => MenuItem::new(label, |window, cx| {
+        section_dialog::show(Ask::CreateSection, window, cx);
+      }),
+      (SectionEntry::Rename, Section::Custom { id, name }) => {
+        let ask = Ask::Rename { id: id.clone(), name: name.clone() };
+        MenuItem::new(label, move |window, cx| section_dialog::show(ask.clone(), window, cx))
+      },
+      (SectionEntry::Delete, Section::Custom { id, .. }) => {
+        let question = "Its conversations go back to their own sections.";
+        asking(&core, label, question, Command::DeleteSection { id: id.clone() }, at)
+      },
+      (SectionEntry::MoveUp | SectionEntry::MoveDown, _) => {
+        let id = section_logic::section_id(section)?;
+        send(&core, label, Command::MoveSection { id, up: entry == SectionEntry::MoveUp })
+      },
+      (SectionEntry::Rename | SectionEntry::Delete, _) => return None,
+    })
+  };
+  let mut items: Vec<MenuItem> = creating.into_iter().filter_map(entry_item).collect();
+  let key = section.key();
+  let mut orders = sort_items(store.section_sort(section), move |sort, cx| {
+    Settings::update(cx, |settings| {
+      settings.section_sort.insert(key.clone(), sort);
+    });
+  })
+  .into_iter()
+  // No other choice of this menu has an icon: with them the labels would not line up.
+  .map(|item| MenuItem { icon: None, ..item });
+  items.extend(orders.next().map(MenuItem::separated));
+  items.extend(orders);
+  let mut moves = moving.into_iter().filter_map(entry_item);
+  items.extend(moves.next().map(MenuItem::separated));
+  items.extend(moves);
+  items
+}
+
 /// What a right-click at `at` on a conversation row offers. Every list builds its menu here, so they offer the same.
 pub fn conversation_items(store: &Store, group: &Group, at: Point<Pixels>, cx: &App) -> Vec<MenuItem> {
+  let mut items = state_items(store, group);
+  items.push(hotkey_menu(store, &Place::Conversation(group.id.clone()), cx));
+  items.extend(copy_link(&group.id, "Copy link"));
+  items.extend(closing_group(&store.core, group, at));
+  items
+}
+
+/// What a click on a conversation's title offers, as Google Chat's title menu does, opened at `at`: Search in this
+/// chat; the members, details, and naming entries the conversation allows (`info_logic::people_entries`); the row
+/// menu's own choices with the history switch and the link; then the closing ones. What depends on what the user may
+/// do is absent until `Store::info` knows it.
+pub fn title_items(handle: &Entity<Store>, group: &Group, at: Point<Pixels>, cx: &App) -> Vec<MenuItem> {
+  let store = handle.read(cx);
+  let info = store
+    .info
+    .as_ref()
+    .filter(|held| held.group == group.id)
+    .and_then(OpenInfo::known)
+    .cloned();
+  let (id, searcher) = (group.id.clone(), handle.clone());
+  let mut items = vec![MenuItem::new("Search in this chat", move |window, cx| {
+    searcher.update(cx, |store, cx| store.search_in(id.clone(), window, cx));
+  })];
+  let mut people = people_entries(group.kind, info.as_deref()).into_iter().map(|entry| {
+    let (id, store) = (group.id.clone(), handle.clone());
+    MenuItem::new(entry.label(), move |window, cx| {
+      conversation_info::run(entry, &id, &store, window, cx)
+    })
+  });
+  items.extend(people.next().map(MenuItem::separated));
+  items.extend(people);
+  let mut state = state_items(store, group).into_iter();
+  items.extend(state.next().map(MenuItem::separated));
+  items.extend(state);
+  if let Some(on) = history_switch(info.as_deref()) {
+    let (id, writer) = (group.id.clone(), handle.clone());
+    let label = if on {
+      "Turn on history"
+    } else {
+      "Turn off history"
+    };
+    items.push(MenuItem::new(label, move |_, cx| {
+      let command = Command::SetHistory { group: id.clone(), on };
+      writer.update(cx, |store, cx| store.write_info(InfoWrite::History, command, cx));
+    }));
+  }
+  items.extend(copy_link(&group.id, "Copy link to this conversation"));
+  items.extend(closing_group(&store.core, group, at));
+  items
+}
+
+/// Mark as read or unread, Pin or Unpin, Mute or Unmute, Notifications, and Move conversation where it can move.
+fn state_items(store: &Store, group: &Group) -> Vec<MenuItem> {
   let core = &store.core;
   let id = &group.id;
   let mut items = vec![
@@ -125,15 +235,21 @@ pub fn conversation_items(store: &Store, group: &Group, at: Point<Pixels>, cx: &
     notify_menu(core, group),
   ];
   items.extend(move_menu(core, group, &store.custom_sections()));
-  items.push(hotkey_menu(store, &Place::Conversation(id.clone()), cx));
-  let link = conversation_link(id);
-  items.push(MenuItem::new("Copy link", move |_, cx| {
-    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-  }));
-  let mut closing = closing_items(core, group, at).into_iter();
-  items.extend(closing.next().map(MenuItem::separated));
-  items.extend(closing);
   items
+}
+
+/// A choice that copies the conversation's address in Google Chat, where it has one.
+fn copy_link(id: &GroupId, label: &'static str) -> Option<MenuItem> {
+  let link = gchat_core::conversation_link(id)?;
+  Some(MenuItem::new(label, move |_, cx| {
+    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+  }))
+}
+
+/// The closing choices (`closing_items`) as a group of their own, under a line.
+fn closing_group(core: &Core, group: &Group, at: Point<Pixels>) -> impl Iterator<Item = MenuItem> {
+  let mut closing = closing_items(core, group, at).into_iter();
+  closing.next().map(MenuItem::separated).into_iter().chain(closing)
 }
 
 /// What a number key's place is called in the Assign shortcut submenu. Nothing for a conversation that is gone.
@@ -327,14 +443,6 @@ fn closing_items(core: &Core, group: &Group, at: Point<Pixels>) -> Vec<MenuItem>
     ));
   }
   items
-}
-
-/// The address Google Chat opens a conversation at.
-fn conversation_link(id: &GroupId) -> String {
-  match id {
-    GroupId::Space(id) => format!("https://chat.google.com/room/{id}"),
-    GroupId::Dm(id) => format!("https://chat.google.com/dm/{id}"),
-  }
 }
 
 struct Shown {
@@ -711,22 +819,10 @@ impl Render for ContextMenu {
 
 #[cfg(test)]
 mod tests {
-  use gchat_core::{GroupId, GroupKind, Notify, Placement};
+  use gchat_core::{GroupKind, Notify, Placement};
 
-  use super::{conversation_link, move_targets, notify_levels};
+  use super::{move_targets, notify_levels};
   use crate::store::Section;
-
-  #[test]
-  fn links_a_space_as_a_room_and_a_dm_as_a_dm() {
-    assert_eq!(
-      conversation_link(&GroupId::Space("AAAAb1c2d3".into())),
-      "https://chat.google.com/room/AAAAb1c2d3"
-    );
-    assert_eq!(
-      conversation_link(&GroupId::Dm("x9y8z7".into())),
-      "https://chat.google.com/dm/x9y8z7"
-    );
-  }
 
   #[test]
   fn spaces_offer_every_level_and_chats_all_or_none() {

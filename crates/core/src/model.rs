@@ -33,6 +33,42 @@ impl GroupId {
   }
 }
 
+/// The address of a conversation in the Google Chat web app, as its "Copy link" gives it.
+///
+/// `chat.google.com/room/<id>` for a space, `chat.google.com/dm/<id>` for a direct message or group chat. `None` for
+/// a chat still being created, which has no address yet.
+pub fn conversation_link(group: &GroupId) -> Option<String> {
+  if *group == GroupId::starting() {
+    return None;
+  }
+  Some(match group {
+    GroupId::Space(id) => format!("https://chat.google.com/room/{id}"),
+    GroupId::Dm(id) => format!("https://chat.google.com/dm/{id}"),
+  })
+}
+
+/// A section of the Google Chat sidebar.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SectionId {
+  /// Direct messages.
+  Dms,
+  /// Spaces.
+  Spaces,
+  /// Apps.
+  Apps,
+  /// A section the user made, by the id `Placement::Custom` carries.
+  Custom(String),
+}
+
+/// One section of the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarSection {
+  /// Which section.
+  pub id: SectionId,
+  /// The user's name for a custom section; empty for the built-in ones.
+  pub name: String,
+}
+
 /// Kind of conversation, as the sidebar groups them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupKind {
@@ -167,6 +203,61 @@ pub struct User {
   /// The account no longer exists.
   #[serde(default)]
   pub deleted: bool,
+}
+
+/// What a member may do in a space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberRole {
+  /// Manages the space and its managers; can delete it.
+  Owner,
+  /// Manages the space's members and settings.
+  Manager,
+  /// Takes part.
+  Member,
+}
+
+/// One joined person or app of a conversation, with their role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+  /// Who.
+  pub user: User,
+  /// What they may do; `Member` outside spaces.
+  pub role: MemberRole,
+}
+
+/// What the title menu and the info panel show about one conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each flag is one thing Google Chat lets the user do here"
+)]
+pub struct GroupInfo {
+  /// Joined people and apps, the signed-in user included: owners, then managers, then members, each A to Z.
+  pub members: Vec<Member>,
+  /// The space's description; empty elsewhere.
+  pub description: String,
+  /// The space's guidelines; empty elsewhere.
+  pub guidelines: String,
+  /// Whether history is on. `None` when the conversation has no history setting.
+  pub history: Option<bool>,
+  /// The user may add people.
+  pub can_add: bool,
+  /// The user may remove members and change roles.
+  pub can_manage: bool,
+  /// The user may change the name, description, and guidelines.
+  pub can_edit: bool,
+  /// The user may turn history on or off.
+  pub can_set_history: bool,
+}
+
+/// Puts members in the order `GroupInfo::members` promises: owners, then managers, then members, each A to Z by name.
+pub(crate) fn sort_members(members: &mut [Member]) {
+  let rank = |role: MemberRole| match role {
+    MemberRole::Owner => 0,
+    MemberRole::Manager => 1,
+    MemberRole::Member => 2,
+  };
+  members.sort_by_cached_key(|member| (rank(member.role), member.user.name.to_lowercase()));
 }
 
 /// A Chat app command the composer offers after `/`.
@@ -1196,6 +1287,8 @@ pub enum Event {
   SearchResults {
     /// Search string that produced these hits.
     query: String,
+    /// The one conversation searched, or `None` for every conversation.
+    group: Option<GroupId>,
     /// Best matches first.
     hits: Arc<Vec<SearchHit>>,
   },
@@ -1262,6 +1355,15 @@ pub enum Event {
     /// Joined members, people and apps.
     users: Arc<Vec<User>>,
   },
+  /// What the title menu and the info panel show about a conversation: answer to `Command::LoadInfo`, and to each
+  /// write about it (`AddMembers`, `RemoveMember`, `SetRole`, `Rename`, `SetDetails`, `SetHistory`), once, with the
+  /// truth after the write.
+  Info {
+    /// Conversation.
+    group: GroupId,
+    /// What it is now, or why it could not be read, already safe to show.
+    info: Result<Arc<GroupInfo>, String>,
+  },
   /// The commands of the apps in a conversation, by name: answer to `Command::LoadSlashCommands`.
   SlashCommands {
     /// Conversation.
@@ -1286,6 +1388,9 @@ pub enum Event {
   ChatStarting(Group),
   /// The chat `Command::CreateChat` asked for could not be created, and why.
   ChatFailed(String),
+  /// The sidebar's sections in the user's order, custom ones without conversations included: sent with the first
+  /// world and after every change, and once after each section write with the truth after it.
+  Sections(Arc<Vec<SidebarSection>>),
   /// Open this conversation: answer to `Command::CreateChat`, the chat it created or an existing one it found.
   OpenChat(GroupId),
   /// The account's calendars, primary first: answer to `Command::LoadCalendars`. Replaces what came before.
@@ -1365,8 +1470,13 @@ pub enum Command {
   LoadOlder(GroupId),
   /// Fetch the page after the newest message held, when `History::reached_end` is false.
   LoadNewer(GroupId),
-  /// Search messages across all conversations. Answers `SearchResults`.
-  Search(String),
+  /// Search messages, in one conversation or with `group` `None` in every one. Answers `SearchResults`.
+  Search {
+    /// Words to find.
+    query: String,
+    /// The one conversation to search, or `None` for every conversation.
+    group: Option<GroupId>,
+  },
   /// Fetch a shortcut's messages: the newest page without `cursor`, the next older page with one.
   /// Answers `Event::Shortcut`.
   LoadShortcut {
@@ -1406,6 +1516,54 @@ pub enum Command {
   LoadMembers(GroupId),
   /// Fetch the slash commands of the apps in a conversation. Answers `Event::SlashCommands`.
   LoadSlashCommands(GroupId),
+  /// Fetch a conversation's members, details, and what the user may change. Answers `Event::Info`.
+  LoadInfo(GroupId),
+  /// Adds people to a space or group chat. Answers `Event::Info`.
+  AddMembers {
+    /// Conversation.
+    group: GroupId,
+    /// People to add.
+    user_ids: Vec<String>,
+  },
+  /// Removes someone else from a space. Answers `Event::Info`.
+  RemoveMember {
+    /// Conversation.
+    group: GroupId,
+    /// Who to remove.
+    user_id: String,
+  },
+  /// Changes a member's role in a space. Answers `Event::Info`.
+  SetRole {
+    /// Conversation.
+    group: GroupId,
+    /// Whose role.
+    user_id: String,
+    /// The new role.
+    role: MemberRole,
+  },
+  /// Names a group chat, or renames a space. Answers `Event::GroupUpsert` and `Event::Info`.
+  Rename {
+    /// Conversation.
+    group: GroupId,
+    /// The new name.
+    name: String,
+  },
+  /// Replaces a space's description and guidelines. Answers `Event::Info`.
+  SetDetails {
+    /// Conversation.
+    group: GroupId,
+    /// The new description.
+    description: String,
+    /// The new guidelines.
+    guidelines: String,
+  },
+  /// Turns a conversation's history on or off. Answers `Event::Info`.
+  SetHistory {
+    /// Conversation.
+    group: GroupId,
+    /// On, or off.
+    on: bool,
+  },
   /// Replaces the text of one of the user's own messages.
   Edit {
     /// Conversation.
@@ -1560,6 +1718,40 @@ pub enum Command {
   /// Opens an existing conversation with that set when there is one.
   CreateChat {
     /// Other participants.
+    user_ids: Vec<String>,
+  },
+  /// Creates a custom sidebar section at the end. Answers `Event::Sections`.
+  CreateSection {
+    /// Its name.
+    name: String,
+  },
+  /// Renames a custom section. Answers `Event::Sections`.
+  RenameSection {
+    /// The section's id, as `Placement::Custom` carries it.
+    id: String,
+    /// The new name.
+    name: String,
+  },
+  /// Deletes a custom section; its conversations go back to the section of their kind. Answers `Event::Sections`.
+  DeleteSection {
+    /// The section's id.
+    id: String,
+  },
+  /// Moves a section one place up or down. Answers `Event::Sections`.
+  MoveSection {
+    /// Which section.
+    id: SectionId,
+    /// Up, or down.
+    up: bool,
+  },
+  /// Creates a named space with these people invited. Answers as `CreateChat` does: `ChatStarting`, then
+  /// `GroupUpsert` and `OpenChat`, or `ChatFailed`.
+  CreateSpace {
+    /// The space's name.
+    name: String,
+    /// Its emoji avatar.
+    emoji: Option<String>,
+    /// People to invite, not the signed-in user.
     user_ids: Vec<String>,
   },
   /// The session file was written after sign-in. Load it and continue.

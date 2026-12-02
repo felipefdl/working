@@ -20,6 +20,7 @@ use crate::conv_list::{buffer_name, hint};
 use crate::emoji_font;
 use crate::format_logic::Format;
 use crate::images::{self, Images};
+use crate::menu;
 use crate::message::{self, Act, Actor, MsgCtx, Opener, Reactors, Readers, Row};
 use crate::settings::{Layout, MessageStyle, RewriteTool, Settings, SidebarSide, ThreadView};
 use crate::store::{Forwarding, History, Store};
@@ -40,6 +41,8 @@ const THREAD_POPUP: (Size<f32>, Size<f32>) =
   (Size { width: 640.0, height: 420.0 }, Size { width: 1040.0, height: 1200.0 });
 /// The room a modal leaves to each edge of the window.
 const MODAL_MARGIN: f32 = 16.0;
+/// The room between a conversation's title and the menu it opens.
+const TITLE_MENU_GAP: f32 = 4.0;
 
 actions!(working, [FormatBold, FormatItalic, FormatStrikethrough, FormatBulletedList]);
 
@@ -2541,21 +2544,64 @@ impl ConversationView {
             .child(icon(Icon::ArrowLeft, 18., TEXT)),
         )
       })
-      .child(group_avatar(&self.images, cx, &self.group, 32.))
       .child(
-        div()
-          .min_w_0()
-          .truncate()
-          .text_size(px(18.))
-          .font_weight(FontWeight::MEDIUM)
-          .text_color(rgb(TEXT))
-          .child(self.group.name.clone()),
+        self
+          .title_button("title")
+          .h(px(40.))
+          .px_2()
+          .gap_3()
+          .rounded(px(10.))
+          .child(group_avatar(&self.images, cx, &self.group, 32.))
+          .child(
+            div()
+              .min_w_0()
+              .truncate()
+              .text_size(px(18.))
+              .font_weight(FontWeight::MEDIUM)
+              .text_color(rgb(TEXT))
+              .child(emoji_font::text(self.group.name.clone())),
+          )
+          .child(icon(Icon::ChevronDown, 16., MUTED)),
       )
       .child(div().flex_1())
       .child(self.meet_button(36., 17., cx))
   }
 
-  /// IRC's title bar: one line of the buffer name in the monospaced font, then the call button.
+  /// The conversation's title as a button that opens its title menu (`menu::title_items`) under it, as Google Chat's
+  /// does. The caller fills it. A chat still being created has no menu.
+  fn title_button(&self, id: &'static str) -> Stateful<Div> {
+    // Where the title was last laid out (window coordinates), written as it is prepainted, so the menu opens under it.
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let laid_out = bounds.clone();
+    let (store, group) = (self.store.clone(), self.group.clone());
+    h_flex()
+      .id(id)
+      .min_w_0()
+      .relative()
+      .items_center()
+      .child(
+        canvas(move |at, _, _| laid_out.set(at), |_, (), _, _| {})
+          .absolute()
+          .size_full(),
+      )
+      .when(!self.starting, |title| {
+        title
+          .cursor_pointer()
+          .hover(|s| s.bg(rgb(ROW_HOVER)))
+          .on_click(move |_, window, cx| {
+            let Some(store) = store.upgrade() else {
+              return;
+            };
+            store.update(cx, |store, _| store.want_info(&group.id));
+            let under = bounds.get().bottom_left() + point(px(0.), px(TITLE_MENU_GAP));
+            let items = menu::title_items(&store, &group, under, cx);
+            menu::show(under, items, window, cx);
+          })
+      })
+  }
+
+  /// IRC's title bar: one line of the buffer name in the monospaced font, which opens the title menu, then the call
+  /// button.
   fn irc_header(&self, cx: &mut Context<Self>) -> Div {
     h_flex()
       .h(px(IRC_BAR_HEIGHT))
@@ -2566,16 +2612,18 @@ impl ConversationView {
       .border_b_1()
       .border_color(rgb(BORDER))
       .child(
-        div()
-          .flex_1()
-          .min_w_0()
-          .truncate()
-          .font_family(mono())
-          .text_size(px(13.))
-          .font_weight(FontWeight::BOLD)
-          .text_color(rgb(TEXT))
-          .child(emoji_font::text(buffer_name(&self.group))),
+        self.title_button("irc-title").px_1().rounded(px(4.)).child(
+          div()
+            .min_w_0()
+            .truncate()
+            .font_family(mono())
+            .text_size(px(13.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(TEXT))
+            .child(emoji_font::text(buffer_name(&self.group))),
+        ),
       )
+      .child(div().flex_1())
       .child(self.meet_button(26., 14., cx))
   }
 
