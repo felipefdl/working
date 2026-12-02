@@ -2,6 +2,16 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.19.0 - 2026-12-02
+
+- **A menu on the conversation's title.** Click the title of a conversation to search in it, see its members, add people, name a group chat, start a new chat with the same person, turn history on or off, copy its link, and reach what the right-click menu of the list already had: mark as unread, pin, mute, notifications, leave, hide, block, and delete.
+- **Members and space details.** View members lists everyone in a conversation with their email. In a space you manage, change a member's role between Owner, Manager, and Member, remove a member, and add people. Space details shows the name, description, and guidelines, and lets you change them where the space allows it.
+- **Search in one conversation.** Search in this chat puts the conversation in the search field as a chip, and the results come only from it. Backspace in the empty field, the chip's close button, or Escape goes back to searching everywhere.
+- **A menu on each sidebar section.** In the Google Chat layout, right-click a section's header, or use its menu button, to create a space, create a section of your own, rename or delete one, choose its sort order, and move it up or down. The order is the one Google Chat keeps, so it follows you to the web, and a section with no conversations still shows.
+- **Create a space.** Give it a name, an emoji if you like, and the people to add.
+- **Editing a message keeps its mentions and formatting.** Before, saving an edit turned mentions into plain text and dropped bold, italic, strikethrough, code, and bullets. Underline and formatting inside a word, which the composer cannot show, stay on the parts of the message you did not change.
+- Pin, hide, block, and delete now say so when Google Chat refuses them. Before, a refused change looked like it had worked.
+
 ## 0.18.0 - 2026-12-01
 
 - **See who is in a call.** In a call on macOS and Windows, the top of the call window shows a round picture of each person Meet has on screen. Whoever is speaking gets a ring and a soft glow around their picture. When the window is too narrow for everyone, a count says how many more there are.
