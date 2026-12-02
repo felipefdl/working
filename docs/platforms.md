@@ -57,13 +57,9 @@ There is no unread count: Windows has none on a taskbar icon.
 
 Updates keep your shortcuts as they are: the Start Menu shortcut is renewed, and a Desktop shortcut you deleted does not come back.
 
-### Known limits
-
-- In Mail, an email scrolled partly out of the reading pane keeps drawing past the pane, over the thread's subject line, the Mail toolbar, and the window's top bar. gpui-webview does not clip a webview to a scrolling pane on Windows.
-
 ## Mail
 
-Each email's HTML renders in the system web view: WKWebView on macOS, WebKitGTK on Linux, and WebView2 on Windows. The page runs none of the email's scripts, frames, or forms, and its links open in the default browser. Notifications for new mail and the unread count follow each system's notes above, and on Windows an email can draw past the reading pane (see Windows, Known limits).
+Each email's HTML renders in the system web view: WKWebView on macOS, WebKitGTK on Linux, and WebView2 on Windows. The page runs none of the email's scripts, frames, or forms, and its links open in the default browser. Notifications for new mail and the unread count follow each system's notes above.
 
 ## Shortcuts
 
