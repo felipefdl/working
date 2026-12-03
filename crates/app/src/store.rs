@@ -12,6 +12,7 @@ use gchat_core::{
 use gpui_kit::*;
 
 use crate::conversation::ConversationView;
+use crate::drafts;
 use crate::images::Images;
 use crate::mail_lists::{MailLists, mailbox_kind};
 use crate::section_logic::{self, sidebar_order};
@@ -248,6 +249,9 @@ const EVENT_KEY: &str = "event/";
 
 /// How many reminders' events a click can still find.
 const REMINDED_LIMIT: usize = 20;
+
+/// How long the drafts wait after the last change before they go to the core to be kept on disk.
+const DRAFTS_SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum View {
@@ -738,6 +742,10 @@ pub struct Store {
   pub calendar: CalendarData,
   pub meet: MeetData,
   pub mail: MailData,
+  /// The composers' unsent drafts, shared with the conversation view.
+  pub drafts: drafts::Shared,
+  /// Sends the drafts to the core once typing pauses (`DRAFTS_SAVE_DELAY`).
+  drafts_save: Option<Task<()>>,
 }
 
 impl Store {
@@ -803,6 +811,28 @@ impl Store {
       calendar: CalendarData::default(),
       meet: MeetData::default(),
       mail: MailData::default(),
+      drafts: drafts::Shared::default(),
+      drafts_save: None,
+    }
+  }
+
+  /// The drafts changed (`Drafts::set`): they go to the core once typing pauses, and the rows redraw when a
+  /// conversation came to hold one or stopped holding any (`flipped`).
+  pub fn drafts_changed(&mut self, flipped: bool, cx: &mut Context<Self>) {
+    self.drafts_save = Some(cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(DRAFTS_SAVE_DELAY).await;
+      this.update(cx, |this, _| this.save_drafts()).ok();
+    }));
+    if flipped {
+      cx.notify();
+    }
+  }
+
+  /// Sends the drafts to the core to keep on disk, when they changed since the last time.
+  pub fn save_drafts(&mut self) {
+    self.drafts_save = None;
+    if let Some(drafts) = self.drafts.borrow_mut().take_changed() {
+      self.core.send(Command::SaveDrafts(drafts));
     }
   }
 
@@ -1275,6 +1305,13 @@ impl Store {
           changed = true;
         },
         Event::EventReminder { event, minutes } => self.remind(event, minutes, window, cx),
+        Event::Drafts(kept) => {
+          self.drafts.borrow_mut().load(kept);
+          if let Some(conv) = &self.conv {
+            conv.update(cx, |conv, cx| conv.show_drafts(window, cx));
+          }
+          changed = true;
+        },
       }
     }
     if groups_dirty {
@@ -1316,7 +1353,7 @@ impl Store {
     }
   }
 
-  fn is_open(&self, group: &GroupId) -> bool {
+  pub fn is_open(&self, group: &GroupId) -> bool {
     matches!(&self.view, View::Conversation(open) if open == group)
   }
 
@@ -2009,9 +2046,9 @@ impl Store {
       reached_end: true,
     };
     let store = cx.weak_entity();
-    let (core, images, me) = (self.core.clone(), self.images.clone(), self.me.clone());
+    let (core, images, me, drafts) = (self.core.clone(), self.images.clone(), self.me.clone(), self.drafts.clone());
     self.conv = Some(cx.new(|cx| {
-      let mut view = ConversationView::new(store, core, images, group, me, Some(history), window, cx);
+      let mut view = ConversationView::new(store, core, images, drafts, group, me, Some(history), window, cx);
       view.hold();
       view
     }));
@@ -2075,8 +2112,8 @@ impl Store {
     // A window left by a jump is not what opening shows: the core answers with the latest messages.
     let history = self.histories.get(&id).filter(|history| history.reached_end).cloned();
     let store = cx.weak_entity();
-    let (core, images, me) = (self.core.clone(), self.images.clone(), self.me.clone());
-    self.conv = Some(cx.new(|cx| ConversationView::new(store, core, images, group, me, history, window, cx)));
+    let (core, images, me, drafts) = (self.core.clone(), self.images.clone(), self.me.clone(), self.drafts.clone());
+    self.conv = Some(cx.new(|cx| ConversationView::new(store, core, images, drafts, group, me, history, window, cx)));
     self.set_view(View::Conversation(id.clone()));
     self.hand_forward(window, cx);
     // The open conversation is never held back as older.
@@ -2618,8 +2655,8 @@ impl Store {
     };
     if !self.is_open(&hit.group) {
       let store = cx.weak_entity();
-      let (core, images, me) = (self.core.clone(), self.images.clone(), self.me.clone());
-      self.conv = Some(cx.new(|cx| ConversationView::new(store, core, images, group, me, None, window, cx)));
+      let (core, images, me, drafts) = (self.core.clone(), self.images.clone(), self.me.clone(), self.drafts.clone());
+      self.conv = Some(cx.new(|cx| ConversationView::new(store, core, images, drafts, group, me, None, window, cx)));
       self.set_view(View::Conversation(hit.group.clone()));
       self.hand_forward(window, cx);
       self.drop_shortcut(cx);

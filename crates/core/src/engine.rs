@@ -542,6 +542,7 @@ async fn wait_for_session(
             pending.mcp = config;
           },
           Command::SetPresence(presence) => pending.presence = Some(presence),
+          Command::SaveDrafts(drafts) => crate::drafts::store(&drafts),
           Command::CreateMeeting => {
             let _ = events.send(Event::MeetingCreated(Err("Sign in to start.".into())));
           },
@@ -580,6 +581,7 @@ async fn run(
     let cache = cache.clone();
     move || cache.trim_images()
   });
+  let _ = events.send(Event::Drafts(crate::drafts::load(&crate::drafts::path())));
   let world = cache.world();
   if let Some(me) = &world.me {
     let _ = events.send(Event::Me(me.clone()));
@@ -605,7 +607,10 @@ async fn run(
           pending = held;
           http
         },
-        None => return,
+        None => {
+          crate::drafts::drain(&commands);
+          return;
+        },
       }
     },
   };
@@ -699,6 +704,7 @@ async fn run(
   // written before the runtime stops.
   engine.stop_mail_watch();
   engine.watch_events(false);
+  crate::drafts::drain(&commands);
   engine.write_histories().await;
 }
 
@@ -2215,6 +2221,7 @@ impl Engine {
         tokio::spawn(async move { engine.mail.close().await });
       },
       Command::WatchEvents(on) => self.watch_events(on),
+      Command::SaveDrafts(drafts) => crate::drafts::store(&drafts),
       Command::MarkMail { thread, read } => self.write_mail(MailChange::Mark { thread, read }),
       Command::ArchiveMail { thread, archive } => self.write_mail(MailChange::Archive { thread, archive }),
       Command::TrashMail { thread } => self.write_mail(MailChange::Trash { thread }),

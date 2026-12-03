@@ -8,6 +8,7 @@ mod calendar;
 mod channel;
 mod convert;
 mod demo;
+mod drafts;
 mod engine;
 pub mod fuzzy;
 mod http;
@@ -119,9 +120,7 @@ impl Core {
     let (stop, stop_rx) = flume::bounded(1);
     let (done, stopped) = flume::bounded(1);
     let fetcher = if demo_mode() {
-      // The demo writes nothing to disk: it is done at once.
-      drop((stop_rx, done));
-      demo::spawn(command_rx, event_tx)
+      demo::spawn(command_rx, event_tx, stop_rx, done)
     } else {
       engine::spawn(command_rx, event_tx, stop_rx, done)
     };

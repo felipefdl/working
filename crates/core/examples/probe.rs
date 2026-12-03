@@ -515,6 +515,8 @@ fn main() {
         Err(error) => println!("[{at}ms] info failed: {error}"),
       },
       Event::Sections(sections) => println!("[{at}ms] sections: {}", sections.len()),
+      // Counts, never text.
+      Event::Drafts(drafts) => println!("[{at}ms] drafts: {}", drafts.len()),
       Event::Error(error) => println!("[{at}ms] error: {error}"),
     }
   }

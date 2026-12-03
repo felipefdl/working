@@ -8,8 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gchat_core::{Command, Core, Group, GroupKind, Message, Micros, Quoting, ReadReceipt, SlashCommand, User};
-use gpui_kit::component::input::{Input, InputEvent, InputState, MoveUp, Paste, RopeExt as _, Textarea, TextareaState};
+use gchat_core::{Command, Core, Draft, Group, GroupKind, Message, Micros, Quoting, ReadReceipt, SlashCommand, User};
+use gpui_kit::component::input::{
+  Input, InputContent, InputEvent, InputState, MoveUp, Paste, RopeExt as _, Textarea, TextareaState,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,6 +19,7 @@ use gpui_kit::*;
 
 use crate::completion::{self, Member, Menu, Trigger};
 use crate::conv_list::{buffer_name, hint};
+use crate::drafts;
 use crate::emoji_font;
 use crate::format_logic::Format;
 use crate::images::{self, Images};
@@ -446,6 +449,8 @@ pub struct ConversationView {
   thread_focus: FocusHandle,
   loaded: bool,
   composer: Entity<TextareaState>,
+  /// The composers' unsent drafts, the store's: each composer's text goes in as it changes.
+  drafts: drafts::Shared,
   load: LoadState,
   typing_sent: bool,
   typing_task: Option<Task<()>>,
@@ -505,6 +510,7 @@ impl ConversationView {
     store: WeakEntity<Store>,
     core: Core,
     images: Images,
+    drafts: drafts::Shared,
     group: Group,
     me: Option<User>,
     history: Option<History>,
@@ -583,6 +589,7 @@ impl ConversationView {
       cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
         InputEvent::Change => {
           this.on_typed(cx);
+          this.save_draft(false, cx);
           this.refresh_menu(false, cx);
         },
         InputEvent::PressEnter { shift: false, .. } => this.submit(false, window, cx),
@@ -618,6 +625,7 @@ impl ConversationView {
       thread_focus: cx.focus_handle(),
       loaded,
       composer,
+      drafts,
       load,
       typing_sent: false,
       typing_task: None,
@@ -655,6 +663,7 @@ impl ConversationView {
     // What the view draws from outside it: the header's and the `@` menu's pictures, and the header's presence dot.
     view._subs.push(cx.observe(view.images.tick(), |_, _, cx| cx.notify()));
     view._subs.push(cx.observe_global::<crate::ui::People>(|_, cx| cx.notify()));
+    view.show_draft(false, window, cx);
     view.want_members(cx);
     view.place_new_line(false, true, cx);
     view.schedule_top_check(cx);
@@ -690,6 +699,69 @@ impl ConversationView {
     self.set_group(group, cx);
     if std::mem::take(&mut self.send_held) {
       self.send(window, cx);
+    } else {
+      // What was written while it was starting is the draft of the conversation it is now.
+      self.save_draft(false, cx);
+    }
+  }
+
+  /// Keeps what a composer holds as its draft, or takes its draft away once it is empty. A message being changed is
+  /// no draft, and a chat still being created has no conversation to keep one under.
+  fn save_draft(&self, in_thread: bool, cx: &mut Context<Self>) {
+    let editing = self.editing.as_ref().is_some_and(|editing| editing.in_thread == in_thread);
+    if self.starting || editing {
+      return;
+    }
+    let (composer, topic) = match (&self.thread, in_thread) {
+      (Some(thread), true) => (&thread.composer, Some(thread.topic.clone())),
+      (None, true) => return,
+      (_, false) => (&self.composer, None),
+    };
+    let content = composer.read(cx).content();
+    let draft = Draft {
+      group: self.group.id.clone(),
+      topic,
+      chips: completion::draft_chips(&content),
+      text: content.text().to_string(),
+    };
+    let flipped = self.drafts.borrow_mut().set(draft);
+    // After the current update: this can run while the store is being updated.
+    let store = self.store.clone();
+    cx.defer(move |cx| {
+      store.update(cx, |store, cx| store.drafts_changed(flipped, cx)).ok();
+    });
+  }
+
+  /// Puts a composer's draft in it, its chips included, with the caret at the end; empty when it has none.
+  fn show_draft(&self, in_thread: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let (composer, topic) = match (&self.thread, in_thread) {
+      (Some(thread), true) => (&thread.composer, Some(thread.topic.as_str())),
+      (None, true) => return,
+      (_, false) => (&self.composer, None),
+    };
+    let content = self.drafts.borrow().get(&self.group.id, topic).map_or_else(
+      || InputContent::new(""),
+      |draft| completion::draft_content(&draft.text, &draft.chips),
+    );
+    composer.update(cx, |state, cx| {
+      state.set_value(content, window, cx);
+      // A multi-line value puts the caret at the start; writing goes on from the end.
+      let end = state.text().offset_to_position(state.text().len());
+      state.set_cursor_position(end, window, cx);
+    });
+  }
+
+  /// The drafts kept on disk came (`Event::Drafts`): each composer with nothing in it, and no message being changed,
+  /// shows its draft. Called by the store while it is being updated: it must not reach the store.
+  pub fn show_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    for in_thread in [false, true] {
+      let editing = self.editing.as_ref().is_some_and(|editing| editing.in_thread == in_thread);
+      let empty = self
+        .composer_of(in_thread)
+        .is_some_and(|composer| composer.read(cx).text().len() == 0);
+      if !editing && empty {
+        self.show_draft(in_thread, window, cx);
+      }
     }
   }
 
@@ -1303,7 +1375,13 @@ impl ConversationView {
       scroll_list(&self.main, None, cx);
     }
     self.stop_typing();
-    self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+    if editing {
+      // The draft the change took the place of comes back.
+      self.show_draft(false, window, cx);
+    } else {
+      self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+      self.save_draft(false, cx);
+    }
     cx.notify();
   }
 
@@ -1363,7 +1441,7 @@ impl ConversationView {
       },
       Act::Quote => {
         if self.editing.take_if(|editing| !editing.in_thread).is_some() {
-          self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+          self.show_draft(false, window, cx);
         }
         self.take_forward(cx);
         self.quoting = Some(message.clone());
@@ -1408,7 +1486,7 @@ impl ConversationView {
   pub fn set_forward(&mut self, forwarding: Forwarding, window: &mut Window, cx: &mut Context<Self>) {
     self.quoting = None;
     if self.editing.take_if(|editing| !editing.in_thread).is_some() {
-      self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+      self.show_draft(false, window, cx);
     }
     self.forwarding = Some(forwarding);
     // A thread pop-up would cover the chip: it closes, giving the keyboard to the main composer.
@@ -1438,11 +1516,8 @@ impl ConversationView {
       cx.notify();
       return quoting || forwarding;
     };
-    let composer = match (&self.thread, editing.in_thread) {
-      (Some(thread), true) => thread.composer.clone(),
-      _ => self.composer.clone(),
-    };
-    composer.update(cx, |state, cx| state.set_value("", window, cx));
+    // The draft the change took the place of comes back.
+    self.show_draft(editing.in_thread && self.thread.is_some(), window, cx);
     cx.notify();
     true
   }
@@ -1551,13 +1626,18 @@ impl ConversationView {
         .placeholder("Reply")
     });
     let sub = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
-      InputEvent::Change => this.refresh_menu(true, cx),
+      InputEvent::Change => {
+        this.save_draft(true, cx);
+        this.refresh_menu(true, cx);
+      },
       InputEvent::PressEnter { shift: false, .. } => this.submit(true, window, cx),
       _ => {},
     });
     composer.update(cx, |state, cx| state.focus(window, cx));
     if let Some(old) = self.thread.take() {
       self.left_thread(old.topic);
+      // A change to a reply went with the panel it was in.
+      self.editing.take_if(|editing| editing.in_thread);
     }
     self.thread = Some(Thread {
       topic: topic.to_string(),
@@ -1566,6 +1646,7 @@ impl ConversationView {
       files: Vec::new(),
       _sub: sub,
     });
+    self.show_draft(true, window, cx);
     self.set_under_thread(cx);
     self.rebuild_main(0, cx);
     self.sync_marks(cx);
@@ -1626,9 +1707,13 @@ impl ConversationView {
       });
       scroll_list(&thread.view, None, cx);
     }
-    thread.composer.update(cx, |state, cx| state.set_value("", window, cx));
     if sent {
+      thread.composer.update(cx, |state, cx| state.set_value("", window, cx));
+      self.save_draft(true, cx);
       self.sent(cx);
+    } else {
+      // The draft the change took the place of comes back.
+      self.show_draft(true, window, cx);
     }
     cx.notify();
   }

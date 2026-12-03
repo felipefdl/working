@@ -278,7 +278,7 @@ pub struct SlashCommand {
 }
 
 /// A part of an outgoing message's text that stands for someone or something, as one unit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chip {
   /// Byte range of the message text, on char boundaries.
   pub range: Range<usize>,
@@ -287,7 +287,7 @@ pub struct Chip {
 }
 
 /// What a `Chip` stands for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChipKind {
   /// @mention of one person or app.
   Mention {
@@ -307,6 +307,19 @@ pub enum ChipKind {
     /// `SlashCommand::name`.
     name: String,
   },
+}
+
+/// A message the user started in a composer and did not send, kept on this computer only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+  /// The conversation it was written in.
+  pub group: GroupId,
+  /// The thread's topic for a thread composer's draft; `None` for the conversation's own composer.
+  pub topic: Option<String>,
+  /// The composer's text as typed, markers included.
+  pub text: String,
+  /// The mentions and slash command in it, ranges into `text`.
+  pub chips: Vec<Chip>,
 }
 
 /// Inline formatting on `Message::text`.
@@ -1449,6 +1462,8 @@ pub enum Event {
   /// failed, already safe to show. The lists and the thread it changes are sent again at once, before Gmail answers,
   /// and once more as they were when it fails.
   MailWritten(Result<(), String>),
+  /// The unsent drafts kept on disk (`Command::SaveDrafts`), sent once as the core starts.
+  Drafts(Vec<Draft>),
   /// The signatures Gmail adds for the signed-in address: sent with the first inbox, and again when they change.
   MailSignatures {
     /// For new emails, when Gmail's settings pick one.
@@ -1831,6 +1846,8 @@ pub enum Command {
   /// Start or stop watching the calendars for events about to start. While on, each event the user has not declined
   /// answers `Event::EventReminder` once, at the time its notification is set for.
   WatchEvents(bool),
+  /// Keep these drafts on disk in place of the ones kept before; none left removes them. Never answered.
+  SaveDrafts(Vec<Draft>),
 }
 
 #[cfg(test)]

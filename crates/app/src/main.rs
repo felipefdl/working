@@ -66,6 +66,7 @@ mod conversation;
 mod conversation_info;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
+mod drafts;
 mod emoji_font;
 mod emoji_picker;
 mod event_card;
@@ -258,16 +259,6 @@ fn main() {
     cx.set_global(status::DndState::default());
     status::keep_presence(core.clone(), cx);
     cx.set_global(status::Mine::default());
-    // Quitting stops the core, which writes the history changes it still holds back to the disk cache. The wait sits
-    // before GPUI's own short wait on quit handlers, and is bounded so a stuck disk never holds the quit up.
-    cx.on_app_quit({
-      let core = core.clone();
-      move |_| {
-        core.shutdown(std::time::Duration::from_millis(1500));
-        async {}
-      }
-    })
-    .detach();
 
     keys::bind(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -325,6 +316,18 @@ fn main() {
     let images = Images::new(core.clone(), cx);
     cx.set_global(images.clone());
     let store = cx.new(|_| Store::new(core.clone(), images));
+    // Quitting sends the drafts not saved yet, then stops the core, which writes them and the history changes it still
+    // holds back to the disk cache. The wait sits before GPUI's own short wait on quit handlers, and is bounded so a
+    // stuck disk never holds the quit up.
+    cx.on_app_quit({
+      let (core, store) = (core.clone(), store.clone());
+      move |cx| {
+        store.update(cx, |store, _| store.save_drafts());
+        core.shutdown(std::time::Duration::from_millis(1500));
+        async {}
+      }
+    })
+    .detach();
     #[cfg(target_os = "macos")]
     let main_window = {
       let open = open_main(core.clone(), store.clone(), cx);

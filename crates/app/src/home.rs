@@ -17,7 +17,7 @@ use crate::emoji_font;
 use crate::menu;
 use crate::settings::Settings;
 use crate::store::{Conv, Store, shows_unread};
-use crate::theme::{FIELD, MARK, MUTED, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{FIELD, MARK, MUTED, RED, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
 use crate::ui::{Icon, avatar, group_avatar, icon, muted_mark, switch, unread_mark};
 use crate::util;
 
@@ -291,7 +291,8 @@ pub struct RowMarks {
   pub stacked: bool,
 }
 
-/// One conversation: avatar, name, a preview line led by "You:" or the sender's name, the time of the last message,
+/// One conversation: avatar, name, a preview line led by "You:" or the sender's name (or by "Draft:" with the draft
+/// left in it, when it is not the open one), the time of the last message,
 /// the muted mark while muted, the pin while pinned (`RowMarks::pin`), and `ui::unread_mark`; name, preview, and time
 /// stand out while it shows as unread (`store::shows_unread`). The marks and the time sit on one line at the right, or
 /// with `RowMarks::stacked` the time ends the name's line and the marks end the preview's. A click opens it; a
@@ -316,12 +317,27 @@ pub fn conv_row(
     .text_color(rgb(TEXT))
     .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD))
     .child(conv.name.clone());
-  let preview = div()
-    .truncate()
-    .text_size(px(13.))
-    .text_color(rgb(MUTED))
-    .when(unread, |d| d.text_color(rgb(TEXT)))
-    .child(emoji_font::text(conv.preview.clone()));
+  // A draft left here takes the preview's place, led by "Draft:", as Google Chat shows it. The open conversation shows
+  // its last message: its draft is the composer's text, on screen beside it.
+  let draft = if store.is_open(&g.id) {
+    None
+  } else {
+    store.drafts.borrow().line(&g.id)
+  };
+  let preview = match draft {
+    Some(line) => h_flex()
+      .min_w_0()
+      .gap_1()
+      .text_size(px(13.))
+      .child(div().flex_shrink_0().text_color(rgb(RED)).child("Draft:"))
+      .child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(emoji_font::text(line))),
+    None => div()
+      .truncate()
+      .text_size(px(13.))
+      .text_color(rgb(MUTED))
+      .when(unread, |d| d.text_color(rgb(TEXT)))
+      .child(emoji_font::text(conv.preview.clone())),
+  };
   let time = div()
     .flex_shrink_0()
     .text_size(px(12.))

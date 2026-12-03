@@ -42,8 +42,14 @@ const MAIL_GONE: &str = "This email is no longer there.";
 /// When the reminder for the event about to start comes, after `Command::WatchEvents(true)`.
 const REMINDER_COMES: Duration = Duration::from_secs(30);
 
-/// Starts the demo core thread and returns a handle for image fetches.
-pub fn spawn(commands: flume::Receiver<Command>, events: flume::Sender<Event>) -> Arc<Fetcher> {
+/// Starts the demo core thread and returns a handle for image fetches. A message on `stop` ends it; `done` is dropped
+/// once the drafts the app sent as it quit are written.
+pub fn spawn(
+  commands: flume::Receiver<Command>,
+  events: flume::Sender<Event>,
+  stop: flume::Receiver<()>,
+  done: flume::Sender<()>,
+) -> Arc<Fetcher> {
   let (requests, fetches) = flume::unbounded();
   std::thread::Builder::new()
     .name("gchat-demo".into())
@@ -55,7 +61,8 @@ pub fn spawn(commands: flume::Receiver<Command>, events: flume::Sender<Event>) -
           tracing::error!("the demo runtime did not start: {error}");
           std::process::exit(1);
         });
-      runtime.block_on(run(commands, events, fetches));
+      runtime.block_on(run(commands, events, fetches, stop));
+      drop(done);
     })
     .unwrap_or_else(|error| {
       tracing::error!("the demo thread did not start: {error}");
@@ -68,14 +75,21 @@ async fn run(
   commands: flume::Receiver<Command>,
   events: flume::Sender<Event>,
   fetches: flume::Receiver<(String, FetchReply)>,
+  stop: flume::Receiver<()>,
 ) {
   let mut demo = Demo::new(events, now_micros());
+  // The demo's `config_dir` is under the temp dir: its drafts never touch a real run's.
+  demo.emit(Event::Drafts(crate::drafts::load(&crate::drafts::path())));
   demo.greet();
   demo.schedule(FIRST_AMBIENT, Action::Ambient);
   loop {
     let next = demo.timeline.iter().map(|(at, _)| *at).min();
     let far = Instant::now() + Duration::from_secs(3600);
     tokio::select! {
+      _ = stop.recv_async() => {
+        crate::drafts::drain(&commands);
+        return;
+      },
       command = commands.recv_async() => match command {
         Ok(command) => demo.handle(command),
         Err(_) => return,
@@ -384,6 +398,7 @@ impl Demo {
       Command::OpenMail(thread) => self.open_mail(thread),
       Command::StopMail => self.stop_mail(),
       Command::WatchEvents(on) => self.watch_events(on),
+      Command::SaveDrafts(drafts) => crate::drafts::store(&drafts),
       Command::MarkMail { thread, read } => self.write_mail(|mail| mail.mark(&thread, read)),
       Command::ArchiveMail { thread, archive } => self.write_mail(|mail| mail.archive(&thread, archive)),
       Command::TrashMail { thread } => self.write_mail(|mail| mail.trash(&thread)),

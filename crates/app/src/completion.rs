@@ -163,6 +163,39 @@ pub fn message(content: &InputContent) -> (String, Vec<Chip>) {
   (trimmed.to_string(), chips)
 }
 
+/// The chips of a composer's content as they sit in its untrimmed text: what a draft keeps of them.
+pub fn draft_chips(content: &InputContent) -> Vec<Chip> {
+  content
+    .tokens()
+    .iter()
+    .filter_map(|span| {
+      Some(Chip {
+        range: span.range(),
+        kind: chip_kind(span.token())?,
+      })
+    })
+    .collect()
+}
+
+/// A draft's text with its chips back on it, as `set_value` takes it: each chip the token the menu put there. A chip
+/// that no longer fits its text is left as plain text.
+pub fn draft_content(text: &str, chips: &[Chip]) -> InputContent {
+  chips.iter().fold(InputContent::new(text.to_string()), |content, chip| {
+    let Some(covered) = text.get(chip.range.clone()) else {
+      return content;
+    };
+    let id = match &chip.kind {
+      ChipKind::Mention { user_id, bot } => format!("{}:{user_id}", if *bot { "app" } else { "user" }),
+      ChipKind::MentionAll => "all".to_string(),
+      ChipKind::Command { bot_id, command_id, .. } => format!("cmd:{bot_id}:{command_id}"),
+    };
+    content
+      .clone()
+      .with_token(chip.range.clone(), InlineToken::new(id, covered.to_string()))
+      .unwrap_or(content)
+  })
+}
+
 fn chip_kind(token: &InlineToken) -> Option<ChipKind> {
   let id = token.id().as_ref();
   if id == "all" {
@@ -290,7 +323,7 @@ mod tests {
   use gchat_core::{Chip, ChipKind, SlashCommand, Span, SpanKind, User};
   use gpui_kit::component::input::{InlineToken, InputContent};
 
-  use super::{Item, Member, Trigger, find, items, mentions, message, reattach};
+  use super::{Item, Member, Trigger, draft_chips, draft_content, find, items, mentions, message, reattach};
 
   fn user(id: &str, name: &str, email: &str) -> User {
     User {
@@ -443,5 +476,38 @@ mod tests {
         },
       ]
     );
+  }
+
+  #[test]
+  fn a_draft_gives_back_the_chips_it_was_written_with() {
+    let content = InputContent::new("/help @all and @Avery  ")
+      .with_token(0..5, Item::Command(command("/help")).token())
+      .and_then(|content| content.with_token(6..10, Item::All.token()))
+      .and_then(|content| {
+        let mut avery = user("9", "Avery", "");
+        avery.is_bot = true;
+        content.with_token(15..21, Item::Person(avery).token())
+      })
+      .unwrap_or_else(|_| InputContent::new(""));
+    let chips = draft_chips(&content);
+    let restored = draft_content(content.text(), &chips);
+    assert_eq!(restored.text(), content.text());
+    assert_eq!(restored.tokens(), content.tokens());
+    // Sent from the restored draft, it is the same message.
+    assert_eq!(message(&restored), message(&content));
+  }
+
+  #[test]
+  fn a_chip_that_no_longer_fits_its_draft_is_left_as_text() {
+    let chips = [
+      Chip { range: 0..4, kind: ChipKind::MentionAll },
+      Chip {
+        range: 5..40,
+        kind: ChipKind::Mention { user_id: "9".into(), bot: false },
+      },
+    ];
+    let restored = draft_content("@all hi", &chips);
+    assert_eq!(restored.text().as_ref(), "@all hi");
+    assert_eq!(restored.tokens().len(), 1);
   }
 }
