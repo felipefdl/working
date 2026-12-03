@@ -1202,9 +1202,9 @@ impl Engine {
   fn convert_topics(&self, response: &proto::ListTopicsResponse) -> Converted {
     let users = self.users();
     let mut topics: Vec<&proto::Topic> = response.topics.iter().collect();
-    topics.sort_by_key(|topic| topic.sort_time.unwrap_or(0));
+    topics.sort_by_key(|topic| convert::topic_time(topic));
     let mut converted = Converted {
-      anchor: topics.first().and_then(|topic| topic.sort_time).unwrap_or(0),
+      anchor: topics.first().map_or(0, |topic| convert::topic_time(topic)),
       ..Default::default()
     };
     for topic in topics {
@@ -1217,9 +1217,7 @@ impl Engine {
           .map(Arc::new),
       );
       if let Some(first) = converted.messages.get(start) {
-        converted
-          .topic_times
-          .insert(first.topic_id.clone(), topic.sort_time.unwrap_or(first.time));
+        converted.topic_times.insert(first.topic_id.clone(), convert::topic_time(topic));
       }
     }
     converted
@@ -3260,7 +3258,7 @@ impl Engine {
       .iter()
       .map(|topic| {
         let messages = topic.replies.iter().filter_map(|message| convert::message(message, &users));
-        (topic.sort_time.unwrap_or(0), messages.map(Arc::new).collect())
+        (convert::topic_time(topic), messages.map(Arc::new).collect())
       })
       .collect();
     topics.sort_by_key(|(time, _)| *time);
@@ -3505,7 +3503,17 @@ impl Engine {
     let Some(message_id) = id.message_id.clone() else {
       return;
     };
-    self.remove_message(&group, &message_id);
+    // A tombstone takes the place of a message that is held; one that is not held comes with its page.
+    let tombstone = deleted
+      .tombstone_message
+      .as_ref()
+      .and_then(|message| convert::message(message, &self.users()));
+    match tombstone {
+      Some(tombstone) if tombstone.id == message_id && self.held(&group, &message_id).is_some() => {
+        self.upsert_message(Arc::new(tombstone), None);
+      },
+      _ => self.remove_message(&group, &message_id),
+    }
   }
 
   fn on_reaction(&self, reaction: &proto::MessageReactionEvent) {

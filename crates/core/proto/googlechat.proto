@@ -1155,7 +1155,17 @@ message Message {
 	optional AppId origin_app_id = 29;
 	optional Membership creator_membership = 30;
 	//optional MessageAttributes attributes = 31;
-	//optional TombstoneMetadata tombstone_metadata = 32;
+	// What stands in for a deleted message: it has no text and no creator, only its id, times, and this. The server
+	// sends it only to a client that says it supports both tombstone levels of `ClientFeatureCapabilities`.
+	message TombstoneMetadata {
+		enum TombstoneType {
+			TOMBSTONE_UNSPECIFIED = 0;
+			// Observed for a message its author deleted.
+			CREATOR = 1;
+		}
+		optional TombstoneType tombstone_type = 1;
+	}
+	optional TombstoneMetadata tombstone_metadata = 32;
 	// optional DlpMetricsMetadata dlp_metrics_metadata = 33;
 	optional bool is_inline_reply = 34;
 	// repeated PrivateMessage private_messages = 35;

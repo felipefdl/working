@@ -728,7 +728,10 @@ pub fn request_header() -> proto::RequestHeader {
     client_type: Some(proto::request_header::ClientType::Web as i32),
     client_version: Some(2440378181258),
     client_feature_capabilities: Some(proto::ClientFeatureCapabilities {
-      // `tombstone_level` is left out on purpose: with it, `list_topics` answers 500 for spaces.
+      // Both tombstone levels, so that a deleted message comes as its tombstone. `tombstone_level` alone makes
+      // `list_topics` answer 500 for spaces.
+      tombstone_level: full,
+      tombstone_in_dms_and_ufrs_level: full,
       spam_room_invites_level: full,
       rich_text_viewing_level: full,
       quoted_message_support_level: full,

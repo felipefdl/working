@@ -1019,12 +1019,34 @@ fn card(item: &proto::JAddOnsCardItem, id: &str) -> Card {
   card
 }
 
+/// Where a topic sorts among its conversation's. The topic of a deleted message has a sort time of zero, so it
+/// sorts by when it was created, which is where Google Chat shows its tombstone.
+pub fn topic_time(topic: &proto::Topic) -> crate::model::Micros {
+  let created = || topic.replies.first().and_then(|message| message.create_time);
+  let positive = |time: &crate::model::Micros| *time > 0;
+  topic
+    .sort_time
+    .filter(positive)
+    .or_else(|| topic.create_time_usec.filter(positive))
+    .or_else(created)
+    .unwrap_or(0)
+}
+
 pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
   let id = message.id.as_ref()?;
   let topic = id.parent_id.as_ref()?.topic_id.as_ref()?;
   let group = group_id(topic.group_id.as_ref()?)?;
   let (sender_id, sender_name, sender_avatar) = sender(message, users);
-  let text = message.text_body.clone().unwrap_or_default();
+  // A deleted message is a line of the conversation, as Google Chat shows it: the server keeps nothing else of it.
+  let tombstone = message.tombstone_metadata.as_ref().map(|tombstone| {
+    use proto::message::tombstone_metadata::TombstoneType;
+    if tombstone.tombstone_type == Some(TombstoneType::Creator as i32) {
+      "Message deleted by its author"
+    } else {
+      "Message deleted"
+    }
+  });
+  let text = tombstone.map_or_else(|| message.text_body.clone().unwrap_or_default(), str::to_string);
   let (spans, attachments) = annotations(&text, &message.annotations);
   let reactions = message
     .reactions
@@ -1094,7 +1116,7 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
     time: message.create_time.unwrap_or(0),
     update_time: message.last_update_time.unwrap_or(0),
     edited: message.last_edit_time.unwrap_or(0) > 0,
-    system: message.message_type == Some(proto::message::MessageType::SystemMessage as i32),
+    system: tombstone.is_some() || message.message_type == Some(proto::message::MessageType::SystemMessage as i32),
     reactions,
     attachments,
     cards,
@@ -1441,6 +1463,45 @@ mod tests {
     assert!(reply.is_thread_reply());
     assert_eq!((starter.id.as_str(), starter.topic()), ("message-1", "topic-1"));
     assert_eq!((reply.id.as_str(), reply.topic()), ("message-2", "topic-1"));
+  }
+
+  #[test]
+  fn a_deleted_message_is_a_line_of_the_conversation() {
+    use proto::message::TombstoneMetadata;
+    use proto::message::tombstone_metadata::TombstoneType;
+    let wire = |tombstone_type: Option<TombstoneType>| proto::Message {
+      id: Some(proto::MessageId {
+        parent_id: Some(proto::MessageParentId {
+          topic_id: Some(proto::TopicId {
+            group_id: Some(proto_group_id(&GroupId::Space("s".into()))),
+            topic_id: Some("topic-1".into()),
+          }),
+        }),
+        message_id: Some("message-1".into()),
+      }),
+      message_type: Some(proto::message::MessageType::UserMessage as i32),
+      tombstone_metadata: Some(TombstoneMetadata {
+        tombstone_type: tombstone_type.map(|kind| kind as i32),
+      }),
+      ..Default::default()
+    };
+    let users = Users::default();
+    let by_author = message(&wire(Some(TombstoneType::Creator)), &users).expect("the tombstone");
+    assert!(by_author.system);
+    assert_eq!(by_author.text, "Message deleted by its author");
+    assert_eq!(message(&wire(None), &users).expect("the tombstone").text, "Message deleted");
+  }
+
+  #[test]
+  fn the_topic_of_a_deleted_message_sorts_by_when_it_was_created() {
+    let topic = |sort_time, create_time_usec| proto::Topic {
+      sort_time,
+      create_time_usec,
+      ..Default::default()
+    };
+    assert_eq!(super::topic_time(&topic(Some(30), Some(20))), 30);
+    assert_eq!(super::topic_time(&topic(Some(0), Some(20))), 20);
+    assert_eq!(super::topic_time(&topic(None, None)), 0);
   }
 
   #[test]
