@@ -1,10 +1,12 @@
 //! Google Chat's own text markup, read when a message is sent.
 //!
 //! The composer cannot show styled text, so a person types the markers and the core turns them into formatting
-//! here: `*bold*`, `_italic_`, `~strike~`, `` `code` ``, three backticks around a code block, and `- ` or `* ` at the
-//! start of a line for a bullet. A pair of markers never reaches over a line break, and nothing inside code is read.
+//! here: `*bold*`, `_italic_`, `~strike~`, `` `code` ``, three backticks around a code block, `- ` or `* ` at the
+//! start of a line for a bullet, and `[label](url)` for a link, which keeps the label and links it to the url
+//! (`link_address`). A pair of markers never reaches over a line break, and nothing inside code or a url is read.
 //! The app sends the text exactly as typed; this is the one place that reads the markers.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::model::{Chip, ChipKind, Span, SpanKind};
@@ -17,23 +19,89 @@ pub struct Parsed {
   /// The chips of the typed text, their ranges moved to `text`. A chip whose range the typed text cannot hold is
   /// left out.
   pub chips: Vec<Chip>,
-  /// The formatting over `text`, by start and then end: bold, italic, strike, code, code blocks, and list items.
-  /// A code block covers its code and a list item its line, without the line break, as on a message that was
-  /// received.
+  /// The formatting over `text`, by start and then end: bold, italic, strike, code, code blocks, list items, and
+  /// links (over their labels). A code block covers its code and a list item its line, without the line break, as
+  /// on a message that was received.
   pub spans: Vec<Span>,
 }
 
 /// Reads the markers in `text`, the message as typed, and leaves them out of the result.
 ///
 /// `chips` hold byte ranges into `text`. A chip is never read for markers and never split: the markers around it
-/// go, and its range follows the text.
+/// go, and its range follows the text. A link whose label or url holds a chip stays as typed.
 pub fn parse(text: &str, chips: &[Chip]) -> Parsed {
   let chips: Vec<&Chip> = chips.iter().filter(|chip| text.get(chip.range.clone()).is_some()).collect();
   let mut scan = Scan::new(text, &chips);
   scan.code();
+  scan.links();
   scan.bullets();
   scan.emphasis();
   scan.finish(&chips)
+}
+
+/// A link marker in typed text, as byte ranges into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedLink {
+  /// The whole `[label](url)`.
+  pub range: Range<usize>,
+  /// The label, inside the brackets.
+  pub label: Range<usize>,
+  /// The url as typed, inside the parentheses.
+  pub url: Range<usize>,
+}
+
+/// Every link marker `parse` reads in `text`, the message as typed, in text order.
+pub fn typed_links(text: &str, chips: &[Chip]) -> Vec<TypedLink> {
+  let chips: Vec<&Chip> = chips.iter().filter(|chip| text.get(chip.range.clone()).is_some()).collect();
+  let mut scan = Scan::new(text, &chips);
+  scan.code();
+  let found = scan.links();
+  let byte = |index: usize| scan.cells.get(index).map_or(text.len(), |cell| cell.byte);
+  found
+    .into_iter()
+    .map(|link| TypedLink {
+      range: byte(link.open)..byte(link.close + 1),
+      label: byte(link.open + 1)..byte(link.middle),
+      url: byte(link.middle + 2)..byte(link.close),
+    })
+    .collect()
+}
+
+/// The schemes a typed url may name, matched without regard to case.
+const LINK_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
+
+/// The address a typed URL links to, trimmed and prefixed with `https://` if it has no scheme.
+///
+/// Returns `None` for empty addresses, internal whitespace, and schemes other than `http`, `https`, `mailto`, and
+/// `tel` or with nothing after them. A `host:port` address does not name a scheme.
+pub fn link_address(typed: &str) -> Option<String> {
+  let address = typed.trim();
+  if address.is_empty() || address.contains(char::is_whitespace) {
+    return None;
+  }
+  match address.split_once(':') {
+    Some((scheme, rest)) if is_scheme(scheme) && !is_port(scheme, rest) => {
+      let allowed = LINK_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+      (allowed && !rest.trim_start_matches('/').is_empty()).then(|| address.to_string())
+    },
+    _ => Some(format!("https://{address}")),
+  }
+}
+
+/// Whether `word` can be a url scheme: a letter, then letters, digits, `+`, `-` or `.`.
+fn is_scheme(word: &str) -> bool {
+  let mut chars = word.chars();
+  chars.next().is_some_and(|first| first.is_ascii_alphabetic())
+    && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Whether `host:rest` is a host and its port, as `example.com:8080/a` or `localhost:3000`, not a scheme.
+fn is_port(host: &str, rest: &str) -> bool {
+  let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+  let after = rest.get(digits..).unwrap_or_default();
+  digits > 0
+    && (after.is_empty() || after.starts_with(['/', '?', '#']))
+    && (host.contains('.') || host.eq_ignore_ascii_case("localhost"))
 }
 
 /// A sent message as it would be typed, for a composer that changes it.
@@ -45,23 +113,31 @@ pub struct Typed {
   pub mentions: Vec<Span>,
   /// The formatting no marker in `text` says, over the text of the message as it was: an underline, which has no
   /// marker, and what `parse` would not read back (inside a word, or ending in white space). `reparse` puts it on
-  /// the changed message.
+  /// the changed message. A link `parse` would not read back is not kept: its label stays plain text.
   pub kept: Vec<Span>,
 }
 
 /// Writes the markers of `spans` back into `text`, a message that was sent: the reverse of `parse`.
 ///
 /// A marker goes in only where `parse` reads it back as the same formatting, so the composer never shows one that
-/// would be sent as a character.
+/// would be sent as a character. A link over an address written out in the text (where it would be found as one)
+/// stays that address, with no marker.
 pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
   let mentions: Vec<&Span> = spans
     .iter()
     .filter(|span| matches!(span.kind, SpanKind::Mention(_) | SpanKind::MentionAll))
     .collect();
+  let mut finder = linkify::LinkFinder::new();
+  finder.kinds(&[linkify::LinkKind::Url]);
+  let addresses: Vec<Range<usize>> = finder.links(text).map(|link| link.start()..link.end()).collect();
   let whole = |span: &&Span| !span.range.is_empty() && text.get(span.range.clone()).is_some();
   let (mut said, kept): (Vec<&Span>, Vec<&Span>) = spans
     .iter()
-    .filter(|span| !matches!(span.kind, SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll))
+    .filter(|span| match span.kind {
+      SpanKind::Mention(_) | SpanKind::MentionAll => false,
+      SpanKind::Link(_) => !addresses.contains(&span.range),
+      _ => true,
+    })
     .filter(whole)
     .partition(|span| markers(&span.kind).is_some());
   let mut kept: Vec<Span> = kept.into_iter().cloned().collect();
@@ -85,7 +161,10 @@ pub fn as_typed(text: &str, spans: &[Span]) -> Typed {
     let Some(lost) = lost else {
       return Typed { text: typed, mentions: moved, kept };
     };
-    kept.push(said.remove(lost).clone());
+    let lost = said.remove(lost);
+    if !matches!(lost.kind, SpanKind::Link(_)) {
+      kept.push(lost.clone());
+    }
   }
 }
 
@@ -133,7 +212,8 @@ pub fn reparse(old: &str, spans: &[Span], text: &str, chips: &[Chip]) -> Parsed 
   parsed
 }
 
-/// The markers that open and close a kind of formatting, when it has any.
+/// The markers that open and close a kind of formatting, when it has any. A link's closing marker goes on with its
+/// url and `)`.
 const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
   match kind {
     SpanKind::Bold => Some(("*", "*")),
@@ -142,7 +222,8 @@ const fn markers(kind: &SpanKind) -> Option<(&'static str, &'static str)> {
     SpanKind::Code => Some(("`", "`")),
     SpanKind::CodeBlock => Some(("```\n", "\n```")),
     SpanKind::ListItem => Some(("- ", "")),
-    SpanKind::Underline | SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => None,
+    SpanKind::Link(_) => Some(("[", "](")),
+    SpanKind::Underline | SpanKind::Mention(_) | SpanKind::MentionAll => None,
   }
 }
 
@@ -154,6 +235,10 @@ fn write(text: &str, spans: &[&Span], mentions: &[&Span]) -> (String, Vec<Span>)
     let Some((open, close)) = markers(&span.kind) else {
       continue;
     };
+    let close = match &span.kind {
+      SpanKind::Link(url) => Cow::Owned(format!("{close}{url})")),
+      _ => Cow::Borrowed(close),
+    };
     let size = span.range.len();
     // The bullet starts its line; then the wider formatting opens first and closes last, and of two over the same
     // text the one that opens first closes last.
@@ -162,17 +247,17 @@ fn write(text: &str, spans: &[&Span], mentions: &[&Span]) -> (String, Vec<Span>)
     } else {
       (usize::MAX - size, index)
     };
-    marks.push((span.range.start, true, outer, open));
+    marks.push((span.range.start, true, outer, Cow::Borrowed(open)));
     marks.push((span.range.end, false, (size, usize::MAX - index), close));
   }
   // At one offset, what ends there closes before what starts there opens.
   marks.sort_by_key(|&(at, opens, place, _)| (at, opens, place));
   let mut typed = String::with_capacity(text.len() + marks.iter().map(|mark| mark.3.len()).sum::<usize>());
   let mut from = 0;
-  for &(at, _, _, marker) in &marks {
-    typed.push_str(text.get(from..at).unwrap_or_default());
+  for (at, _, _, marker) in &marks {
+    typed.push_str(text.get(from..*at).unwrap_or_default());
     typed.push_str(marker);
-    from = at;
+    from = *at;
   }
   typed.push_str(text.get(from..).unwrap_or_default());
   // A mention stays inside the markers at its ends: those at its start come before it, those at its end after.
@@ -188,6 +273,13 @@ fn write(text: &str, spans: &[&Span], mentions: &[&Span]) -> (String, Vec<Span>)
     })
     .collect();
   (typed, mentions)
+}
+
+/// A link marker found in the typed text, by cell: its `[`, its `]` (the `(` follows it), and its closing `)`.
+struct Found {
+  open: usize,
+  middle: usize,
+  close: usize,
 }
 
 /// One character of the typed text.
@@ -402,6 +494,80 @@ impl Scan {
       && self.after(index).is_none_or(|after| closes_before(after) && after != '`')
   }
 
+  /// Finds the links typed as `[label](url)` and reads them at once: the brackets, the parentheses, and the url go,
+  /// and the label, which the other markers still read, links to `link_address` of the url.
+  fn links(&mut self) -> Vec<Found> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < self.cells.len() {
+      match self.link(at) {
+        Some(link) => {
+          at = link.close + 1;
+          found.push(link);
+        },
+        None => at += 1,
+      }
+    }
+    found
+  }
+
+  /// The link whose `[` is the cell at `open`, when one is typed there.
+  fn link(&mut self, open: usize) -> Option<Found> {
+    let cell = |index: usize| self.cells.get(index);
+    cell(open).filter(|cell| cell.free() && cell.ch == '[')?;
+    // The label ends at the first `]` outside code. A line break, a chip, or another `[` first means no link here.
+    let mut middle = None;
+    for index in open + 1..self.cells.len() {
+      let at = cell(index)?;
+      if at.chip || at.ch == '\n' || (at.free() && at.ch == '[') {
+        return None;
+      }
+      if at.free() && at.ch == ']' {
+        middle = Some(index);
+        break;
+      }
+    }
+    let middle = middle.filter(|&middle| self.has_text(open + 1..middle))?;
+    cell(middle + 1).filter(|cell| cell.free() && cell.ch == '(')?;
+    // The url ends at the `)` that closes it: parentheses inside it come in pairs.
+    let mut depth = 1_usize;
+    let mut close = None;
+    for index in middle + 2..self.cells.len() {
+      let at = cell(index)?;
+      if !at.free() || at.ch == '\n' {
+        return None;
+      }
+      match at.ch {
+        '(' => depth += 1,
+        ')' => {
+          depth -= 1;
+          if depth == 0 {
+            close = Some(index);
+            break;
+          }
+        },
+        _ => {},
+      }
+    }
+    let close = close?;
+    let url: String = self
+      .cells
+      .get(middle + 2..close)
+      .unwrap_or_default()
+      .iter()
+      .map(|cell| cell.ch)
+      .collect();
+    let address = link_address(&url)?;
+    for index in [open, middle].into_iter().chain(middle + 1..=close) {
+      self.take(index);
+    }
+    self.marks.push(Mark {
+      kind: SpanKind::Link(address),
+      cells: open + 1..middle,
+    });
+    Some(Found { open, middle, close })
+  }
+
   /// Turns each line that starts with `- ` or `* ` and goes on into a list item: the bullet and its space go.
   fn bullets(&mut self) {
     let mut start = 0;
@@ -560,7 +726,7 @@ const fn rank(kind: &SpanKind) -> u8 {
 mod tests {
   use std::ops::Range;
 
-  use super::{Parsed, as_typed, parse, reparse};
+  use super::{Parsed, TypedLink, as_typed, link_address, parse, reparse, typed_links};
   use crate::convert::pending_spans;
   use crate::model::SpanKind::{Bold, Code, CodeBlock, Italic, ListItem, Strike, Underline};
   use crate::model::{Chip, ChipKind, Span, SpanKind};
@@ -1046,5 +1212,229 @@ mod tests {
         }
       }
     }
+  }
+
+  fn link(url: &str) -> SpanKind {
+    SpanKind::Link(url.into())
+  }
+
+  #[test]
+  fn a_link_marker_keeps_its_label_and_links_it() {
+    check(
+      "see [the docs](https://example.com/a_b_c) now",
+      "see the docs now",
+      &[("the docs", link("https://example.com/a_b_c"))],
+    );
+    check(
+      "[*bold* link](example.com/a)",
+      "bold link",
+      &[("bold", Bold), ("bold link", link("https://example.com/a"))],
+    );
+    check(
+      "*[all of it](https://example.com)*",
+      "all of it",
+      &[("all of it", Bold), ("all of it", link("https://example.com"))],
+    );
+    check(
+      "[wiki](https://example.com/a_(b)_c)",
+      "wiki",
+      &[("wiki", link("https://example.com/a_(b)_c"))],
+    );
+    check(
+      "(see [it](https://example.com/a))",
+      "(see it)",
+      &[("it", link("https://example.com/a"))],
+    );
+    check(
+      "[mail](mailto:jpark@example.com)",
+      "mail",
+      &[("mail", link("mailto:jpark@example.com"))],
+    );
+  }
+
+  #[test]
+  fn a_link_marker_is_text_where_it_cannot_be_read() {
+    let plain = |typed: &str| check(typed, typed, &[]);
+    plain("[two\nlines](https://example.com)");
+    plain("[](https://example.com)");
+    plain("[ ](https://example.com)");
+    plain("[a](https://)");
+    plain("[a](two words)");
+    plain("[a](https://example.com");
+    plain("[a](javascript:alert(1))");
+    plain("[a](file:///etc/passwd)");
+    plain("[a](ftp://example.com/a)");
+    plain("[a] (https://example.com)");
+    check(
+      "`[a](https://example.com)`",
+      "[a](https://example.com)",
+      &[("[a](https://example.com)", Code)],
+    );
+    let typed = "[ask @Riley Brooks](https://example.com)";
+    let chip = mention(typed, "@Riley Brooks");
+    let parsed = parse(typed, std::slice::from_ref(&chip));
+    assert_eq!(parsed.text, typed);
+    assert_eq!(parsed.spans, []);
+    assert_eq!(parsed.chips, [chip]);
+  }
+
+  #[test]
+  fn link_address_adds_https_only_where_no_scheme_is_named() {
+    let address = |typed: &str| link_address(typed);
+    assert_eq!(address(" example.com/a "), Some("https://example.com/a".into()));
+    assert_eq!(address("http://example.com"), Some("http://example.com".into()));
+    assert_eq!(address("https://example.com"), Some("https://example.com".into()));
+    assert_eq!(address("HTTPS://example.com"), Some("HTTPS://example.com".into()));
+    assert_eq!(address("Http://example.com"), Some("Http://example.com".into()));
+    assert_eq!(address("example.com:8080/a"), Some("https://example.com:8080/a".into()));
+    assert_eq!(address("localhost:3000"), Some("https://localhost:3000".into()));
+    assert_eq!(address("mailto:jpark@example.com"), Some("mailto:jpark@example.com".into()));
+    assert_eq!(address("MailTo:jpark@example.com"), Some("MailTo:jpark@example.com".into()));
+    assert_eq!(address("tel:+15550100"), Some("tel:+15550100".into()));
+    assert_eq!(address("TEL:5550100"), Some("TEL:5550100".into()));
+    for refused in [
+      "",
+      "  ",
+      "example.com/a b",
+      "https://",
+      "HTTP://",
+      "mailto:",
+      "tel:",
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "file:///etc/passwd",
+      "ftp://example.com/a",
+      "data:text/html,a",
+      "slack://open",
+      "example.com:a",
+    ] {
+      assert_eq!(address(refused), None, "{refused:?}");
+    }
+  }
+
+  #[test]
+  fn typed_links_are_byte_ranges_into_the_typed_text() {
+    let typed = "😀 é [docs](example.com) and `[no](https://example.com)` [b](https://example.com/b)";
+    let found = typed_links(typed, &[]);
+    let parts: Vec<(&str, &str, &str)> = found
+      .iter()
+      .map(|link| {
+        (
+          covered(typed, &link.range),
+          covered(typed, &link.label),
+          covered(typed, &link.url),
+        )
+      })
+      .collect();
+    assert_eq!(
+      parts,
+      [
+        ("[docs](example.com)", "docs", "example.com"),
+        ("[b](https://example.com/b)", "b", "https://example.com/b"),
+      ]
+    );
+    let start = typed.find('[').expect("link");
+    assert_eq!(
+      found.first(),
+      Some(&TypedLink {
+        range: start..start + 19,
+        label: start + 1..start + 5,
+        url: start + 7..start + 18,
+      })
+    );
+  }
+
+  #[test]
+  fn a_link_comes_back_as_its_marker_and_survives_an_edit() {
+    let old = "read the docs now or https://example.com/plain";
+    let label = 5..13;
+    let spans = [
+      Span { range: label.clone(), kind: Bold },
+      Span {
+        range: label,
+        kind: link("https://example.com/docs"),
+      },
+      Span {
+        range: 21..old.len(),
+        kind: link("https://example.com/plain"),
+      },
+    ];
+    let typed = as_typed(old, &spans);
+    assert_eq!(
+      typed.text,
+      "read *[the docs](https://example.com/docs)* now or https://example.com/plain"
+    );
+    assert_eq!(typed.kept, []);
+    let edited = format!("please {}", typed.text);
+    let parsed = reparse(old, &spans, &edited, &[]);
+    assert_eq!(parsed.text, "please read the docs now or https://example.com/plain");
+    let shown: Vec<(&str, SpanKind)> = pending_spans(&parsed)
+      .into_iter()
+      .map(|span| (covered(&parsed.text, &span.range), span.kind))
+      .collect();
+    assert_eq!(
+      shown,
+      [
+        ("the docs", Bold),
+        ("the docs", link("https://example.com/docs")),
+        ("https://example.com/plain", link("https://example.com/plain")),
+      ]
+    );
+  }
+
+  #[test]
+  fn a_link_that_would_not_read_back_stays_plain_text() {
+    // An address written out stays that address, with no marker.
+    let text = "see https://example.com/a";
+    let typed = as_typed(
+      text,
+      &[Span {
+        range: 4..text.len(),
+        kind: link("https://example.com/a"),
+      }],
+    );
+    assert_eq!((typed.text.as_str(), typed.kept), (text, Vec::new()));
+    // An address with a space in it cannot be typed, and a mention in the label would not read as a link.
+    let typed = as_typed(
+      "a b",
+      &[Span {
+        range: 2..3,
+        kind: link("https://example.com/x y"),
+      }],
+    );
+    assert_eq!((typed.text.as_str(), typed.kept), ("a b", Vec::new()));
+    let text = "ask @Riley Brooks";
+    let spans = [
+      Span {
+        range: 0..text.len(),
+        kind: link("https://example.com"),
+      },
+      Span {
+        range: 4..text.len(),
+        kind: SpanKind::Mention("riley".into()),
+      },
+    ];
+    let typed = as_typed(text, &spans);
+    assert_eq!(typed.text, text);
+    assert_eq!(typed.mentions, [spans[1].clone()]);
+  }
+
+  #[test]
+  fn a_pending_link_is_the_only_link_over_its_label() {
+    let parsed = parse(
+      "see [https://example.com/a](https://example.com/a?from=chat) and https://example.com/b",
+      &[],
+    );
+    let shown: Vec<(&str, SpanKind)> = pending_spans(&parsed)
+      .into_iter()
+      .map(|span| (covered(&parsed.text, &span.range), span.kind))
+      .collect();
+    assert_eq!(
+      shown,
+      [
+        ("https://example.com/a", link("https://example.com/a?from=chat")),
+        ("https://example.com/b", link("https://example.com/b")),
+      ]
+    );
   }
 }

@@ -23,6 +23,7 @@ use crate::drafts;
 use crate::emoji_font;
 use crate::format_logic::Format;
 use crate::images::{self, Images};
+use crate::link_prompt::{self, LinkPrompt};
 use crate::menu;
 use crate::message::{self, Act, Actor, MsgCtx, Opener, Reactors, Readers, Row};
 use crate::settings::{Layout, MessageStyle, RewriteTool, Settings, SidebarSide, ThreadView};
@@ -47,11 +48,23 @@ const MODAL_MARGIN: f32 = 16.0;
 /// The room between a conversation's title and the menu it opens.
 const TITLE_MENU_GAP: f32 = 4.0;
 
-actions!(working, [FormatBold, FormatItalic, FormatStrikethrough, FormatBulletedList]);
+actions!(
+  working,
+  [FormatBold, FormatItalic, FormatStrikethrough, FormatBulletedList, InsertLink]
+);
+
+/// What a button of the formatting bar does.
+#[derive(Clone, Copy)]
+enum Tool {
+  /// Puts the markers of a format around the selection.
+  Format(Format),
+  /// Opens Insert link over the composer.
+  Link,
+}
 
 /// One button of the formatting bar.
 struct FormatButton {
-  format: Format,
+  tool: Tool,
   glyph: Icon,
   id: &'static str,
   /// The name its tooltip shows, before the key when it has one.
@@ -61,33 +74,40 @@ struct FormatButton {
   keys: Option<&'static str>,
 }
 
-/// The formatting bar's buttons, in groups with a divider between them: styles, the list, and code.
+/// The formatting bar's buttons, in groups with a divider between them: styles and the link, the list, and code.
 const FORMAT_BAR: [&[FormatButton]; 3] = [
   &[
     FormatButton {
-      format: Format::Bold,
+      tool: Tool::Format(Format::Bold),
       glyph: Icon::Bold,
       id: "format-bold",
       name: "Bold",
       keys: Some("secondary-b"),
     },
     FormatButton {
-      format: Format::Italic,
+      tool: Tool::Format(Format::Italic),
       glyph: Icon::Italic,
       id: "format-italic",
       name: "Italic",
       keys: Some("secondary-i"),
     },
     FormatButton {
-      format: Format::Strikethrough,
+      tool: Tool::Format(Format::Strikethrough),
       glyph: Icon::Strikethrough,
       id: "format-strikethrough",
       name: "Strikethrough",
       keys: Some("secondary-shift-x"),
     },
+    FormatButton {
+      tool: Tool::Link,
+      glyph: Icon::Link,
+      id: "format-link",
+      name: "Insert link",
+      keys: Some(crate::keys::INSERT_LINK),
+    },
   ],
   &[FormatButton {
-    format: Format::Bullets,
+    tool: Tool::Format(Format::Bullets),
     glyph: Icon::List,
     id: "format-bullets",
     name: "Bulleted list",
@@ -95,14 +115,14 @@ const FORMAT_BAR: [&[FormatButton]; 3] = [
   }],
   &[
     FormatButton {
-      format: Format::Code,
+      tool: Tool::Format(Format::Code),
       glyph: Icon::Code,
       id: "format-code",
       name: "Code",
       keys: None,
     },
     FormatButton {
-      format: Format::CodeBlock,
+      tool: Tool::Format(Format::CodeBlock),
       glyph: Icon::SquareCode,
       id: "format-code-block",
       name: "Code block",
@@ -494,6 +514,8 @@ pub struct ConversationView {
   asked_commands: bool,
   /// The `@` or `/` menu over one of the composers.
   menu: Option<Menu>,
+  /// Insert link, open over one of the composers.
+  link: Option<LinkPrompt>,
   /// The chat is still being created (`Event::ChatStarting`): the core does not know it yet, so nothing is sent
   /// for it until `started`.
   starting: bool,
@@ -652,6 +674,7 @@ impl ConversationView {
       asked_members: false,
       asked_commands: false,
       menu: None,
+      link: None,
       starting: false,
       send_held: false,
     };
@@ -1663,6 +1686,7 @@ impl ConversationView {
     self.set_under_thread(cx);
     self.rebuild_main(0, cx);
     self.editing.take_if(|editing| editing.in_thread);
+    self.link.take_if(|prompt| prompt.in_thread);
     self.composer.update(cx, |state, cx| state.focus(window, cx));
     cx.notify();
     true
@@ -2074,7 +2098,7 @@ impl ConversationView {
         bar = bar.child(div().w(px(1.)).h(px(16.)).mx_1().flex_shrink_0().bg(rgb(BORDER)));
       }
       for button in *group {
-        let format = button.format;
+        let tool = button.tool;
         bar = bar.child(
           div()
             .id((button.id, usize::from(in_thread)))
@@ -2093,7 +2117,10 @@ impl ConversationView {
               });
               move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.apply_format(format, in_thread, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| match tool {
+              Tool::Format(format) => this.apply_format(format, in_thread, window, cx),
+              Tool::Link => this.open_link(in_thread, window, cx),
+            }))
             .child(icon(button.glyph, 16., MUTED)),
         );
       }
@@ -2138,6 +2165,81 @@ impl ConversationView {
     if let Some(composer) = self.composer_of(in_thread) {
       composer.update(cx, |state, cx| state.focus(window, cx));
     }
+  }
+
+  /// A composer's Insert link key: it opens the dialog over the composer that has the keyboard. In any other text
+  /// field it is left for others to take.
+  fn link_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    match self.focused_composer(window, cx) {
+      Some(in_thread) => self.open_link(in_thread, window, cx),
+      None => cx.propagate(),
+    }
+  }
+
+  /// Opens Insert link over a composer. On a link marker (the caret or the selection inside it, or the caret right
+  /// after it) it changes that link; otherwise its Text is the selection, which Insert takes the place of.
+  fn open_link(&mut self, in_thread: bool, window: &mut Window, cx: &mut Context<Self>) {
+    if self.rewriting == Some(in_thread) {
+      return;
+    }
+    let Some(composer) = self.composer_of(in_thread) else {
+      return;
+    };
+    let state = composer.read(cx);
+    if !state.is_editable() {
+      return;
+    }
+    let selected = state.selected_range();
+    let content = state.content();
+    let text = content.text().as_ref();
+    let found = link_prompt::link_at(text, &completion::draft_chips(&content), &selected);
+    let (range, changing, fields) = if let Some((range, fields)) = found {
+      (range, true, fields)
+    } else {
+      // The Text field is one line.
+      let label = text.get(selected.clone()).unwrap_or_default().replace(['\n', '\r'], " ");
+      (selected, false, (label, String::new()))
+    };
+    self.menu = None;
+    self.link = Some(LinkPrompt::new(in_thread, range, changing, fields, window, cx));
+    cx.notify();
+  }
+
+  /// Insert link's Insert: the composer gets the link's marker, or plain text when the link's text is its address or
+  /// the link was taken off, in place of the range the dialog opened on, with the caret after it and the keyboard
+  /// back. It goes in as one range edit, so the chips around it stay and undo takes it back at once.
+  pub fn insert_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let Some((insert, in_thread, range)) = self
+      .link
+      .as_ref()
+      .and_then(|prompt| Some((prompt.decided(cx)?, prompt.in_thread, prompt.range.clone())))
+    else {
+      return;
+    };
+    self.link = None;
+    if let Some(composer) = self.composer_of(in_thread).cloned() {
+      composer.update(cx, |state, cx| {
+        // The composer may have changed under the dialog (a rewrite, a draft): then nothing goes in.
+        if state.is_editable() && state.value().get(range.clone()).is_some() {
+          state.set_selected_range(range, cx);
+          state.replace(insert, window, cx);
+        }
+        state.focus(window, cx);
+      });
+    }
+    cx.notify();
+  }
+
+  /// Closes Insert link without changing the composer; `refocus` gives the keyboard back to it (Cancel, Escape), which
+  /// a press elsewhere does not, since that press takes the keyboard where it lands.
+  pub fn close_link(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(prompt) = self.link.take() else {
+      return;
+    };
+    if refocus && let Some(composer) = self.composer_of(prompt.in_thread) {
+      composer.update(cx, |state, cx| state.focus(window, cx));
+    }
+    cx.notify();
   }
 
   /// A composer's field: the formatting bar when it is shown, then the row with the button that attaches files, the
@@ -2229,7 +2331,17 @@ impl ConversationView {
       )
       .with_priority(1)
     });
-    div().relative().w_full().max_w(px(780.)).child(field).children(menu)
+    let link =
+      self.link.as_ref().filter(|prompt| prompt.in_thread == in_thread).map(|prompt| {
+        deferred(div().absolute().bottom_full().left_0().mb_2().child(prompt.render(cx))).with_priority(1)
+      });
+    div()
+      .relative()
+      .w_full()
+      .max_w(px(780.))
+      .child(field)
+      .children(menu)
+      .children(link)
   }
 
   // Mentions and slash commands.
@@ -2543,6 +2655,7 @@ impl ConversationView {
         this.format_key(Format::Strikethrough, window, cx);
       }))
       .on_action(cx.listener(|this, _: &FormatBulletedList, window, cx| this.format_key(Format::Bullets, window, cx)))
+      .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.link_key(window, cx)))
   }
 }
 

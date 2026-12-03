@@ -2,6 +2,10 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.21.0 - 2026-12-03
+
+- **Links in chat messages.** Choose Insert link in the formatting bar to give an address a label. To change a link before sending, put the cursor inside it and open Insert link again. The address is selected so you can type over it.
+
 ## 0.20.0 - 2026-12-03
 
 - **Drafts.** What you type in a conversation or a thread and do not send is kept when you switch to another conversation, and when you quit and reopen the app. The conversation shows Draft and the text in the Home and Messages lists until you send or empty it. Drafts stay on this computer: they do not show in Google Chat on the web or on your phone.

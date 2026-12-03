@@ -77,6 +77,7 @@ mod home;
 mod images;
 mod info_logic;
 mod keys;
+mod link_prompt;
 mod listen_dialog;
 mod mail;
 mod mail_body;

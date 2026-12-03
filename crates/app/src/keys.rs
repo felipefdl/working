@@ -10,7 +10,7 @@ use gpui_kit::component::input::Escape;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 
-use crate::conversation::{FormatBold, FormatBulletedList, FormatItalic, FormatStrikethrough};
+use crate::conversation::{FormatBold, FormatBulletedList, FormatItalic, FormatStrikethrough, InsertLink};
 use crate::mail::{CloseMailThread, OpenMailLabels, OpenSelectedThread, SelectNextThread, SelectPreviousThread};
 use crate::new_chat::OpenNewChat;
 use crate::root::{
@@ -84,6 +84,10 @@ const TOGGLE_SIDEBAR: &str = "ctrl-shift-s";
 
 /// Opens the Mail view's labels popover (`mail_labels.rs`), in the Mail context.
 pub const MAIL_LABELS: &str = "secondary-l";
+
+/// Opens Insert link over the composer that has the keyboard, in the "Input" context. Not Google Chat's Cmd+K, which
+/// is the quick switcher's here and keeps working from a composer.
+pub const INSERT_LINK: &str = "secondary-shift-k";
 
 /// The keys of a call window's controls (`call::Control`), live in its "Call" context while the app draws them.
 /// Meet's own keys where Meet has one, since the page's shortcuts are off then; sharing and leaving, which Meet has
@@ -176,6 +180,7 @@ fn table() -> Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> {
     ("secondary-i", Box::new(FormatItalic), Some("Input")),
     ("secondary-shift-x", Box::new(FormatStrikethrough), Some("Input")),
     ("secondary-*", Box::new(FormatBulletedList), Some("Input")),
+    (INSERT_LINK, Box::new(InsertLink), Some("Input")),
     ("secondary-f", Box::new(FindInChat), None),
     ("secondary-g", Box::new(FindNext), None),
     ("secondary-shift-g", Box::new(FindPrevious), None),

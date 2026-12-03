@@ -566,38 +566,53 @@ pub fn chip_annotations(text: &str, chips: &[Chip]) -> Vec<proto::Annotation> {
     .collect()
 }
 
-/// The annotations that carry the formatting of an outgoing message, at UTF-16 offsets: the mirror of `annotations`,
-/// which reads them. Links and mentions are left out: an address is sent as plain text, and `chip_annotations` marks
-/// the mentions. Items on neighboring lines also get the list that wraps them, as on a message that was received.
+/// The annotations that carry the formatting and the links of an outgoing message, at UTF-16 offsets: the mirror of
+/// `annotations`, which reads them. A link (a `[label](url)` the person typed) goes as a `Url` annotation over its
+/// label; an address typed as it is has no span and goes as plain text. Mentions are left out: `chip_annotations`
+/// marks them. Items on neighboring lines also get the list that wraps them, as on a message that was received.
 pub fn format_annotations(text: &str, spans: &[Span]) -> Vec<proto::Annotation> {
   use proto::format_metadata::FormatType as Format;
-  let lists = list_ranges(text, spans).into_iter().map(|range| (range, Format::BulletedList));
+  let format = |format: Format| proto::Annotation {
+    r#type: Some(proto::AnnotationType::FormatData as i32),
+    format_metadata: Some(proto::FormatMetadata {
+      format_type: Some(format as i32),
+      ..Default::default()
+    }),
+    ..Default::default()
+  };
+  let lists = list_ranges(text, spans)
+    .into_iter()
+    .map(|range| (range, format(Format::BulletedList)));
   let formats = spans.iter().filter_map(|span| {
-    let format = match span.kind {
-      SpanKind::Bold => Format::Bold,
-      SpanKind::Italic => Format::Italic,
-      SpanKind::Strike => Format::Strike,
-      SpanKind::Underline => Format::Underline,
-      SpanKind::Code => Format::Monospace,
-      SpanKind::CodeBlock => Format::MonospaceBlock,
-      SpanKind::ListItem => Format::BulletedListItem,
-      SpanKind::Link(_) | SpanKind::Mention(_) | SpanKind::MentionAll => return None,
-    };
-    Some((span.range.clone(), format))
-  });
-  lists
-    .chain(formats)
-    .filter_map(|(range, format)| {
-      let covered = text.get(range.clone()).filter(|covered| !covered.is_empty())?;
-      Some(proto::Annotation {
-        r#type: Some(proto::AnnotationType::FormatData as i32),
-        start_index: Some(utf16_units(text.get(..range.start)?)),
-        length: Some(utf16_units(covered)),
-        format_metadata: Some(proto::FormatMetadata {
-          format_type: Some(format as i32),
+    let annotation = match &span.kind {
+      SpanKind::Bold => format(Format::Bold),
+      SpanKind::Italic => format(Format::Italic),
+      SpanKind::Strike => format(Format::Strike),
+      SpanKind::Underline => format(Format::Underline),
+      SpanKind::Code => format(Format::Monospace),
+      SpanKind::CodeBlock => format(Format::MonospaceBlock),
+      SpanKind::ListItem => format(Format::BulletedListItem),
+      SpanKind::Link(url) => proto::Annotation {
+        r#type: Some(proto::AnnotationType::Url as i32),
+        url_metadata: Some(proto::UrlMetadata {
+          url: Some(proto::Url { url: Some(url.clone()) }),
+          url_source: Some(proto::url_metadata::UrlSource::RichText as i32),
           ..Default::default()
         }),
         ..Default::default()
+      },
+      SpanKind::Mention(_) | SpanKind::MentionAll => return None,
+    };
+    Some((span.range.clone(), annotation))
+  });
+  lists
+    .chain(formats)
+    .filter_map(|(range, annotation)| {
+      let covered = text.get(range.clone()).filter(|covered| !covered.is_empty())?;
+      Some(proto::Annotation {
+        start_index: Some(utf16_units(text.get(..range.start)?)),
+        length: Some(utf16_units(covered)),
+        ..annotation
       })
     })
     .collect()
@@ -621,7 +636,8 @@ fn list_ranges(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
   lists
 }
 
-/// How a typed message shows while it is pending: its mentions and formatting, and a link over each address.
+/// How a typed message shows while it is pending: its mentions, formatting, and typed links, and a link over each
+/// address no typed link covers.
 pub fn pending_spans(typed: &Parsed) -> Vec<Span> {
   let mentions = typed.chips.iter().filter_map(|chip| {
     let kind = match &chip.kind {
@@ -803,7 +819,8 @@ fn annotations(text: &str, annotations: &[proto::Annotation]) -> (Vec<Span>, Vec
 }
 
 /// `spans` in text order, with a link over each web address in `text` that has none. Google Chat marks a link only
-/// when the sender's client did, and a message typed here goes out as plain text. Addresses inside code stay text.
+/// when the sender's client did, and an address typed here as it is goes out as plain text (a `[label](url)` typed
+/// here already has its span). Addresses inside code stay text.
 pub fn with_links(text: &str, mut spans: Vec<Span>) -> Vec<Span> {
   let mut finder = linkify::LinkFinder::new();
   finder.kinds(&[linkify::LinkKind::Url]);
@@ -1790,6 +1807,28 @@ mod tests {
   }
 
   #[test]
+  fn a_link_goes_out_as_a_url_annotation_over_its_label() {
+    let text = "😀 é read the docs";
+    let start = text.find("the docs").expect("label");
+    let link = Span {
+      range: start..text.len(),
+      kind: SpanKind::Link("https://example.com/docs".into()),
+    };
+    let wire = format_annotations(text, std::slice::from_ref(&link));
+    let [annotation] = wire.as_slice() else {
+      panic!("one annotation: {wire:?}");
+    };
+    assert_eq!(annotation.r#type, Some(proto::AnnotationType::Url as i32));
+    // The emoji is two UTF-16 units: "😀 é read " is 10.
+    assert_eq!((annotation.start_index, annotation.length), (Some(10), Some(8)));
+    let meta = annotation.url_metadata.as_ref().expect("url metadata");
+    assert_eq!(meta.url_source, Some(proto::url_metadata::UrlSource::RichText as i32));
+    let (spans, attachments) = annotations(text, &wire);
+    assert_eq!(spans, [link]);
+    assert_eq!(attachments, []);
+  }
+
+  #[test]
   fn each_kind_of_formatting_has_its_format_and_the_rest_has_none() {
     use proto::format_metadata::FormatType as Format;
     let text = "abc";
@@ -1808,11 +1847,7 @@ mod tests {
         "{kind:?}"
       );
     }
-    for kind in [
-      SpanKind::Link("https://example.com/".into()),
-      SpanKind::Mention("riley".into()),
-      SpanKind::MentionAll,
-    ] {
+    for kind in [SpanKind::Mention("riley".into()), SpanKind::MentionAll] {
       assert_eq!(sent(kind), Vec::new());
     }
     let empty = Span { range: 1..1, kind: SpanKind::Bold };

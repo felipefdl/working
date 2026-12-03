@@ -541,6 +541,38 @@ fn an_edit_keeps_its_mentions() {
 }
 
 #[test]
+fn a_typed_link_stays_on_the_sent_and_edited_message() {
+  let (mut demo, _events) = demo();
+  let group = GroupId::Dm("demo-jordan-dm".into());
+  demo.handle(Command::Send {
+    group: group.clone(),
+    topic_id: None,
+    text: "see [the plan](example.com/plan)".into(),
+    quote: None,
+    files: Vec::new(),
+    chips: Vec::new(),
+  });
+  run_all(&mut demo);
+  let sent = demo
+    .messages(&group)
+    .iter()
+    .find(|message| message.text == "see the plan" && !message.pending)
+    .expect("the message is confirmed")
+    .clone();
+  let plan = || SpanKind::Link("https://example.com/plan".into());
+  assert_eq!(marked(&sent), [("the plan", plan())]);
+  demo.handle(Command::Edit {
+    group: group.clone(),
+    message_id: sent.id.clone(),
+    text: "read *[the plan](https://example.com/plan)* first".into(),
+    chips: Vec::new(),
+  });
+  let held = demo.held(&group, &sent.id).unwrap();
+  assert_eq!(held.text, "read the plan first");
+  assert_eq!(marked(&held), [("the plan", SpanKind::Bold), ("the plan", plan())]);
+}
+
+#[test]
 fn create_chat_finds_or_makes_one() {
   let (mut demo, events) = demo();
   demo.handle(Command::CreateChat {

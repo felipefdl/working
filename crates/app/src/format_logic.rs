@@ -2,7 +2,9 @@
 //! selection, as byte offsets, and answers with the edits to make and where the selection ends up. The markers are Google
 //! Chat's own: `*bold*`, `_italic_`, `~strike~`, and `` `code` `` inline, `- ` before a bulleted line, and three
 //! backticks on the line above and the line below a code block. The core turns them into real formatting when the
-//! message is sent. No GPUI here.
+//! message is sent. A link's marker, `[label](url)` (written by Insert link, `link_prompt.rs`), is no format here, but
+//! it is read as the core reads it: its address holds no markers, and formats go around it and inside its label. No
+//! GPUI here.
 //!
 //! A button takes a format off what has it, and what has it is what the core reads: `Reading` is the core's own rule
 //! for which markers pair up (`crates/core/src/markup.rs`), so text the core would send as literal markers
@@ -13,6 +15,8 @@
 //! chips (mentions) between the markers stay in the text.
 
 use std::ops::Range;
+
+use gchat_core::typed_links;
 
 /// The line of three backticks that opens and closes a code block.
 const FENCE: &str = "```";
@@ -225,9 +229,25 @@ impl Reading {
       .collect();
     let mut reading = Self { cells, pairs: Vec::new() };
     reading.code();
+    reading.links(text);
     reading.bullets();
     reading.emphasis();
     reading
+  }
+
+  /// Takes out the marker of each link the core reads (`[label](url)`, found by the core's own
+  /// `gchat_core::typed_links`): the brackets and the address leave the text, and the address is literal, so no marker in
+  /// it is read. The label stays, and markers in it and around the whole link are read as anywhere else.
+  fn links(&mut self, text: &str) {
+    for link in typed_links(text, &[]) {
+      let cell = |byte: usize| self.cells.partition_point(|cell| cell.byte < byte);
+      let (open, label_end, end) = (cell(link.range.start), cell(link.label.end), cell(link.range.end));
+      self.take(open);
+      for index in label_end..end {
+        self.take(index);
+      }
+      self.literal(label_end..end);
+    }
   }
 
   /// Whether the core reads the characters at the byte offsets `open` and `close` as the two `marker`s of a pair.
@@ -797,10 +817,35 @@ mod tests {
       ("_café_", "café"),
       ("- é\n- 🎉", "é\n🎉"),
       ("```\ncafé\n```", "café"),
+      // Links: the brackets and the address go, the label stays; the address is literal.
+      ("[the plan](https://example.com/plan)", "the plan"),
+      ("see [a](example.com/snake_case_name) now", "see a now"),
+      ("[*bold*](example.com)", "bold"),
+      ("*[a](example.com)*", "a"),
+      ("_see [a](example.com/x_y) here_", "see a here"),
+      ("[a](example.com/page_(one))", "a"),
+      ("`[a](example.com)`", "[a](example.com)"),
+      ("[a]\n(example.com)", "[a]\n(example.com)"),
+      ("[](example.com)", "[](example.com)"),
+      ("[a](example .com)", "[a](example .com)"),
+      ("- [a](example.com)", "a"),
     ];
     for (typed, text) in read_as {
       assert_eq!(read(typed), text, "{typed:?}");
     }
+  }
+
+  #[test]
+  fn a_format_goes_around_a_link_and_comes_off_it() {
+    let link = "[a](example.com/x_y)";
+    let bold = Format::Bold.apply(link, 0..link.len());
+    let marked = made(link, &bold);
+    assert_eq!(marked, "*[a](example.com/x_y)*");
+    assert_eq!(made(&marked, &Format::Bold.apply(&marked, bold.selection)), link);
+    // The underscore of the address is no italic to take off: italic goes on.
+    assert_eq!(made(link, &Format::Italic.apply(link, 0..link.len())), "_[a](example.com/x_y)_");
+    // The label alone.
+    assert_eq!(made(link, &Format::Bold.apply(link, 1..2)), "[*a*](example.com/x_y)");
   }
 
   #[test]
