@@ -2,6 +2,12 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.20.0 - 2026-12-03
+
+- **Drafts.** What you type in a conversation or a thread and do not send is kept when you switch to another conversation, and when you quit and reopen the app. The conversation shows Draft and the text in the Home and Messages lists until you send or empty it. Drafts stay on this computer: they do not show in Google Chat on the web or on your phone.
+- **Deleted messages.** A deleted message now leaves the line "Message deleted by its author" where it was, as Google Chat shows it. Before, it was missing from the conversation.
+- In a call where someone shares their screen, the pictures at the top of the call window could show only you. A person is now left out only when the tile is the shared screen itself.
+
 ## 0.19.1 - 2026-12-02
 
 - **A call's microphone after it is unplugged.** When the microphone in use was unplugged during a Meet call, the microphone button could keep showing it as on while nobody heard you, and pressing the button did nothing. The button now shows the microphone as off, and the app asks Meet to use another microphone, by itself and when you press the button.
