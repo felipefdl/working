@@ -201,15 +201,19 @@
     if (phase === 'call') {
       const tiles = [...document.querySelectorAll('main > div[style*="left:"]')];
       for (const tile of tiles) {
-        const text = tile.textContent;
-        const own = /you are presenting|\(your presentation\)/i.test(text);
-        const kind = own ? 'own-share' : /presentation|presenting/i.test(text) ? 'stage' : 'person';
+        const kind = tileKind(tile);
         if (tile.dataset.working !== kind) tile.dataset.working = kind;
         if (kind === 'stage') staged += 1;
         if (kind === 'person') beside += 1;
       }
+      // Each tile's kind and the word that made it a share, never its text: it holds the person's name.
       if (window.__workingTrace) {
-        const seen = tiles.map((tile) => `${tile.dataset.working}: ${tile.textContent.trim().slice(0, 80)}`).join(' || ');
+        const seen = tiles
+          .map((tile) => {
+            const word = (tile.textContent.match(/you are presenting|\(your presentation\)|presentation|presenting/i) || [''])[0];
+            return `${tile.dataset.working}${word ? ` (${word.toLowerCase()})` : ''}`;
+          })
+          .join(', ');
         if (seen !== tilesSeen) {
           tilesSeen = seen;
           window.ipc.postMessage('stats|' + JSON.stringify({ tiles: seen }));
@@ -308,27 +312,56 @@
     }
   }
 
+  // What a tile of the call area holds, from its text: the user's own shared screen, someone else's, or a person.
+  function tileKind(tile) {
+    const text = tile.textContent;
+    if (/you are presenting|\(your presentation\)/i.test(text)) return 'own-share';
+    return /presentation|presenting/i.test(text) ? 'stage' : 'person';
+  }
+
   // The people in the call, for the pictures in the app's top bar: `people|` and a JSON array with each one's
   // id, name, picture, and whether they are speaking. Meet marks everyone it draws with `data-participant-id`:
   // the others in their tiles, the user in the self view it floats over the call. Someone speaks while the bars
   // of their tile's sound mark (`jsname="QgSmzd"`, the last one in the tile) are animated; for the user it is
   // the microphone's own level.
+  //
+  // A shared screen has a tile of its own, which is not a person. Meet names it after whoever shares, with
+  // "(Presentation)" after the name ("(Your Presentation)" for the user's own), and the user's own also says
+  // "You are presenting". Only those tell a share here: the rest of a tile's text (Meet's hidden menus, notes,
+  // tooltips) is no sign of one, and a person dropped for it would be missing from the bar for the whole call.
+  const PRESENTATION_NAME = /\((your )?presentation\)$/i;
   let peopleSent = '';
+  let peopleSeen = '';
   function reportPeople() {
     if (!summary.startsWith('call')) return;
     const people = [];
+    const shapes = window.__workingTrace ? [] : null;
+    const kinds = new Map();
     for (const el of document.querySelectorAll('main [data-participant-id]')) {
       const tile = el.closest('main > div');
       const me = !tile || !(tile.getAttribute('style') || '').includes('left:');
-      // A shared screen has a tile of its own, which is not a person.
-      if (!me && tile.dataset.working !== 'person') continue;
+      if (!me && !kinds.has(tile)) kinds.set(tile, tileKind(tile));
+      const kind = me ? 'self' : kinds.get(tile);
+      const name = [...el.querySelectorAll('span.notranslate')].map((span) => span.textContent.trim()).find(Boolean) || '';
+      const share = kind === 'own-share' || PRESENTATION_NAME.test(name);
       const picture = el.querySelector('img[src*="googleusercontent.com"]');
-      const name = [...el.querySelectorAll('span.notranslate')].map((span) => span.textContent.trim()).find(Boolean);
+      if (shapes) shapes.push(`${!tile ? 'loose' : me ? 'floating' : 'tile'} ${kind}${share ? ' share' : ''}${name ? '' : ' unnamed'}${picture ? '' : ' no-picture'}`);
+      if (share) continue;
       const mark = [...el.querySelectorAll('[jsname="QgSmzd"]')].pop();
       const speaking = me
         ? voice > 0
         : !!mark && [...mark.children].some((bar) => getComputedStyle(bar).animationName !== 'none');
-      people.push({ id: el.dataset.participantId, name: name || '', avatar: picture ? picture.src : '', speaking, me });
+      people.push({ id: el.dataset.participantId, name, avatar: picture ? picture.src : '', speaking, me });
+    }
+    // `WORKING_TRACE=1`: where Meet has its people and how each was taken, never a name or a picture: how many
+    // are outside the call area, and for each one inside it, its place, its tile's kind, and what it lacks.
+    if (shapes) {
+      const outside = document.querySelectorAll('[data-participant-id]').length - shapes.length;
+      const seen = JSON.stringify({ people: { reported: people.length, outside, found: shapes } });
+      if (seen !== peopleSeen) {
+        peopleSeen = seen;
+        window.ipc.postMessage('stats|' + seen);
+      }
     }
     const state = JSON.stringify(people);
     if (state !== peopleSent) {
