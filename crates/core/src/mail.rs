@@ -4,8 +4,9 @@
 //! Opening a session loads the Gmail page once. On its way there through accounts.google.com, Google sets Gmail's
 //! own cookies; the page holds the XSRF token, the id key the sync calls carry, and the address mail is sent from.
 //! Reading changes nothing: a thread stays unread until `Client::mark` marks it read. The only changes are marking
-//! read or unread, archiving or moving back to the inbox, starring, the user's own labels, saving a draft, and
-//! sending a reply, a new email (a forward is one), or a saved draft.
+//! read or unread, archiving or moving back to the inbox, starring, the user's own labels, saving, changing, and
+//! discarding a draft, and sending a reply, a new email (a forward is one), or a saved draft; the files and inline
+//! images an email sends are uploaded first (`/_/upload`).
 //!
 //! Every index into an answer or a change is a named path below, so a change of Gmail's shapes is fixed in one place.
 //! The field map is in `AGENTS.md`.
@@ -17,6 +18,8 @@
 )]
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,8 +31,8 @@ use serde_json::{Value, json};
 
 use crate::http::{ServiceSession, SessionCookie, USER_AGENT, asks_sign_in, read_cookies};
 use crate::model::{
-  MailAddress, MailAttachment, MailCompose, MailDraft, MailForward, MailLabel, MailMessage, MailReply, MailSignature,
-  MailThread, Mailbox, Micros,
+  MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailForward, MailLabel, MailMessage, MailReply,
+  MailSignature, MailThread, Mailbox, Micros,
 };
 
 const ORIGIN: &str = "https://mail.google.com";
@@ -42,6 +45,10 @@ const PAGE_SIZE: u64 = 50;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest a change (`s`) waits for its answer.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Where the web client's compose uploads a file before its email names it.
+const UPLOAD: &str = "https://mail.google.com/_/upload?authuser=0&dcp=asu-n";
+/// A file's bytes may take a while on a slow line: 25 MB is Gmail's most.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The `x-gmail-btai` header the web page sends, as captured, with the per-session fields left null: the
 /// `BTAI_*` paths say where each goes.
@@ -136,6 +143,14 @@ const OP_SAVE_DRAFT: usize = 1;
 /// Payload slot of a send: `[message, answered message id, 1, null, [now ms]]` for a reply, `[message, null, 1]`
 /// for a new email, whose thread `OP_CREATE` made.
 const OP_SEND: usize = 13;
+/// Payload slot that saves a changed draft: the send's own slot, with the message as a draft (draft labels, no
+/// kind), `[message, null, 1]` for a new email's and `[message, answered message id, 1, null, [now ms]]` for a
+/// reply's. Gmail's web client saves an edit this way; a second `OP_CREATE` or `OP_SAVE_DRAFT` of the same email is
+/// taken but ignored.
+const OP_EDIT_DRAFT: usize = 13;
+/// Payload slot that discards drafts in their thread: `[message ids]`. A new email's thread is then left without
+/// emails.
+const OP_DISCARD: usize = 9;
 const LABEL_OPENED: &str = "^o";
 const LABEL_UNSEEN: &str = "^us";
 const LABEL_ARCHIVED: &str = "^a";
@@ -158,6 +173,10 @@ const SENT_SUBJECT: usize = 7;
 /// `[null, [[0, "<written html>"], [2, "<quoted html>"]], null, null, null, null, 1]`.
 const SENT_BODY: usize = 8;
 const SENT_LABELS: usize = 10;
+/// The message's files, a list of `FILE_*` entries: one uploaded from this computer, an inline image the HTML shows
+/// as `cid:<content id>`, or a file a forward carries from the email Gmail already has. The saved draft and the
+/// send carry the same list.
+const SENT_FILES: usize = 11;
 /// In-Reply-To: the answered email's Message-ID.
 const SENT_IN_REPLY_TO: usize = 15;
 const SENT_TIME_AGAIN: usize = 17;
@@ -180,6 +199,36 @@ const DRAFT_LABEL_SET: [&str; 5] = ["^all", "^r", "^r_bt", "^io_im", "^io_imc3"]
 /// Body part kinds of a send.
 const PART_WRITTEN: u8 = 0;
 const PART_QUOTED: u8 = 2;
+
+// A message's file (`SENT_FILES` entry), by slot. Uploaded: `[mime, name, size, null, attachment id, null, 0, null,
+// null, token]`; an inline image the same with its content id as the attachment id, `FILE_INLINE` 1, and the
+// content id again at `FILE_CONTENT_ID`.
+const FILE_MIME: usize = 0;
+const FILE_NAME: usize = 1;
+const FILE_SIZE: usize = 2;
+/// A carried file's part id in the email it comes from.
+const FILE_PART: usize = 3;
+/// The client's id of an uploaded file (`f_…`), an inline image's content id (`ii_…`), or a carried file's content
+/// id (`fd`'s `ATTACHMENT_CID`).
+const FILE_ID: usize = 4;
+/// A carried file's address in Gmail.
+const FILE_URL: usize = 5;
+/// 1 for an image the HTML shows, 0 for a file.
+const FILE_INLINE: usize = 6;
+/// A carried file's stored blob: `[blob path, size, hash, crc, n, null, magic, null, token, null×4, sha]`, from its
+/// `fd` entry (`ATTACHMENT_BLOB` and `ATTACHMENT_IDS`).
+const FILE_STORED: usize = 7;
+/// The token the upload answered (`Session::upload`).
+const FILE_TOKEN: usize = 9;
+/// 1 on a carried file, 0 on a carried inline image (as the web client sends them).
+const FILE_CARRIED: usize = 10;
+const FILE_CONTENT_ID: usize = 14;
+const FILE_SLOTS: usize = 15;
+/// What the web client starts the id of a file it uploads with, and of an inline image's content id.
+const FILE_ID_PREFIX: &str = "f_";
+const INLINE_ID_PREFIX: &str = "ii_";
+/// Gmail's limit on one email's files and inline images together, in bytes.
+const FILES_LIMIT: u64 = 25 * 1024 * 1024;
 
 // `bv` answer.
 const LIST_THREADS: &[usize] = &[2];
@@ -238,13 +287,21 @@ const DETAIL_PARTS: &[usize] = &[5, 1];
 const PART_HTML: &[usize] = &[2, 1];
 const DETAIL_ATTACHMENTS: &[usize] = &[13];
 
-// An attachment: `[[regular, part id, 1, [image, url, name, mime, size, ids]], ...]`.
+// An attachment: `[[regular, part id, 1, [image, url, name, mime, size, ids]], null, cid, null, blob, null, cid]`.
 /// `1` for a file, `0` for an image inside the HTML.
 const ATTACHMENT_REGULAR: &[usize] = &[0, 0];
+const ATTACHMENT_PART: &[usize] = &[0, 1];
 const ATTACHMENT_URL: &[usize] = &[0, 3, 1];
 const ATTACHMENT_NAME: &[usize] = &[0, 3, 2];
 const ATTACHMENT_MIME: &[usize] = &[0, 3, 3];
 const ATTACHMENT_SIZE: &[usize] = &[0, 3, 4];
+/// `[token, hash, null, sha]`.
+const ATTACHMENT_IDS: &[usize] = &[0, 3, 5];
+/// The content id an inline image's `<img>` names (`realattid=` in its address).
+const ATTACHMENT_CID: &[usize] = &[2];
+/// `[blob path, size, crc, n, null, magic]`.
+const ATTACHMENT_BLOB: &[usize] = &[4];
+const ATTACHMENT_CID_AGAIN: &[usize] = &[6];
 
 // An address: `[1, email, name]`, the name left out when the header has none.
 const ADDRESS_EMAIL: usize = 1;
@@ -451,9 +508,10 @@ impl Client {
   }
 
   /// Sends `reply` into its thread from the signed-in address: the written text above Gmail's quote of the answered
-  /// email, subject `Re: ` and the thread's, In-Reply-To the answered email. As Gmail's reply box: the reply saved
-  /// as a draft in the thread, then that same message sent. Sent without the draft, Gmail's server cut the signature
-  /// out into a part of its own that its reader shows gray.
+  /// email, subject `Re: ` and the thread's, In-Reply-To the answered email, with its files and inline images
+  /// (`Session::attach`). As Gmail's reply box: the reply saved as a draft in the thread, then that same message
+  /// sent. Sent without the draft, Gmail's server cut the signature out into a part of its own that its reader shows
+  /// gray.
   pub async fn reply(&self, reply: &MailReply) -> Result<()> {
     check_recipients(&reply.to, &reply.cc, &[])?;
     let id = &new_message_id();
@@ -466,10 +524,10 @@ impl Client {
       .await
   }
 
-  /// Sends `compose` as a new email from the signed-in address, in the new thread `thread` (`new_thread_id`): the
-  /// thread is made with the email as a draft, then that same email is sent. Who it goes to is checked first:
-  /// nothing is sent without a recipient or with one that is not an address. Answers whether the user is among its
-  /// recipients, which puts it in their inbox too.
+  /// Sends `compose` as a new email from the signed-in address, in the new thread `thread` (`new_thread_id`), with
+  /// its files and inline images: the thread is made with the email as a draft, then that same email is sent. Who it
+  /// goes to is checked first: nothing is sent without a recipient or with one that is not an address. Answers
+  /// whether the user is among its recipients, which puts it in their inbox too.
   pub async fn compose(&self, compose: &MailCompose, thread: &str) -> Result<bool> {
     let recipients = &Recipients::checked(&compose.to, &compose.cc, &compose.bcc)?;
     let text = &NewText::of(compose);
@@ -480,19 +538,21 @@ impl Client {
   }
 
   /// Forwards an email as Gmail's Forward does, as a new email in the new thread `thread` (`new_thread_id`), sent as
-  /// `compose` sends one: subject `Fwd: ` and the thread's, what the user wrote, then Gmail's forwarded block (who
-  /// wrote it, when, the subject, and who it went to, above its HTML). Its files are not carried. The email must be
-  /// in its thread as Gmail has it now, and not a draft. Answers whether the user is among its recipients.
+  /// `compose` sends one: subject `Fwd: ` and the thread's, what the user wrote, then Gmail's forwarded block
+  /// (`forwarded_html`). It carries the forwarded email's files and inline images as Gmail holds them
+  /// (`carried_file`), then the forward's own `files`. The email must be in its thread as Gmail has it now, and not a
+  /// draft. Answers whether the user is among its recipients.
   pub async fn forward(&self, forward: &MailForward, thread: &str) -> Result<bool> {
     let recipients = &Recipients::checked(&forward.to, &forward.cc, &forward.bcc)?;
     let id = &new_message_id();
     self
       .with_session(|session| async move {
         let detail = thread_detail(&session.details(&forward.thread).await?, &forward.thread)?;
-        let message = detail
+        let (message, files) = detail
           .messages
           .iter()
-          .find(|message| message.id == forward.message)
+          .zip(&detail.files)
+          .find(|(message, _)| message.id == forward.message)
           .context("The email to forward is not in that thread.")?;
         if message.draft {
           bail!("A draft cannot be forwarded.");
@@ -500,9 +560,14 @@ impl Client {
         let subject = forward_subject(&detail.subject);
         let text = NewText {
           subject: &subject,
-          text: &forward.text,
+          body: &forward.body,
           signature: forward.signature,
-          forwarded: Some(forwarded_html(message, &detail.subject)),
+          files: &forward.files,
+          forwarded: Some(Forwarded {
+            html: forwarded_html(message, &detail.subject, files),
+            files: files.iter().map(carried_file).collect(),
+            size: files.iter().filter_map(|file| at(file, ATTACHMENT_SIZE).as_u64()).sum(),
+          }),
         };
         session.send_new(recipients, &text, thread, id).await
       })
@@ -510,10 +575,11 @@ impl Client {
   }
 
   /// Saves `draft` in Gmail as the new email `id` (`new_message_id`) in `thread` (a reply's own thread, a new email's
-  /// new one from `new_thread_id`) and answers what its send needs (`send_draft`); nothing is sent. Who it goes to is
-  /// checked first. A new email's draft makes its thread (`OP_CREATE`), as `compose` does; a reply's is saved into
-  /// its thread (`OP_SAVE_DRAFT`), as `reply` does. A draft is saved once: Gmail took a second save of the same email
-  /// but kept showing the first.
+  /// new one from `new_thread_id`), with its files and inline images, and answers what its send needs
+  /// (`send_draft`); nothing is sent. Who it goes to is checked first. A new email's draft makes its thread
+  /// (`OP_CREATE`), as `compose` does; a reply's is saved into its thread (`OP_SAVE_DRAFT`), as `reply` does. A
+  /// change to it goes through `update_draft`: Gmail takes a second save of the same email but keeps showing the
+  /// first.
   pub(crate) async fn save_draft(&self, draft: &MailDraft, thread: &str, id: &str) -> Result<Draft> {
     match draft {
       MailDraft::New(compose) => {
@@ -521,7 +587,7 @@ impl Client {
         let text = &NewText::of(compose);
         self
           .with_session(|session| async move {
-            let draft = session.new_email(recipients, text, thread, id)?;
+            let draft = session.new_email(recipients, text, thread, id).await?;
             session.save(&draft).await?;
             Ok(draft)
           })
@@ -543,9 +609,52 @@ impl Client {
     }
   }
 
+  /// Replaces the saved draft `held` (the email `id`) with `draft`, built as `save_draft` builds it, files included,
+  /// and saved over it (`OP_EDIT_DRAFT`): the same id in the same thread. Answers what its send needs now. A new
+  /// email's draft stays a new email and a reply's a reply in its thread; anything else is refused before anything
+  /// is uploaded or saved.
+  pub(crate) async fn update_draft(&self, held: &Draft, draft: &MailDraft, id: &str) -> Result<Draft> {
+    let thread = held.thread.as_str();
+    match draft {
+      MailDraft::New(_) if held.is_reply() => bail!("This draft is a reply: change it with a reply in its thread."),
+      MailDraft::Reply(_) if !held.is_reply() => bail!("This draft is a new email: change it with a new email."),
+      MailDraft::New(compose) => {
+        let recipients = &Recipients::checked(&compose.to, &compose.cc, &compose.bcc)?;
+        let text = &NewText::of(compose);
+        self
+          .with_session(|session| async move {
+            let draft = session.new_email(recipients, text, thread, id).await?;
+            session.edit(&draft).await?;
+            Ok(draft)
+          })
+          .await
+      },
+      MailDraft::Reply(reply) => {
+        if reply.thread != thread {
+          bail!("A reply's draft stays in the thread it answers.");
+        }
+        check_recipients(&reply.to, &reply.cc, &[])?;
+        self
+          .with_session(|session| async move {
+            let draft = session.reply_email(reply, id).await?;
+            session.edit(&draft).await?;
+            Ok(draft)
+          })
+          .await
+      },
+    }
+  }
+
   /// Sends a draft `save_draft` saved, exactly as saved: the same email, with the sent labels and kind.
   pub(crate) async fn send_draft(&self, draft: &Draft) -> Result<()> {
     self.with_session(|session| async move { session.send(draft).await }).await
+  }
+
+  /// Discards a saved draft in Gmail (`OP_DISCARD`). A new email's thread is left without emails.
+  pub(crate) async fn discard_draft(&self, draft: &Draft) -> Result<()> {
+    self
+      .with_session(|session| async move { session.write(&draft.thread, vec![discard_op(draft)], false).await })
+      .await
   }
 }
 
@@ -590,13 +699,14 @@ impl Recipients {
   }
 }
 
-/// What a new email says: its subject, what the user wrote, whether the signature for new emails goes under it, and a
-/// forward's block (`forwarded_html`) after that.
+/// What a new email says: its subject, what the user wrote, whether the signature for new emails goes under it, the
+/// files on this computer it sends, and a forward's block and carried files after that.
 struct NewText<'a> {
   subject: &'a str,
-  text: &'a str,
+  body: &'a MailBody,
   signature: bool,
-  forwarded: Option<String>,
+  files: &'a [PathBuf],
+  forwarded: Option<Forwarded>,
 }
 
 impl<'a> NewText<'a> {
@@ -604,11 +714,20 @@ impl<'a> NewText<'a> {
   fn of(compose: &'a MailCompose) -> Self {
     Self {
       subject: compose.subject.trim(),
-      text: &compose.text,
+      body: &compose.body,
       signature: compose.signature,
+      files: &compose.files,
       forwarded: None,
     }
   }
+}
+
+/// What a forward adds under what the user wrote: Gmail's forwarded block (`forwarded_html`), and the forwarded
+/// email's files as the forward carries them (`carried_file`), `size` bytes together.
+struct Forwarded {
+  html: String,
+  files: Vec<Value>,
+  size: u64,
 }
 
 struct Session {
@@ -726,7 +845,8 @@ impl Session {
     message_ids_of(&self.details(thread).await?, thread)
   }
 
-  /// `reply` as the email `id` from the signed-in address, read against its thread as Gmail has it now.
+  /// `reply` as the email `id` from the signed-in address, read against its thread as Gmail has it now, with its
+  /// files and inline images uploaded (`attach`).
   async fn reply_email(&self, reply: &MailReply, id: &str) -> Result<Draft> {
     let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
     let detail = thread_detail(&self.details(&reply.thread).await?, &reply.thread)?;
@@ -737,7 +857,9 @@ impl Session {
       .find(|(message, _)| message.id == reply.message)
       .context("the email to answer is no longer in the thread")?;
     let signature = self.signatures.reply.as_ref().filter(|_| reply.signature);
-    let (written, quoted) = reply_body(&reply.text, quoted_html(answered), signature, self.signatures.before_quote);
+    let (written, quoted) = reply_body(&reply.body, quoted_html(answered), signature, self.signatures.before_quote);
+    let recipients: Vec<MailAddress> = reply.to.iter().chain(&reply.cc).cloned().collect();
+    let (written, files) = self.attach(id, &recipients, &written, &reply.files, None).await?;
     let email = SentEmail {
       id,
       client: &self.client,
@@ -748,24 +870,35 @@ impl Session {
       subject: &reply_subject(&detail.subject),
       written,
       answering: Some(Answering { in_reply_to: header.as_deref(), quoted }),
+      files,
       now: now_ms(),
     };
     Ok(email_draft(&email, &reply.thread, Some(&answered.id), false))
   }
 
-  /// A new email as the email `id` from the signed-in address, to `recipients`, in the new thread `thread`: `text`
-  /// written as Gmail's compose writes it, the signature for new emails under it when asked, then a forward's block.
-  fn new_email(&self, recipients: &Recipients, text: &NewText<'_>, thread: &str, id: &str) -> Result<Draft> {
+  /// A new email as the email `id` from the signed-in address, to `recipients`, in the new thread `thread`: what was
+  /// written as Gmail's compose writes it (`body_html`), the signature for new emails under it when asked, then a
+  /// forward's block; a forward's carried files, then its files and inline images uploaded (`attach`).
+  async fn new_email(&self, recipients: &Recipients, text: &NewText<'_>, thread: &str, id: &str) -> Result<Draft> {
     let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
     let signature = self.signatures.new.as_ref().filter(|_| text.signature);
-    let mut written = written_html(
-      text.text,
+    let written = body_html(
+      text.body,
       signature
-        .map(|signature| signature_block(&signature.html, SignaturePlace::new_email(text.text)))
+        .map(|signature| signature_block(&signature.html, SignaturePlace::new_email(text.body)))
         .as_deref(),
     );
-    if let Some(forwarded) = &text.forwarded {
-      written.push_str(forwarded);
+    let everyone: Vec<MailAddress> = recipients
+      .to
+      .iter()
+      .chain(&recipients.cc)
+      .chain(&recipients.bcc)
+      .cloned()
+      .collect();
+    let forwarded = text.forwarded.as_ref();
+    let (mut written, files) = self.attach(id, &everyone, &written, text.files, forwarded).await?;
+    if let Some(forwarded) = forwarded {
+      written.push_str(&forwarded.html);
     }
     let email = SentEmail {
       id,
@@ -777,15 +910,45 @@ impl Session {
       subject: text.subject,
       written,
       answering: None,
+      files,
       now: now_ms(),
     };
     Ok(email_draft(&email, thread, None, signature.is_some()))
   }
 
+  /// What was `written` with its local images shown from inline images (`inline_local_images`), and the message's
+  /// files: a forward's carried ones first, then `files`, then the inline images, each uploaded for the email `id` to
+  /// `recipients`. Every path is checked, and the 25 MB of the whole (a forward's carried files included), before the
+  /// first upload (`read_local`).
+  async fn attach(
+    &self,
+    id: &str,
+    recipients: &[MailAddress],
+    written: &str,
+    files: &[PathBuf],
+    forwarded: Option<&Forwarded>,
+  ) -> Result<(String, Vec<Value>)> {
+    let (written, images) = inline_local_images(written, || minted(INLINE_ID_PREFIX));
+    let (files, images) = read_local(files, images, forwarded.map_or(0, |forwarded| forwarded.size)).await?;
+    let mut uploaded = Vec::with_capacity(files.len() + images.len());
+    for file in files {
+      let size = file.bytes.len();
+      let token = self.upload(id, recipients, &file.name, &file.mime, file.bytes).await?;
+      let id = minted(FILE_ID_PREFIX);
+      uploaded.push(uploaded_file(&file.mime, &file.name, size, &token, &id, false));
+    }
+    for (cid, file) in images {
+      let size = file.bytes.len();
+      let token = self.upload(id, recipients, &file.name, &file.mime, file.bytes).await?;
+      uploaded.push(uploaded_file(&file.mime, &file.name, size, &token, &cid, true));
+    }
+    Ok((written, message_files(forwarded, uploaded)))
+  }
+
   /// A new email, as the web client sends one: its thread is made with the email as a draft, then that same email is
   /// sent. Answers whether the user is among its recipients.
   async fn send_new(&self, recipients: &Recipients, text: &NewText<'_>, thread: &str, id: &str) -> Result<bool> {
-    let draft = self.new_email(recipients, text, thread, id)?;
+    let draft = self.new_email(recipients, text, thread, id).await?;
     self.save(&draft).await?;
     self.send(&draft).await?;
     Ok(draft.to_me)
@@ -794,6 +957,11 @@ impl Session {
   /// Saves `draft` in Gmail: a new email's makes its new thread with it, a reply's goes into its thread.
   async fn save(&self, draft: &Draft) -> Result<()> {
     self.write(&draft.thread, vec![draft_op(draft)], false).await
+  }
+
+  /// Saves `draft` over the draft of the same email Gmail holds.
+  async fn edit(&self, draft: &Draft) -> Result<()> {
+    self.write(&draft.thread, vec![edit_op(draft, now_ms())], false).await
   }
 
   /// Sends a saved draft, which turns it into the sent email. A send into a thread Gmail does not have yet is
@@ -877,6 +1045,94 @@ impl Session {
     }
     Ok(response.bytes().await?.to_vec())
   }
+
+  /// Uploads a file for the email `message` (its id), as the web client's compose does before the email's draft
+  /// names it: a resumable upload started with who the email is from and to, then the bytes in one piece. Answers
+  /// Gmail's token for the file, which the email's file entry carries (`FILE_TOKEN`).
+  async fn upload(&self, message: &str, to: &[MailAddress], name: &str, mime: &str, bytes: Vec<u8>) -> Result<String> {
+    let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
+    let file_name =
+      reqwest::header::HeaderValue::from_bytes(name.as_bytes()).context("the file's name cannot be sent")?;
+    let started = self
+      .http
+      .post(UPLOAD)
+      .timeout(WRITE_TIMEOUT)
+      .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+      .header("x-goog-upload-protocol", "resumable")
+      .header("x-goog-upload-command", "start")
+      .header("x-goog-upload-file-name", file_name.clone())
+      .header("x-goog-upload-header-content-length", bytes.len().to_string())
+      .header("x-goog-upload-header-content-type", mime)
+      .header("x-goog-metadata-proto-format", "b")
+      .header("origin", ORIGIN)
+      .header("referer", PAGE)
+      .body(upload_metadata(message, &me.email, to))
+      .send()
+      .await
+      .map_err(|error| too_slow(error, WRITE_TIMEOUT))?;
+    if started.url().host_str() == Some("accounts.google.com") || started.status() == reqwest::StatusCode::UNAUTHORIZED
+    {
+      return Err(Refused.into());
+    }
+    if !started.status().is_success() {
+      bail!("Gmail answered {} to the upload", started.status());
+    }
+    let url = started
+      .headers()
+      .get("x-goog-upload-url")
+      .and_then(|url| url.to_str().ok())
+      .context("Gmail gave no address to upload the file to")?
+      .to_string();
+    let sent = self
+      .http
+      .post(url)
+      .timeout(UPLOAD_TIMEOUT)
+      .header("content-type", mime)
+      .header("x-goog-upload-command", "upload, finalize")
+      .header("x-goog-upload-offset", "0")
+      .header("x-goog-upload-file-name", file_name)
+      .header("x-goog-metadata-proto-format", "b")
+      .header("origin", ORIGIN)
+      .header("referer", PAGE)
+      .body(bytes)
+      .send()
+      .await
+      .map_err(|error| too_slow(error, UPLOAD_TIMEOUT))?;
+    if !sent.status().is_success() {
+      bail!("Gmail answered {} to the upload", sent.status());
+    }
+    let token = sent.text().await.map_err(|error| too_slow(error, UPLOAD_TIMEOUT))?;
+    let token = token.trim();
+    if token.is_empty() || token.starts_with('<') {
+      bail!("Gmail did not take the file");
+    }
+    Ok(token.to_string())
+  }
+}
+
+/// What starts an upload, as the web client writes it: a protobuf in unpadded URL-safe base64 with the email's id
+/// (field 1), zeros at fields 3, 4, and 11, the sender's address (field 7), and each recipient's (field 8).
+fn upload_metadata(message: &str, from: &str, to: &[MailAddress]) -> String {
+  use base64::Engine as _;
+  fn text(out: &mut Vec<u8>, tag: u8, value: &str) {
+    out.push(tag);
+    let mut len = value.len();
+    while len >= 0x80 {
+      out.push(u8::try_from(len & 0x7f).unwrap_or_default() | 0x80);
+      len >>= 7;
+    }
+    out.push(u8::try_from(len).unwrap_or_default());
+    out.extend_from_slice(value.as_bytes());
+  }
+  let mut out = Vec::new();
+  text(&mut out, 0x0a, message);
+  out.extend_from_slice(&[0x18, 0, 0x20, 0]);
+  text(&mut out, 0x3a, from);
+  for address in to {
+    text(&mut out, 0x42, &address.email);
+  }
+  out.extend_from_slice(&[0x58, 0]);
+  base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
 }
 
 /// Where Gmail serves an email as it was sent: the address of its "Download message", for the page's id key.
@@ -1336,6 +1592,9 @@ struct ThreadDetail {
   messages: Vec<MailMessage>,
   /// Each email's Message-ID header, in the order of `messages`.
   message_ids: Vec<Option<String>>,
+  /// Each email's `fd` attachment entries as Gmail answered them, files and inline images, in the order of
+  /// `messages`: what a forward carries (`carried_file`).
+  files: Vec<Vec<Value>>,
 }
 
 /// The emails of `thread_id` in an `fd` answer, oldest first.
@@ -1348,7 +1607,7 @@ fn thread_detail(answer: &Value, thread_id: &str) -> Result<ThreadDetail> {
     .iter()
     .filter_map(|detail| Some((at(detail, DETAIL_ID).as_str()?, at(detail, DETAIL_FIELDS))))
     .collect();
-  let (messages, message_ids) = items(entry, ENTRY_SUMMARIES)
+  let (messages, (message_ids, files)) = items(entry, ENTRY_SUMMARIES)
     .iter()
     .map(|summary| {
       let id = at(summary, SUMMARY_ID).as_str()?;
@@ -1371,14 +1630,16 @@ fn thread_detail(answer: &Value, thread_id: &str) -> Result<ThreadDetail> {
         draft: has_label(summary, SUMMARY_LABELS, LABEL_DRAFT),
         attachments: attachments(detail, DETAIL_ATTACHMENTS),
       };
-      Some((message, at(detail, DETAIL_MESSAGE_ID).as_str().map(str::to_string)))
+      let header = at(detail, DETAIL_MESSAGE_ID).as_str().map(str::to_string);
+      Some((message, (header, items(detail, DETAIL_ATTACHMENTS).to_vec())))
     })
-    .collect::<Option<(Vec<_>, Vec<_>)>>()
+    .collect::<Option<(Vec<_>, (Vec<_>, Vec<_>))>>()
     .context("Gmail answered an email in an unknown shape")?;
   Ok(ThreadDetail {
     subject: text(entry, ENTRY_SUBJECT),
     messages,
     message_ids,
+    files,
   })
 }
 
@@ -1456,6 +1717,8 @@ struct SentEmail<'a> {
   written: String,
   /// The email answered, for a reply; `None` for a new email.
   answering: Option<Answering<'a>>,
+  /// Its `SENT_FILES` entries, in order; none leaves the slot out.
+  files: Vec<Value>,
   now: u64,
 }
 
@@ -1532,6 +1795,9 @@ fn sent_message(email: &SentEmail) -> Value {
   if let Some(header) = email.answering.as_ref().and_then(|answering| answering.in_reply_to) {
     fields.push((SENT_IN_REPLY_TO, json!(header)));
   }
+  if !email.files.is_empty() {
+    fields.push((SENT_FILES, json!(email.files)));
+  }
   positional(SENT_SLOTS, &fields)
 }
 
@@ -1574,6 +1840,11 @@ impl Draft {
   /// It answers an email of its thread.
   pub(crate) const fn is_reply(&self) -> bool {
     self.answered.is_some()
+  }
+
+  /// Its message id, which the saved draft and the sent email share.
+  fn id(&self) -> &str {
+    self.message.get(SENT_ID).and_then(Value::as_str).unwrap_or_default()
   }
 }
 
@@ -1630,11 +1901,281 @@ fn message_ids_of(answer: &Value, thread: &str) -> Result<Vec<String>> {
 
 /// The op that sends `draft` as saved: a reply with the email it answers and the time `now` (ms), a new email alone.
 fn send_op(draft: &Draft, now: u64) -> Value {
-  let payload = draft.answered.as_ref().map_or_else(
-    || json!([draft.message, null, 1]),
-    |answered| json!([draft.message, answered, 1, null, [now]]),
-  );
+  let payload = sent_payload(&draft.message, draft.answered.as_deref(), now);
   positional(OP_SEND + 1, &[(OP_SEND, payload)])
+}
+
+/// The op that saves `draft` over the draft of the same email Gmail holds (`OP_EDIT_DRAFT`): the send's payload with
+/// the message as a draft.
+fn edit_op(draft: &Draft, now: u64) -> Value {
+  let payload = sent_payload(&draft_of(&draft.message), draft.answered.as_deref(), now);
+  positional(OP_EDIT_DRAFT + 1, &[(OP_EDIT_DRAFT, payload)])
+}
+
+/// `OP_SEND`'s payload: `[message, null, 1]` for a new email, `[message, answered, 1, null, [now]]` for a reply.
+fn sent_payload(message: &Value, answered: Option<&str>, now: u64) -> Value {
+  answered.map_or_else(
+    || json!([message, null, 1]),
+    |answered| json!([message, answered, 1, null, [now]]),
+  )
+}
+
+/// The op that discards `draft` in its thread (`OP_DISCARD`).
+fn discard_op(draft: &Draft) -> Value {
+  positional(OP_DISCARD + 1, &[(OP_DISCARD, json!([draft.id()]))])
+}
+
+/// A file of this computer read for an email.
+struct LocalFile {
+  name: String,
+  mime: String,
+  bytes: Vec<u8>,
+}
+
+/// The files `files` and the inline images `images` (content id and path) read from this computer. Every path is
+/// checked to be a file first, and all of them together, with the `carried` bytes a forward carries, to fit Gmail's
+/// 25 MB (`check_files_size`): otherwise nothing is read, and so nothing is uploaded.
+async fn read_local(
+  files: &[PathBuf],
+  images: Vec<(String, PathBuf)>,
+  carried: u64,
+) -> Result<(Vec<LocalFile>, Vec<(String, LocalFile)>)> {
+  let mut total = carried;
+  for path in files.iter().chain(images.iter().map(|(_, path)| path)) {
+    let metadata = tokio::fs::metadata(path)
+      .await
+      .ok()
+      .filter(std::fs::Metadata::is_file)
+      .ok_or_else(|| anyhow!("“{}” is not a file on this computer.", path.display()))?;
+    total = total.saturating_add(metadata.len());
+  }
+  check_files_size(total)?;
+  let mut read = Vec::with_capacity(files.len());
+  for path in files {
+    read.push(read_file(path).await?);
+  }
+  let mut inline = Vec::with_capacity(images.len());
+  for (cid, path) in images {
+    inline.push((cid, read_file(&path).await?));
+  }
+  Ok((read, inline))
+}
+
+/// A file of this computer: its name from the path, its MIME type from the name.
+async fn read_file(path: &Path) -> Result<LocalFile> {
+  let bytes = tokio::fs::read(path)
+    .await
+    .with_context(|| format!("“{}” could not be read.", path.display()))?;
+  Ok(LocalFile {
+    name: path
+      .file_name()
+      .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned()),
+    mime: mime_guess::from_path(path).first_or_octet_stream().essence_str().to_string(),
+    bytes,
+  })
+}
+
+/// Refuses the files and inline images of one email when, `total` bytes together, they are over Gmail's 25 MB.
+fn check_files_size(total: u64) -> Result<()> {
+  if total > FILES_LIMIT {
+    let tenths = total.saturating_mul(10).div_ceil(1 << 20);
+    bail!(
+      "The files come to {}.{} MB; Gmail sends at most 25 MB with one email.",
+      tenths / 10,
+      tenths % 10
+    );
+  }
+  Ok(())
+}
+
+/// A client-made id: `prefix` and nine base-36 characters, as the web client mints a file's (`f_mx96sw2n0`) and an
+/// inline image's content id.
+fn minted(prefix: &str) -> String {
+  let mut value = rand::random::<u64>();
+  let mut id = String::from(prefix);
+  for _ in 0..9 {
+    let digit = u32::try_from(value % 36).unwrap_or_default();
+    id.push(char::from_digit(digit, 36).unwrap_or('0'));
+    value /= 36;
+  }
+  id
+}
+
+/// A file just uploaded as a message carries it (`SENT_FILES`): `mime`, `name`, `size` bytes, the upload's `token`,
+/// and `id`, the file's id (`f_…`), or with `inline` an image's content id (`ii_…`), which the HTML shows as
+/// `cid:<id>`.
+fn uploaded_file(mime: &str, name: &str, size: usize, token: &str, id: &str, inline: bool) -> Value {
+  let mut fields = vec![
+    (FILE_MIME, json!(mime)),
+    (FILE_NAME, json!(name)),
+    (FILE_SIZE, json!(size)),
+    (FILE_ID, json!(id)),
+    (FILE_INLINE, json!(u8::from(inline))),
+    (FILE_TOKEN, json!(token)),
+  ];
+  if inline {
+    fields.push((FILE_CONTENT_ID, json!(id)));
+    positional(FILE_SLOTS, &fields)
+  } else {
+    positional(FILE_TOKEN + 1, &fields)
+  }
+}
+
+/// A file of an email Gmail has, as a forward of it carries it, from its `fd` attachment entry `file`: Gmail's own
+/// copy, nothing uploaded. An inline image stays inline (`FILE_INLINE` 1), shown as `cid:<content id>` in the
+/// forwarded HTML (`forwarded_images`).
+fn carried_file(file: &Value) -> Value {
+  let inline = at(file, ATTACHMENT_REGULAR).as_u64() == Some(0);
+  let ids = |index: usize| at(file, ATTACHMENT_IDS).get(index).cloned().unwrap_or_default();
+  let blob = |index: usize| at(file, ATTACHMENT_BLOB).get(index).cloned().unwrap_or_default();
+  let stored = json!([
+    blob(0),
+    blob(1),
+    ids(1),
+    blob(2),
+    blob(3),
+    null,
+    blob(5),
+    null,
+    ids(0),
+    null,
+    null,
+    null,
+    null,
+    ids(3)
+  ]);
+  positional(
+    FILE_SLOTS,
+    &[
+      (FILE_MIME, at(file, ATTACHMENT_MIME).clone()),
+      (FILE_NAME, at(file, ATTACHMENT_NAME).clone()),
+      (FILE_SIZE, at(file, ATTACHMENT_SIZE).clone()),
+      (FILE_PART, at(file, ATTACHMENT_PART).clone()),
+      (FILE_ID, at(file, ATTACHMENT_CID).clone()),
+      (FILE_URL, at(file, ATTACHMENT_URL).clone()),
+      (FILE_INLINE, json!(u8::from(inline))),
+      (FILE_STORED, stored),
+      (FILE_CARRIED, json!(u8::from(!inline))),
+      (FILE_CONTENT_ID, at(file, ATTACHMENT_CID_AGAIN).clone()),
+    ],
+  )
+}
+
+/// A message's `SENT_FILES`: a forward's carried files (`carried_file`), the forwarded email's own first, then the
+/// files and inline images `uploaded` for it.
+fn message_files(forwarded: Option<&Forwarded>, uploaded: Vec<Value>) -> Vec<Value> {
+  match forwarded {
+    Some(forwarded) => forwarded.files.iter().cloned().chain(uploaded).collect(),
+    None => uploaded,
+  }
+}
+
+/// The content id of an inline image's `fd` entry, when it has one.
+fn content_id(file: &Value) -> Option<&str> {
+  [ATTACHMENT_CID, ATTACHMENT_CID_AGAIN]
+    .iter()
+    .find_map(|path| at(file, path).as_str().filter(|cid| !cid.is_empty()))
+}
+
+/// The `src` of each `<img>` element of `html`: its span and the address as the browser reads it
+/// (`image_addresses`).
+fn img_sources(html: &str) -> Vec<(Range<usize>, String)> {
+  image_addresses(html)
+    .into_iter()
+    .filter(|(span, _)| {
+      let before = html.get(..span.start).unwrap_or_default();
+      let tag = before.rfind('<').and_then(|at| before.get(at + 1..)).unwrap_or_default();
+      let name = before
+        .trim_end_matches(['"', '\''])
+        .trim_end()
+        .strip_suffix('=')
+        .unwrap_or_default()
+        .trim_end();
+      tag.get(..3).is_some_and(|tag| tag.eq_ignore_ascii_case("img"))
+        && tag.as_bytes().get(3).is_some_and(u8::is_ascii_whitespace)
+        && name
+          .len()
+          .checked_sub(3)
+          .and_then(|start| name.get(start..))
+          .is_some_and(|name| name.eq_ignore_ascii_case("src"))
+    })
+    .collect()
+}
+
+/// `html` with each span of `replaced` (in order, as `img_sources` answers them) written as its new address.
+fn replace_spans(html: &str, replaced: &[(Range<usize>, String)]) -> String {
+  let mut out = String::with_capacity(html.len());
+  let mut from = 0;
+  for (span, address) in replaced {
+    out.push_str(html.get(from..span.start).unwrap_or_default());
+    out.push_str(&escape_html(address));
+    from = span.end;
+  }
+  out.push_str(html.get(from..).unwrap_or_default());
+  out
+}
+
+/// The file on this computer an image address names: a `file://` address or an absolute path (not `//host/…`, which
+/// a page reads as an address on the web).
+pub(crate) fn local_image_path(address: &str) -> Option<PathBuf> {
+  let address = address.trim();
+  if address.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
+    return reqwest::Url::parse(address).ok()?.to_file_path().ok();
+  }
+  let path = Path::new(address);
+  (path.is_absolute() && !address.starts_with("//")).then(|| path.to_path_buf())
+}
+
+/// `html` with each `<img>` whose `src` is a file on this computer (`local_image_path`) shown from an inline image,
+/// `cid:<content id>`, and those files with the content id each got from `mint`: each file once, in the order the
+/// HTML first shows it.
+fn inline_local_images(html: &str, mut mint: impl FnMut() -> String) -> (String, Vec<(String, PathBuf)>) {
+  let mut images: Vec<(String, PathBuf)> = Vec::new();
+  let replaced: Vec<(Range<usize>, String)> = img_sources(html)
+    .into_iter()
+    .filter_map(|(span, address)| {
+      let path = local_image_path(&address)?;
+      let cid = if let Some((cid, _)) = images.iter().find(|(_, held)| *held == path) {
+        cid.clone()
+      } else {
+        let cid = mint();
+        images.push((cid.clone(), path));
+        cid
+      };
+      Some((span, format!("cid:{cid}")))
+    })
+    .collect();
+  (replace_spans(html, &replaced), images)
+}
+
+/// A forwarded email's `html` with each `<img>` that shows one of its inline images (`files`, its `fd` entries: the
+/// address names the image's part id as `attid` or its content id as `realattid`) shown from the copy the forward
+/// carries, `cid:<content id>`. Any other image stays as it is.
+fn forwarded_images(html: &str, files: &[Value]) -> String {
+  let inline: Vec<(&str, &str)> = files
+    .iter()
+    .filter(|file| at(file, ATTACHMENT_REGULAR).as_u64() == Some(0))
+    .filter_map(|file| Some((at(file, ATTACHMENT_PART).as_str().unwrap_or_default(), content_id(file)?)))
+    .collect();
+  if inline.is_empty() {
+    return html.to_string();
+  }
+  let replaced: Vec<(Range<usize>, String)> = img_sources(html)
+    .into_iter()
+    .filter_map(|(span, address)| {
+      let url = reqwest::Url::parse(&address).ok()?;
+      let cid = url.query_pairs().find_map(|(key, value)| {
+        inline
+          .iter()
+          .find(|(part, cid)| {
+            (key == "attid" && !part.is_empty() && value == *part) || (key == "realattid" && value == *cid)
+          })
+          .map(|(_, cid)| *cid)
+      })?;
+      Some((span, format!("cid:{cid}")))
+    })
+    .collect();
+  replace_spans(html, &replaced)
 }
 
 /// Checks who a send goes to before anything is sent: someone at all (in `to`, `cc`, or `bcc`), and each a plausible
@@ -1706,13 +2247,29 @@ pub(crate) fn escape_html(text: &str) -> String {
   out
 }
 
-/// What the user wrote as HTML, as Gmail's compose writes it: each line its own `<div>`, an empty line
-/// `<div><br></div>`, all in Gmail's `<div dir="ltr">`, with `signature` (a `signature_block`) after them inside the
-/// same element, where Gmail's editor keeps it. Blank lines at the start and the end are dropped.
-pub(crate) fn written_html(text: &str, signature: Option<&str>) -> String {
+/// What was written as the HTML that is sent, as Gmail's compose writes it: all inside Gmail's `<div dir="ltr">`, with
+/// `signature` (a `signature_block`) after it inside the same element, where Gmail's editor keeps it.
+///
+/// - `Text`: each line its own `<div>`, an empty line `<div><br></div>`, never `<p>` (which other mail clients draw
+///   with margins); every character escaped, blank lines at the start and the end dropped.
+/// - `Markdown`: `markdown::email_html`, written in the same blocks.
+/// - `Html`: the fragment as given, trimmed. Of a whole document (one with a `<body>` element), what is inside its
+///   body, after the `<style>` elements before the body (a head's), which mail clients that read styles keep; the
+///   rest of its head (title, meta) and the `<html>` and `<body>` tags have no place inside an email's body and go.
+pub(crate) fn body_html(body: &MailBody, signature: Option<&str>) -> String {
+  let content = match body {
+    MailBody::Text(text) => text_html(text),
+    MailBody::Markdown(markdown) => crate::markdown::email_html(markdown),
+    MailBody::Html(html) => html_fragment(html),
+  };
+  format!("<div dir=\"ltr\">{content}{}</div>", signature.unwrap_or_default())
+}
+
+/// Plain text as Gmail's compose writes it: each line its own `<div>`, an empty line `<div><br></div>`.
+fn text_html(text: &str) -> String {
   let text = text.replace("\r\n", "\n");
   let text = text.trim();
-  let lines: String = text
+  text
     .split('\n')
     .filter(|_| !text.is_empty())
     .map(|line| {
@@ -1722,8 +2279,23 @@ pub(crate) fn written_html(text: &str, signature: Option<&str>) -> String {
         format!("<div>{}</div>", escape_html(line))
       }
     })
-    .collect();
-  format!("<div dir=\"ltr\">{lines}{}</div>", signature.unwrap_or_default())
+    .collect()
+}
+
+/// An HTML body as `body_html` sends it: the fragment trimmed, or a whole document's styles and body.
+fn html_fragment(html: &str) -> String {
+  static BODY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<body\b[^>]*>(.*?)(?:</body\s*>|$)").expect("valid pattern"));
+  static STYLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style\s*>").expect("valid pattern"));
+  let html = html.trim();
+  let Some(body) = BODY.captures(html) else {
+    return html.to_string();
+  };
+  let start = body.get(0).map_or(0, |whole| whole.start());
+  let head = html.get(..start).unwrap_or_default();
+  let styles: String = STYLE.find_iter(head).map(|style| style.as_str()).collect();
+  styles + body.get(1).map_or("", |inside| inside.as_str().trim())
 }
 
 /// Where a signature goes, which decides its markup.
@@ -1740,8 +2312,8 @@ pub(crate) enum SignaturePlace {
 
 impl SignaturePlace {
   /// A new email's place, by whether the user wrote anything.
-  pub(crate) fn new_email(text: &str) -> Self {
-    Self::NewEmail { with_text: !text.trim().is_empty() }
+  pub(crate) fn new_email(body: &MailBody) -> Self {
+    Self::NewEmail { with_text: !body.is_blank() }
   }
 }
 
@@ -1779,17 +2351,22 @@ pub(crate) fn signature_block(html: &str, place: SignaturePlace) -> String {
 
 /// A reply's two body parts, the written text and Gmail's quote, with `signature` where the settings put it: under
 /// the written text, above the quote, when `before_quote`; else after the quote, as Gmail's reply box leaves it.
-fn reply_body(text: &str, quoted: String, signature: Option<&MailSignature>, before_quote: bool) -> (String, String) {
+fn reply_body(
+  body: &MailBody,
+  quoted: String,
+  signature: Option<&MailSignature>,
+  before_quote: bool,
+) -> (String, String) {
   match signature {
     Some(signature) if before_quote => (
-      written_html(text, Some(&signature_block(&signature.html, SignaturePlace::BeforeQuote))),
+      body_html(body, Some(&signature_block(&signature.html, SignaturePlace::BeforeQuote))),
       quoted,
     ),
     Some(signature) => (
-      written_html(text, None),
+      body_html(body, None),
       quoted + &signature_block(&signature.html, SignaturePlace::AfterQuote),
     ),
-    None => (written_html(text, None), quoted),
+    None => (body_html(body, None), quoted),
   }
 }
 
@@ -1821,8 +2398,10 @@ fn quoted_html(answered: &MailMessage) -> String {
 }
 
 /// Gmail's forwarded block, as the web client's compose writes it under a forward's text: the `Forwarded message`
-/// line, who wrote the email, when, `subject`, who it went to and (when anyone) who got a copy, then its HTML.
-fn forwarded_html(message: &MailMessage, subject: &str) -> String {
+/// line, who wrote the email, when, `subject`, who it went to and (when anyone) who got a copy, then its HTML, where
+/// an image that shows one of its inline images (`files`, its `fd` entries) shows the copy the forward carries
+/// (`forwarded_images`).
+fn forwarded_html(message: &MailMessage, subject: &str, files: &[Value]) -> String {
   let from = &message.from;
   let email = escape_html(&from.email);
   let address = format!("<span dir=\"auto\">&lt;<a href=\"mailto:{email}\">{email}</a>&gt;</span>");
@@ -1845,7 +2424,7 @@ fn forwarded_html(message: &MailMessage, subject: &str) -> String {
     gmail_date(message.time),
     escape_html(subject),
     forwarded_addresses(&message.to),
-    message.html
+    forwarded_images(&message.html, files)
   )
 }
 
@@ -3012,6 +3591,10 @@ mod tests {
     assert_eq!(image_type(b"???"), "application/octet-stream");
   }
 
+  fn typed(text: &str) -> MailBody {
+    MailBody::Text(text.into())
+  }
+
   fn person(name: &str, email: &str) -> MailAddress {
     MailAddress { name: name.into(), email: email.into() }
   }
@@ -3084,11 +3667,11 @@ mod tests {
     assert_eq!(reply_subject("RE: Lunch"), "RE: Lunch");
     assert_eq!(reply_subject(""), "Re: ");
     assert_eq!(
-      written_html("\nSure, <noon> & coffee.\r\nSee you there.\n\n  \nJordan\n\n", None),
+      body_html(&typed("\nSure, <noon> & coffee.\r\nSee you there.\n\n  \nJordan\n\n"), None),
       "<div dir=\"ltr\"><div>Sure, &lt;noon&gt; &amp; coffee.</div><div>See you there.</div><div><br></div><div><br></div>\
        <div>Jordan</div></div>"
     );
-    assert_eq!(written_html("  \n ", None), "<div dir=\"ltr\"></div>");
+    assert_eq!(body_html(&typed("  \n "), None), "<div dir=\"ltr\"></div>");
     let riley = person("Riley Brooks", "rbrooks@example.com");
     let quoted = quoted_html(&email(riley, Vec::new(), Vec::new(), Vec::new()));
     assert!(
@@ -3129,7 +3712,8 @@ mod tests {
       message: "msg-f:1".into(),
       to: vec![person("Riley Brooks", "rbrooks@example.com")],
       cc: vec![person("", "jpark@example.com")],
-      text: "Noon works.".into(),
+      body: typed("Noon works."),
+      files: Vec::new(),
       signature: false,
     };
     let message = sent_message(&SentEmail {
@@ -3145,6 +3729,7 @@ mod tests {
         in_reply_to: Some("<lunch-1@mail.example.com>"),
         quoted: "<br><div>quote</div>".into(),
       }),
+      files: Vec::new(),
       now: 1_794_896_454_636,
     });
     let slot = |index: usize| message.get(index).cloned().unwrap_or_default();
@@ -3182,8 +3767,9 @@ mod tests {
       cc: &[],
       bcc: &[],
       subject: "Lunch on Friday",
-      written: written_html("Noon?\n\nAt the usual place.", None),
+      written: body_html(&typed("Noon?\n\nAt the usual place."), None),
       answering: None,
+      files: Vec::new(),
       now: 1_794_896_454_636,
     });
     let slot = |index: usize| message.get(index).cloned().unwrap_or_default();
@@ -3220,8 +3806,9 @@ mod tests {
       cc: &mine,
       bcc: &[],
       subject: "",
-      written: written_html("Note to self.", None),
+      written: body_html(&typed("Note to self."), None),
       answering: None,
+      files: Vec::new(),
       now: 1_794_896_454_636,
     });
     let labels = message.get(SENT_LABELS).cloned().unwrap_or_default();
@@ -3435,8 +4022,9 @@ mod tests {
       cc: &[],
       bcc: &[],
       subject: "Lunch on Friday",
-      written: written_html("Noon?", None),
+      written: body_html(&typed("Noon?"), None),
       answering: None,
+      files: Vec::new(),
       now: 1_794_896_454_636,
     };
     let draft = email_draft(&new, "thread-a:r5", None, false);
@@ -3475,11 +4063,12 @@ mod tests {
       cc: &mine,
       bcc: &[],
       subject: "Re: Lunch on Friday",
-      written: written_html("Noon works.", None),
+      written: body_html(&typed("Noon works."), None),
       answering: Some(Answering {
         in_reply_to: Some("<lunch-1@mail.example.com>"),
         quoted: "<br><div>quote</div>".into(),
       }),
+      files: Vec::new(),
       now: 1_794_896_454_636,
     };
     let draft = email_draft(&reply, "thread-f:1", Some("msg-f:1"), false);
@@ -3513,8 +4102,9 @@ mod tests {
       cc: &[],
       bcc: &hidden,
       subject: "Lunch on Friday",
-      written: written_html("Noon?", None),
+      written: body_html(&typed("Noon?"), None),
       answering: None,
+      files: Vec::new(),
       now: 1_794_896_454_636,
     };
     let draft = email_draft(&email, "thread-a:r5", None, false);
@@ -3551,7 +4141,7 @@ mod tests {
       Vec::new(),
     );
     let date = gmail_date(message.time);
-    let block = forwarded_html(&message, "Lunch & \"more\"");
+    let block = forwarded_html(&message, "Lunch & \"more\"", &[]);
     assert_eq!(
       block,
       format!(
@@ -3571,7 +4161,7 @@ mod tests {
       vec![person("Team", "team@example.com")],
       Vec::new(),
     );
-    let block = forwarded_html(&copied, "Lunch");
+    let block = forwarded_html(&copied, "Lunch", &[]);
     assert!(block.contains("From: <span dir=\"auto\">&lt;<a href=\"mailto:jpark@example.com\">"));
     assert!(block.contains("<br>Cc: Team &lt;<a href=\"mailto:team@example.com\">team@example.com</a>&gt;<br></div>"));
     let english = Regex::new(r"^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, \d{4} at \d{1,2}:\d{2} [AP]M$").expect("valid");
@@ -3597,11 +4187,11 @@ mod tests {
     let after_quote = format!("{lead}<div dir=\"ltr\" class=\"gmail_signature\">{jordan}</div>");
     // A new email: the user's text takes the place of the empty first line Gmail's compose window opens with.
     assert_eq!(
-      signature_block(jordan, SignaturePlace::new_email("")),
+      signature_block(jordan, SignaturePlace::new_email(&typed(""))),
       format!("{lead}{element}")
     );
     assert_eq!(
-      signature_block(jordan, SignaturePlace::new_email("Noon?")),
+      signature_block(jordan, SignaturePlace::new_email(&typed("Noon?"))),
       format!("{prefix}{element}")
     );
     assert_eq!(signature_block(jordan, SignaturePlace::AfterQuote), after_quote);
@@ -3618,26 +4208,32 @@ mod tests {
       format!("{lead}<div dir=\"ltr\" class=\"gmail_signature\">Jordan Park</div>")
     );
     assert!(
-      signature_block("<div dir=\"rtl\">יורדן</div>", SignaturePlace::new_email("x"))
+      signature_block("<div dir=\"rtl\">יורדן</div>", SignaturePlace::new_email(&typed("x")))
         .contains("<div dir=\"rtl\" class=\"gmail_signature\"")
     );
 
     // A new email: under the text, inside the written part's element, as Gmail's own.
     assert_eq!(
-      written_html("Noon?", Some(&signature_block(jordan, SignaturePlace::new_email("Noon?")))),
+      body_html(
+        &typed("Noon?"),
+        Some(&signature_block(jordan, SignaturePlace::new_email(&typed("Noon?"))))
+      ),
       format!("<div dir=\"ltr\"><div>Noon?</div>{prefix}{element}</div>")
     );
     assert_eq!(
-      written_html("", Some(&signature_block(jordan, SignaturePlace::new_email("")))),
+      body_html(
+        &typed(""),
+        Some(&signature_block(jordan, SignaturePlace::new_email(&typed(""))))
+      ),
       format!("<div dir=\"ltr\">{lead}{element}</div>")
     );
     // A reply: at the end of the quoted part, or above the quote without the `-- ` line when the setting says so.
     let sig = signature(jordan);
     let quote = "<br><div class=\"gmail_quote\">quoted</div>".to_string();
-    let (written, quoted) = reply_body("Sure.", quote.clone(), Some(&sig), false);
+    let (written, quoted) = reply_body(&typed("Sure."), quote.clone(), Some(&sig), false);
     assert_eq!(written, "<div dir=\"ltr\"><div>Sure.</div></div>");
     assert_eq!(quoted, format!("{quote}{after_quote}"));
-    let (written, quoted) = reply_body("Sure.", quote.clone(), Some(&sig), true);
+    let (written, quoted) = reply_body(&typed("Sure."), quote.clone(), Some(&sig), true);
     assert_eq!(
       written,
       format!(
@@ -3647,8 +4243,44 @@ mod tests {
     );
     assert_eq!(quoted, quote);
     assert_eq!(
-      reply_body("Sure.", quote.clone(), None, true),
+      reply_body(&typed("Sure."), quote.clone(), None, true),
       ("<div dir=\"ltr\"><div>Sure.</div></div>".to_string(), quote)
+    );
+  }
+
+  #[test]
+  fn markdown_and_html_bodies_sit_in_gmails_element_with_the_signature_after_them() {
+    let signature = signature_block("Jordan", SignaturePlace::new_email(&MailBody::Markdown("Hi".into())));
+    assert_eq!(
+      body_html(&MailBody::Markdown("\n**Noon**, Riley?\n\n- tea\n".into()), Some(&signature)),
+      format!(
+        "<div dir=\"ltr\"><div><b>Noon</b>, Riley?</div><div><br></div>\
+         <ul style=\"margin-top:0;margin-bottom:0\"><li>tea</li></ul>{signature}</div>"
+      )
+    );
+    assert_eq!(
+      body_html(&MailBody::Html("  <p style=\"color:red\">Noon?</p>\n".into()), Some(&signature)),
+      format!("<div dir=\"ltr\"><p style=\"color:red\">Noon?</p>{signature}</div>")
+    );
+    // A whole document: its head's styles, then what is inside its body.
+    let document = "<!DOCTYPE html><html><head><title>Lunch</title><style>.x { color: red }</style></head>\
+                    <BODY class=\"y\">\n<div class=\"x\">Noon?</div>\n</BODY></html>";
+    assert_eq!(
+      body_html(&MailBody::Html(document.into()), None),
+      "<div dir=\"ltr\"><style>.x { color: red }</style><div class=\"x\">Noon?</div></div>"
+    );
+    // Nothing written: the signature takes the place Gmail gives it in an empty email, as for blank text.
+    let blank = MailBody::Markdown(" \n\n".into());
+    assert_eq!(
+      body_html(&blank, Some(&signature_block("Jordan", SignaturePlace::new_email(&blank)))),
+      body_html(
+        &typed(""),
+        Some(&signature_block("Jordan", SignaturePlace::new_email(&typed(""))))
+      )
+    );
+    assert!(
+      body_html(&blank, Some(&signature_block("Jordan", SignaturePlace::new_email(&blank))))
+        .starts_with("<div dir=\"ltr\"><div><br clear=\"all\"></div>")
     );
   }
 
@@ -3743,6 +4375,389 @@ mod tests {
     assert_eq!(
       page_signatures(Some(&off), Some(&rich), Some("jpark@example.com")),
       Signatures::default()
+    );
+  }
+
+  #[test]
+  fn local_images_become_inline_images_each_file_once() {
+    let chart = std::env::temp_dir().join("chart.png");
+    let logo = std::env::temp_dir().join("logo.png");
+    let url = reqwest::Url::from_file_path(&chart).expect("absolute");
+    let html = format!(
+      "<div><img src=\"{url}\" alt=\"chart\"><IMG alt='again' SRC='{}'><img src=\"{}\">\
+       <img src=\"https://example.com/web.png\"><img src=\"//example.com/web.png\"><img src=\"cid:ii_9\">\
+       <iframe src=\"{}\"></iframe>\
+       <div background=\"{}\">src=\"{}\"</div></div>",
+      chart.display(),
+      logo.display(),
+      logo.display(),
+      logo.display(),
+      logo.display(),
+    );
+    let mut count = 0;
+    let (written, images) = inline_local_images(&html, || {
+      count += 1;
+      format!("ii_{count}")
+    });
+    assert_eq!(images, vec![("ii_1".to_string(), chart), ("ii_2".to_string(), logo.clone())]);
+    assert_eq!(
+      written,
+      format!(
+        "<div><img src=\"cid:ii_1\" alt=\"chart\"><IMG alt='again' SRC='cid:ii_1'><img src=\"cid:ii_2\">\
+         <img src=\"https://example.com/web.png\"><img src=\"//example.com/web.png\"><img src=\"cid:ii_9\">\
+         <iframe src=\"{}\"></iframe>\
+         <div background=\"{}\">src=\"{}\"</div></div>",
+        logo.display(),
+        logo.display(),
+        logo.display(),
+      )
+    );
+    assert_eq!(local_image_path("cid:ii_1"), None);
+    assert_eq!(local_image_path("relative/c.png"), None);
+  }
+
+  #[tokio::test]
+  async fn files_are_checked_before_anything_is_read() {
+    let missing = std::env::temp_dir().join("working-mail-test-missing.pdf");
+    let refused = read_local(std::slice::from_ref(&missing), Vec::new(), 0)
+      .await
+      .err()
+      .map(|error| error.to_string());
+    assert_eq!(
+      refused,
+      Some(format!("“{}” is not a file on this computer.", missing.display()))
+    );
+    let folder = std::env::temp_dir();
+    assert!(
+      read_local(&[], vec![("ii_1".into(), folder)], 0).await.is_err(),
+      "a folder is not a file"
+    );
+    // A forward's own files count toward the limit too.
+    assert!(read_local(&[], Vec::new(), FILES_LIMIT + 1).await.is_err());
+    assert!(check_files_size(FILES_LIMIT).is_ok());
+    assert_eq!(
+      check_files_size(FILES_LIMIT + 1).map_err(|error| error.to_string()),
+      Err("The files come to 25.1 MB; Gmail sends at most 25 MB with one email.".into())
+    );
+  }
+
+  #[test]
+  fn uploaded_files_take_the_messages_file_slot() {
+    let file = uploaded_file("application/pdf", "menu.pdf", 73, "token", "f_abc", false);
+    assert_eq!(
+      file,
+      json!(["application/pdf", "menu.pdf", 73, null, "f_abc", null, 0, null, null, "token"])
+    );
+    let image = uploaded_file("image/png", "chart.png", 5, "token", "ii_abc", true);
+    assert_eq!(
+      image,
+      json!([
+        "image/png",
+        "chart.png",
+        5,
+        null,
+        "ii_abc",
+        null,
+        1,
+        null,
+        null,
+        "token",
+        null,
+        null,
+        null,
+        null,
+        "ii_abc"
+      ])
+    );
+    let me = person("Jordan Park", ME);
+    let to = vec![person("Riley Brooks", "rbrooks@example.com")];
+    let email = SentEmail {
+      id: "msg-a:r7",
+      client: "s:00000000000000ab",
+      me: &me,
+      to: &to,
+      cc: &[],
+      bcc: &[],
+      subject: "Menu",
+      written: body_html(&typed("Attached."), None),
+      answering: None,
+      files: vec![file.clone(), image.clone()],
+      now: 1_794_896_454_636,
+    };
+    let draft = email_draft(&email, "thread-a:r5", None, false);
+    let saved = draft_op(&draft).pointer("/2/0/4/0").cloned().unwrap_or_default();
+    let sent = send_op(&draft, 1_794_896_460_000).pointer("/13/0").cloned().unwrap_or_default();
+    for message in [&saved, &sent] {
+      assert_eq!(message.get(SENT_FILES), Some(&json!([file, image])));
+    }
+    let bare = SentEmail { files: Vec::new(), ..email };
+    assert_eq!(sent_message(&bare).get(SENT_FILES), Some(&Value::Null), "no files, no slot");
+    assert!(minted(FILE_ID_PREFIX).starts_with("f_") && minted(INLINE_ID_PREFIX).len() == 12);
+  }
+
+  #[test]
+  fn a_forward_carries_the_forwarded_emails_files() {
+    let detail = thread_detail(&details_answer(), "thread-f:1").expect("parses");
+    assert_eq!(detail.files.len(), 2);
+    assert_eq!(detail.files[1], Vec::<Value>::new());
+    let [menu, logo] = detail.files[0].as_slice() else {
+      panic!("two files");
+    };
+    let url = "https://mail.google.com/mail/u/0/?ui=2&ik=abc&attid=0.1&th=thread-f:1&view=att&disp=safe";
+    assert_eq!(
+      carried_file(menu),
+      json!([
+        "application/pdf",
+        "menu.pdf",
+        73_283,
+        "0.1",
+        "",
+        url,
+        0,
+        ["x", 73_283, "b", 1, 2, null, "y", null, "a", null, null, null, null, "c"],
+        null,
+        null,
+        1,
+        null,
+        null,
+        null,
+        null
+      ])
+    );
+    assert_eq!(carried_file(logo).get(FILE_INLINE), Some(&json!(1)));
+    assert_eq!(carried_file(logo).get(FILE_CARRIED), Some(&json!(0)));
+    // The forwarded HTML shows its inline images from the forward's copies, by part id or by content id.
+    let inline = json!([
+      [0, "0.2", 1, [1, "https://mail.google.com/x", "chart.png", "image/png", 5]],
+      null,
+      "ii_7",
+      null,
+      ["x", 5, 1, 2, 3, "y"],
+      null,
+      "ii_7"
+    ]);
+    let html = "<img src=\"https://mail.google.com/mail/u/0?ui=2&amp;attid=0.2&amp;view=fimg\">\
+                <img src=\"https://mail.google.com/mail/u/0?view=fimg&amp;realattid=ii_7\">\
+                <img src=\"https://mail.google.com/mail/u/0?attid=0.9&amp;view=fimg\">\
+                <img src=\"https://example.com/attid=0.2.png\">";
+    assert_eq!(
+      forwarded_images(html, &[menu.clone(), inline.clone()]),
+      "<img src=\"cid:ii_7\"><img src=\"cid:ii_7\">\
+       <img src=\"https://mail.google.com/mail/u/0?attid=0.9&amp;view=fimg\">\
+       <img src=\"https://example.com/attid=0.2.png\">"
+    );
+    assert_eq!(
+      forwarded_images(html, std::slice::from_ref(menu)),
+      html,
+      "a file is not an image of the HTML"
+    );
+    assert_eq!(carried_file(&inline).get(FILE_CONTENT_ID), Some(&json!("ii_7")));
+  }
+
+  #[test]
+  fn a_draft_is_changed_and_discarded_as_the_same_email() {
+    let me = person("Jordan Park", ME);
+    let to = vec![person("Riley Brooks", "rbrooks@example.com")];
+    let email = SentEmail {
+      id: "msg-a:r7",
+      client: "s:00000000000000ab",
+      me: &me,
+      to: &to,
+      cc: &[],
+      bcc: &[],
+      subject: "Lunch on Friday",
+      written: body_html(&typed("Noon?"), None),
+      answering: None,
+      files: Vec::new(),
+      now: 1_794_896_454_636,
+    };
+    let new = email_draft(&email, "thread-a:r5", None, false);
+    let edit = edit_op(&new, 1_794_896_460_000);
+    assert_eq!(edit.as_array().map(Vec::len), Some(OP_EDIT_DRAFT + 1));
+    assert_eq!(edit.pointer("/13/1"), Some(&Value::Null));
+    assert_eq!(edit.pointer("/13/2"), Some(&json!(1)));
+    let saved = edit.pointer("/13/0").cloned().unwrap_or_default();
+    assert_eq!(saved.get(SENT_ID), Some(&json!("msg-a:r7")));
+    assert_eq!(saved.get(SENT_LABELS), Some(&json!(DRAFT_LABEL_SET)));
+    assert_eq!(saved.get(SENT_KIND), Some(&Value::Null));
+    let reply = email_draft(&email, "thread-f:1", Some("msg-f:1"), false);
+    let edit = edit_op(&reply, 1_794_896_460_000);
+    assert_eq!(edit.pointer("/13/1"), Some(&json!("msg-f:1")));
+    assert_eq!(edit.pointer("/13/4"), Some(&json!([1_794_896_460_000_u64])));
+    assert_eq!(
+      discard_op(&new),
+      json!([null, null, null, null, null, null, null, null, null, ["msg-a:r7"]])
+    );
+  }
+
+  /// Reads a protobuf of varint and length-delimited fields back as `(field, value)` pairs, a varint as its decimal
+  /// text.
+  fn decoded_fields(mut bytes: &[u8]) -> Vec<(u64, String)> {
+    fn varint(bytes: &mut &[u8]) -> u64 {
+      let mut value = 0;
+      let mut shift = 0;
+      loop {
+        let (&byte, rest) = bytes.split_first().expect("a varint");
+        *bytes = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+          return value;
+        }
+      }
+    }
+    let mut fields = Vec::new();
+    while !bytes.is_empty() {
+      let key = varint(&mut bytes);
+      let value = match key & 7 {
+        0 => varint(&mut bytes).to_string(),
+        2 => {
+          let len = usize::try_from(varint(&mut bytes)).expect("a length");
+          let (text, rest) = bytes.split_at(len);
+          bytes = rest;
+          String::from_utf8(text.to_vec()).expect("text")
+        },
+        wire => panic!("wire type {wire}"),
+      };
+      fields.push((key >> 3, value));
+    }
+    fields
+  }
+
+  #[test]
+  fn an_upload_starts_with_the_email_its_sender_and_its_recipients() {
+    use base64::Engine as _;
+    // A name long enough that its length takes two varint bytes.
+    let long = format!("{}@example.com", "r".repeat(140));
+    let to = vec![person("Riley Brooks", "rbrooks@example.com"), person("", &long)];
+    let encoded = upload_metadata("msg-a:r123", "jpark@example.com", &to);
+    assert!(!encoded.contains(['=', '+', '/']), "unpadded URL-safe base64");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+      .decode(&encoded)
+      .expect("base64");
+    assert_eq!(
+      decoded_fields(&bytes),
+      vec![
+        (1, "msg-a:r123".to_string()),
+        (3, "0".into()),
+        (4, "0".into()),
+        (7, "jpark@example.com".into()),
+        (8, "rbrooks@example.com".into()),
+        (8, long),
+        (11, "0".into()),
+      ]
+    );
+  }
+
+  #[test]
+  fn a_forwarded_file_is_gmails_own_copy_in_the_captured_shape() {
+    // An `fd` entry with every slot the forward reads, made-up values throughout.
+    let fd = json!([
+      [
+        1,
+        "0.1",
+        1,
+        [
+          0,
+          "https://mail.google.com/mail/u/0/?attid=0.1",
+          "report.pdf",
+          "application/pdf",
+          2048,
+          ["tok-1", "hash-1", null, "sha-1"]
+        ]
+      ],
+      null,
+      "f_report1",
+      null,
+      ["blob/path-1", 2048, 77, 3, null, "magic-1"],
+      null,
+      "f_report1"
+    ]);
+    assert_eq!(
+      carried_file(&fd),
+      json!([
+        "application/pdf",
+        "report.pdf",
+        2048,
+        "0.1",
+        "f_report1",
+        "https://mail.google.com/mail/u/0/?attid=0.1",
+        0,
+        [
+          "blob/path-1",
+          2048,
+          "hash-1",
+          77,
+          3,
+          null,
+          "magic-1",
+          null,
+          "tok-1",
+          null,
+          null,
+          null,
+          null,
+          "sha-1"
+        ],
+        null,
+        null,
+        1,
+        null,
+        null,
+        null,
+        "f_report1"
+      ])
+    );
+    // An inline image of the HTML stays inline.
+    let mut image = fd;
+    image[0][0] = json!(0);
+    let carried = carried_file(&image);
+    assert_eq!(
+      (carried[FILE_INLINE].clone(), carried[FILE_CARRIED].clone()),
+      (json!(1), json!(0))
+    );
+  }
+
+  #[test]
+  fn a_forward_carries_the_sources_files_before_its_own() {
+    let source = [
+      carried_file(&attachment(1, "menu.pdf", "application/pdf", 73_283)),
+      carried_file(&attachment(0, "logo.png", "image/png", 5)),
+    ];
+    let forwarded = Forwarded {
+      html: String::new(),
+      files: source.to_vec(),
+      size: 73_288,
+    };
+    let own = uploaded_file("text/plain", "notes.txt", 12, "token", "f_notes", false);
+    let image = uploaded_file("image/png", "chart.png", 5, "token", "ii_chart", true);
+    let files = message_files(Some(&forwarded), vec![own.clone(), image.clone()]);
+    assert_eq!(files, vec![source[0].clone(), source[1].clone(), own.clone(), image]);
+    assert_eq!(message_files(None, vec![own.clone()]), vec![own]);
+    let me = person("Jordan Park", ME);
+    let to = vec![person("Riley Brooks", "rbrooks@example.com")];
+    let email = SentEmail {
+      id: "msg-a:r9",
+      client: "s:00000000000000ab",
+      me: &me,
+      to: &to,
+      cc: &[],
+      bcc: &[],
+      subject: "Fwd: Lunch on Friday",
+      written: body_html(&typed("See below."), None),
+      answering: None,
+      files,
+      now: 1_794_896_454_636,
+    };
+    let names: Vec<Value> = sent_message(&email)[SENT_FILES]
+      .as_array()
+      .expect("files")
+      .iter()
+      .map(|file| file[FILE_NAME].clone())
+      .collect();
+    assert_eq!(
+      names,
+      vec![json!("menu.pdf"), json!("logo.png"), json!("notes.txt"), json!("chart.png")]
     );
   }
 }

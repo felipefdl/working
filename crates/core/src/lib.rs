@@ -13,6 +13,7 @@ mod engine;
 pub mod fuzzy;
 mod http;
 mod mail;
+mod markdown;
 mod markup;
 pub mod mcp;
 pub mod model;

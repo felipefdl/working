@@ -36,7 +36,7 @@ const groups: Group[] = [
   {
     id: "mail",
     title: "Mail",
-    lede: "Gmail. Reading leaves threads unread. The nine tools that send and change mail are listed only with Let agents send and change mail; without it they answer that writing mail is turned off.",
+    lede: "Gmail. Reading leaves threads unread. The ten tools that send and change mail are listed only with Let agents send and change mail; without it they answer that writing mail is turned off.",
     tools: [
       [
         "mail_inbox",
@@ -62,23 +62,27 @@ const groups: Group[] = [
       ],
       [
         "mail_send",
-        "Sends a new email from your address to the people in to, cc, and bcc, with a subject and text. Your Gmail signature is added unless the agent asks not to.",
+        "Sends a new email from your address to the people in to, cc, and bcc, with a subject and a body the agent writes in Markdown, which Working turns into formatted HTML, or as its own HTML. Files from your computer go with it, 25 MB together at most, and a picture the agent puts in the email by its path on your computer goes inside it. Your Gmail signature is added unless the agent asks not to.",
       ],
       [
         "mail_reply",
-        "Answers in a thread, quoting the email as Gmail does: the newest one from someone else, or the one message names. reply_all answers everyone. The recipients are the ones Gmail's Reply and Reply all pick; the agent does not choose them.",
+        "Answers in a thread, quoting the email as Gmail does: the newest one from someone else, or the one message names. reply_all answers everyone. The recipients are the ones Gmail's Reply and Reply all pick; the agent does not choose them. Files and pictures go as with mail_send.",
       ],
       [
         "mail_forward",
-        "Sends an email on as a new email on a thread of its own, with Fwd: before the subject and the email quoted under what the agent writes. Its attached files are not sent with it.",
+        "Sends an email on as a new email on a thread of its own, with Fwd: before the subject, the email quoted under what the agent writes, and the email's attached files and pictures. The agent can add files from your computer.",
       ],
       [
         "mail_draft",
-        "Saves a new email, with to, cc, and bcc, or a reply in your Gmail Drafts without sending it, for you to look over. Each call makes a new draft.",
+        "Saves a new email, with to, cc, and bcc, or a reply in your Gmail Drafts without sending it, for you to look over, with files and pictures as mail_send sends them. Given a draft it saved, it replaces that draft instead of making a new one.",
       ],
       [
         "mail_send_draft",
         "Sends a draft the agent saved, exactly as saved. After Working restarts, you send it from Gmail's Drafts.",
+      ],
+      [
+        "mail_discard_draft",
+        "Discards a draft the agent saved; nothing is sent. After Working restarts, you discard it in Gmail's Drafts.",
       ],
       ["mail_archive", "Moves threads out of the inbox, or back into it."],
       ["mail_mark", "Marks threads read or unread."],

@@ -1231,7 +1231,8 @@ impl DemoMail {
     let index = self.threads.iter().position(|thread| thread.id == reply.thread)?;
     let mut thread = self.threads.remove(index);
     let last = thread.messages.last().map_or_default(|message| message.from.email.clone());
-    let mut html = html_of(&reply.text);
+    let written = crate::mail::body_html(&reply.body, None);
+    let mut html = written.clone();
     if let Some(quoted) = thread.messages.iter().find(|message| message.id == reply.message) {
       html.push_str("<blockquote class=\"gmail_quote\">");
       html.push_str(&quoted.html);
@@ -1242,10 +1243,7 @@ impl DemoMail {
     if let Some(signature) = &signed {
       html.push_str(&crate::mail::signature_block(&signature.html, SignaturePlace::AfterQuote));
     }
-    let text = signed.as_ref().map_or_else(
-      || reply.text.clone(),
-      |signature| format!("{}\n\n-- \n{}", reply.text.trim_end(), signature.text),
-    );
+    let text = signed_text(&written, signed.as_ref());
     thread.messages.push(MailMessage {
       id: format!("{}-{}", thread.id, thread.messages.len()),
       from: self.me.clone(),
@@ -1258,7 +1256,7 @@ impl DemoMail {
       text,
       unread: false,
       draft: false,
-      attachments: Vec::new(),
+      attachments: local_files(&reply.files),
     });
     let messages = thread.messages.clone();
     self.threads.insert(0, thread);
@@ -1277,16 +1275,14 @@ impl DemoMail {
       self.threads.iter().filter(|thread| thread.id.starts_with("composed-")).count()
     );
     let signed = compose.signature.then(|| self.signatures().0).flatten();
-    let (html, text) = signed.as_ref().map_or_else(
-      || (html_of(&compose.text), compose.text.clone()),
-      |signature| {
-        (
-          html_of(&compose.text)
-            + &crate::mail::signature_block(&signature.html, SignaturePlace::new_email(&compose.text)),
-          format!("{}\n\n-- \n{}", compose.text.trim_end(), signature.text),
-        )
-      },
+    let html = crate::mail::body_html(
+      &compose.body,
+      signed
+        .as_ref()
+        .map(|signature| crate::mail::signature_block(&signature.html, SignaturePlace::new_email(&compose.body)))
+        .as_deref(),
     );
+    let text = signed_text(&crate::mail::body_html(&compose.body, None), signed.as_ref());
     let to_me = compose
       .to
       .iter()
@@ -1312,7 +1308,7 @@ impl DemoMail {
           text,
           unread: false,
           draft: false,
-          attachments: Vec::new(),
+          attachments: local_files(&compose.files),
         }],
       },
     );
@@ -1364,6 +1360,23 @@ impl DemoMail {
   }
 }
 
+/// The files on this computer an email the user wrote sends, as its attachments: name and MIME type from the path,
+/// size from the file, opened from the disk (`fetch_bytes` reads `file://`). One that is not a file is left out.
+fn local_files(files: &[std::path::PathBuf]) -> Vec<MailAttachment> {
+  files
+    .iter()
+    .filter_map(|path| {
+      let metadata = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+      Some(MailAttachment {
+        name: path.file_name()?.to_string_lossy().into_owned(),
+        mime: mime_guess::from_path(path).first_or_octet_stream().essence_str().to_string(),
+        size: metadata.len(),
+        url: format!("file://{}", path.display()),
+      })
+    })
+    .collect()
+}
+
 fn attachment(attached: &Attached) -> Option<MailAttachment> {
   let (name, mime, size, url) = match attached {
     Attached::File(name) => {
@@ -1402,6 +1415,16 @@ fn inline(line: &str) -> String {
     })
     .collect::<Vec<_>>()
     .join(" ")
+}
+
+/// The plain text the demo keeps for an email the user wrote: its written part's HTML (`mail::body_html`) as text,
+/// then the signature after the `-- ` line.
+fn signed_text(written: &str, signature: Option<&MailSignature>) -> String {
+  let text = crate::mail::html_to_text(written);
+  match signature {
+    Some(signature) => format!("{}\n\n-- \n{}", text.trim_end(), signature.text),
+    None => text,
+  }
 }
 
 /// HTML made from text as Gmail's compose writes it: each line its own `<div>`, an empty line `<div><br></div>`

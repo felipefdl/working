@@ -1172,7 +1172,33 @@ pub struct MailMessage {
   pub attachments: Vec<MailAttachment>,
 }
 
-/// An answer to an email, as plain text. `gchat_core::reply_recipients` fills `to` and `cc` the way Gmail's Reply and
+/// What an email says, as its writer gave it. `mail::body_html` turns each into the HTML that is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailBody {
+  /// Plain text, as the app's composer gives it: every character is shown as typed, and a blank line starts a
+  /// paragraph.
+  Text(String),
+  /// Raw Markdown (`CommonMark` with tables and strikethrough), as an agent writes it.
+  Markdown(String),
+  /// An HTML fragment, sent as it is.
+  Html(String),
+}
+
+impl MailBody {
+  /// The source as it was given, whichever kind it is.
+  pub fn source(&self) -> &str {
+    match self {
+      Self::Text(source) | Self::Markdown(source) | Self::Html(source) => source,
+    }
+  }
+
+  /// Nothing was written: the source is empty or white space.
+  pub fn is_blank(&self) -> bool {
+    self.source().trim().is_empty()
+  }
+}
+
+/// An answer to an email. `gchat_core::reply_recipients` fills `to` and `cc` the way Gmail's Reply and
 /// Reply all do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailReply {
@@ -1184,13 +1210,15 @@ pub struct MailReply {
   pub to: Vec<MailAddress>,
   /// Who gets a copy.
   pub cc: Vec<MailAddress>,
-  /// What the user wrote; a blank line starts a paragraph.
-  pub text: String,
+  /// What the user wrote.
+  pub body: MailBody,
+  /// Files on this computer sent with it, in this order.
+  pub files: Vec<PathBuf>,
   /// Add the signature Gmail sets for answers (`Event::MailSignatures`), where Gmail puts it.
   pub signature: bool,
 }
 
-/// A new email, as plain text.
+/// A new email.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailCompose {
   /// Who it is addressed to. At least one of `to`, `cc`, and `bcc` has someone.
@@ -1201,13 +1229,15 @@ pub struct MailCompose {
   pub bcc: Vec<MailAddress>,
   /// Subject; may be empty.
   pub subject: String,
-  /// What the user wrote; a blank line starts a paragraph.
-  pub text: String,
+  /// What the user wrote.
+  pub body: MailBody,
+  /// Files on this computer sent with it, in this order.
+  pub files: Vec<PathBuf>,
   /// Add the signature Gmail sets for new emails (`Event::MailSignatures`).
   pub signature: bool,
 }
 
-/// An email sent on to other people: a new email that quotes it.
+/// An email sent on to other people: a new email that quotes it and carries its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailForward {
   /// Thread of the email forwarded.
@@ -1220,8 +1250,10 @@ pub struct MailForward {
   pub cc: Vec<MailAddress>,
   /// Who gets a copy the other recipients do not see.
   pub bcc: Vec<MailAddress>,
-  /// What the user wrote above it; may be empty.
-  pub text: String,
+  /// What the user wrote above it; may be blank.
+  pub body: MailBody,
+  /// Files on this computer sent with it, after the forwarded email's own.
+  pub files: Vec<PathBuf>,
   /// Add the signature Gmail sets for new emails.
   pub signature: bool,
 }

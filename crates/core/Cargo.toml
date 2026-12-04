@@ -17,6 +17,7 @@ linkify.workspace = true
 mime_guess.workspace = true
 nucleo-matcher.workspace = true
 prost.workspace = true
+pulldown-cmark.workspace = true
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true

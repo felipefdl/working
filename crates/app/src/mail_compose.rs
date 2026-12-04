@@ -2,7 +2,7 @@
 //! unsent draft is kept while the app runs when the form is left; Discard drops it. Send queues `ComposeMail` with the
 //! other writes.
 
-use gchat_core::MailCompose;
+use gchat_core::{MailBody, MailCompose};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -353,7 +353,8 @@ impl MailView {
       cc: form.cc.iter().map(TypedAddress::mail).collect(),
       bcc: Vec::new(),
       subject: form.subject.read(cx).value().to_string(),
-      text: form.body.read(cx).value().to_string(),
+      body: MailBody::Text(form.body.read(cx).value().to_string()),
+      files: Vec::new(),
       signature,
     };
     self.store.update(cx, |store, cx| store.compose_mail(compose, cx));

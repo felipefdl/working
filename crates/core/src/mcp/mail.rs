@@ -1,5 +1,5 @@
-//! The mail tools: the signed-in account's Gmail. Reading is always offered; the tools that send, reply, draft,
-//! archive, mark, star, and label are listed and run only when the user let agents write mail
+//! The mail tools: the signed-in account's Gmail. Reading is always offered; the tools that send, reply, forward,
+//! draft, discard a draft, archive, mark, star, and label are listed and run only when the user let agents write mail
 //! (`McpConfig::mail_write`), and never under `WORKING_READONLY=1`. Every tool answers only while Mail is on in the
 //! app (`Engine::mail_on`); otherwise it answers that Mail is off, without contacting Gmail.
 #![allow(clippy::too_many_lines, reason = "tool schemas are verbose JSON")]
@@ -24,8 +24,8 @@ use super::shared::{
 use crate::engine::Engine;
 use crate::mail::ThreadPage;
 use crate::model::{
-  MailAddress, MailAttachment, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel, MailMessage, MailReply,
-  MailThread, Mailbox,
+  MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel, MailMessage,
+  MailReply, MailThread, Mailbox,
 };
 
 /// The mail part of the server's instructions: what every mail tool shares, said once.
@@ -36,9 +36,12 @@ as they do in Gmail, mail_eml saves them as .eml files exactly as they were sent
 one, and mail_labels names \
 the labels. Reading changes nothing: threads stay unread. When the user allowed it, the other mail tools write: \
 mail_send sends a new email, mail_reply answers in a thread, mail_forward sends an email of a thread on to others \
-(without its files), mail_draft saves an email in Gmail's Drafts and mail_send_draft sends it, and mail_archive, \
-mail_mark, mail_star, and mail_label change threads. Writes are real and show in Gmail at once, and a sent email \
-reaches its recipients at once: send only what the user asked for.";
+with its files, mail_draft saves an email in Gmail's Drafts (or replaces one it saved), mail_send_draft sends it and \
+mail_discard_draft discards it, and mail_archive, mail_mark, mail_star, and mail_label change threads. An email is \
+written as Markdown, which Working renders to HTML before it goes, or as the agent's own HTML; it carries files of \
+this computer by absolute path (`attachments`), and a picture inside it is an image whose address is such a path. \
+Writes are real and show in Gmail at once, and a sent email reaches its recipients at once: send only what the user \
+asked for.";
 
 /// The tools that read, each answering only while Mail is on (`Engine::mail_on`).
 const TOOLS: [&str; 7] = [
@@ -52,12 +55,13 @@ const TOOLS: [&str; 7] = [
 ];
 
 /// The tools that change mail: listed and run only with `mail_write`.
-const WRITE_TOOLS: [&str; 9] = [
+const WRITE_TOOLS: [&str; 10] = [
   "mail_send",
   "mail_reply",
   "mail_forward",
   "mail_draft",
   "mail_send_draft",
+  "mail_discard_draft",
   "mail_archive",
   "mail_mark",
   "mail_star",
@@ -234,17 +238,47 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
   });
   let addresses = |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
   let signature = json!({ "type": "boolean", "description": "Add the signature the user set in Gmail, as Gmail does. Default true." });
-  let text = json!({ "type": "string", "description": "The email, as plain text: a blank line starts a paragraph." });
+  let markdown = |what: &str, choice: &str| {
+    json!({ "type": "string", "description": format!("{what} as raw Markdown. It reads **bold**, *italic*, \
+~~strike~~, `code` and fenced code blocks, # headings, - and 1. lists (nested by indenting), [label](url) links, > \
+quotes, tables, and --- rules; a blank line starts a paragraph and a single line break is kept. It is rendered to \
+HTML before sending, so the recipients see the formatting, never the markers. Plain prose is valid Markdown. A \
+picture shown inside the email is an image whose address is an absolute path of a file on this computer, such as \
+![chart](/Users/jpark/chart.png) (a file:// address works too): Working sends the file inside the email. A picture \
+by https URL works too. {choice}") })
+  };
+  let html = |what: &str| {
+    json!({ "type": "string", "description": format!("{what} as your own HTML, sent as written, instead of \
+`markdown`: for full control of the look. A fragment, what goes inside <body>, not a whole page. Style it with inline \
+`style` attributes, since mail clients drop stylesheets and scripts; lay it out with tables. A picture shown inside \
+the email is an <img> whose src is an absolute path of a file on this computer, such as <img \
+src=\"/Users/jpark/chart.png\"> (a file:// address works too): Working sends the file inside the email. An <img> by \
+absolute https URL works too.") })
+  };
+  let attachments = |what: &str| {
+    json!({
+      "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
+      "description": format!("{what}: absolute paths of files on this computer, such as /Users/jpark/report.pdf, one \
+    path or a list. Every file and picture of the email together is 25 MB at most. To send a file of another email, save \
+    it first with mail_attachment, whose answer gives its path.")
+    })
+  };
+  let email_markdown = markdown("The email", "Give this or `html`: exactly one of them.");
+  let email_html = html("The email");
+  let email_files = attachments("Files sent with the email");
   let reply_all =
     json!({ "type": "boolean", "description": "Answer everyone on the email, as Reply all. Default false." });
   let message = json!({ "type": "string", "description": "The email to answer: its id from mail_read_thread. Default the newest email from someone else." });
+  let draft = json!({ "type": "string", "description": "The draft's id that mail_draft gave." });
   tools.extend([
     json!({
       "name": "mail_send",
       "title": "Send an email",
       "description": "Send a new email as the user, from their Gmail address. Give at least one address in `to`, \
-`cc`, or `bcc`, such as jpark@example.com or Jordan Park <jpark@example.com>. Answers the new thread's id. For the \
-user to look it over first, call mail_draft instead.",
+`cc`, or `bcc`, such as jpark@example.com or Jordan Park <jpark@example.com>. Write the email in `markdown`, which is \
+rendered to HTML so the recipients see its formatting, or, for full control of the look, as your own `html`: exactly \
+one of them; `attachments` sends files with it. Answers the new thread's id. For the user to look it over first, call \
+mail_draft instead.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -252,10 +286,12 @@ user to look it over first, call mail_draft instead.",
           "cc": addresses("Who gets a copy."),
           "bcc": addresses("Who gets a hidden copy: the other recipients do not see them."),
           "subject": { "type": "string" },
-          "text": text,
+          "markdown": email_markdown,
+          "html": email_html,
+          "attachments": email_files,
           "signature": signature
         },
-        "required": ["to", "text"],
+        "required": ["to"],
         "additionalProperties": false
       },
       "annotations": writes(false, false),
@@ -265,17 +301,20 @@ user to look it over first, call mail_draft instead.",
       "title": "Reply to an email",
       "description": "Answer an email in its thread as the user, quoting it as Gmail does. It answers the thread's \
 newest email from someone else unless `message` names one, and goes where Gmail's Reply (or Reply all, with \
-reply_all) sends it: the recipients come from the email answered, never from the call. Answers who it went to.",
+reply_all) sends it: the recipients come from the email answered, never from the call. Write the reply in \
+`markdown` or as your own `html`: exactly one of them; `attachments` sends files with it. Answers who it went to.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "thread": thread,
-          "text": text,
+          "markdown": email_markdown,
+          "html": email_html,
           "reply_all": reply_all,
           "message": message,
+          "attachments": email_files,
           "signature": signature
         },
-        "required": ["thread", "text"],
+        "required": ["thread"],
         "additionalProperties": false
       },
       "annotations": writes(false, false),
@@ -284,10 +323,11 @@ reply_all) sends it: the recipients come from the email answered, never from the
       "name": "mail_forward",
       "title": "Forward an email",
       "description": "Forward an email of a thread as the user: it is sent on, at once, as a new email that quotes \
-it, on a new thread of its own. The email's attached files are NOT sent with it, and pictures inside the email may \
-not show for the recipients. It forwards the thread's newest email that is not a draft unless `message` names one. \
-Give at least one address in `to`, `cc`, or `bcc`; `text` is what to say above the forwarded email and may be empty. \
-Answers who it went to, how many files were left out, and the new thread's id.",
+it, on a new thread of its own, with the email's attached files and the pictures inside it; `attachments` adds files \
+of this computer. It forwards the thread's newest email that is not a draft unless `message` names one. Give at \
+least one address in `to`, `cc`, or `bcc`. What to say above the forwarded email is written in `markdown` or as your \
+own `html`, at most one of them; leave both out to say nothing. Answers who it went to, how many files went with it, \
+and the new thread's id.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -296,7 +336,9 @@ Answers who it went to, how many files were left out, and the new thread's id.",
           "to": addresses("Recipients' addresses."),
           "cc": addresses("Who gets a copy."),
           "bcc": addresses("Who gets a hidden copy: the other recipients do not see them."),
-          "text": { "type": "string", "description": "What to say above the forwarded email, as plain text. May be empty." },
+          "markdown": markdown("What to say above the forwarded email", "Give this or `html`, or neither to say nothing above it."),
+          "html": html("What to say above the forwarded email"),
+          "attachments": attachments("Files sent with it, after the forwarded email's own"),
           "signature": signature
         },
         "required": ["thread", "to"],
@@ -308,12 +350,14 @@ Answers who it went to, how many files were left out, and the new thread's id.",
       "name": "mail_draft",
       "title": "Save an email as a draft",
       "description": "Save an email in the user's Gmail Drafts without sending it, where the user can review it: a \
-new email (`to`, `cc`, `bcc`, `subject`, `text`, as mail_send) or, with `thread`, a reply (`text`, `reply_all`, \
-`message`, as mail_reply: the recipients come from the email answered). Each call makes a new draft, and an earlier \
-one stays in Gmail's Drafts until the user discards it there: get the wording right before saving. Answers the \
-draft's id, who it \
-would go to, and the mail_send_draft call that sends it. Working holds a draft for mail_send_draft only until Working \
-restarts; after that the user sends it from Gmail's Drafts.",
+new email (`to`, `cc`, `bcc`, `subject`, as mail_send) or, with `thread`, a reply (`reply_all`, `message`, as \
+mail_reply: the recipients come from the email answered). Either way the email is written in `markdown` or as your \
+own `html`: exactly one of them; `attachments` sends files with it. Without `draft`, each call makes a new draft. To \
+change a draft mail_draft saved, pass its id as `draft` with the whole email as it should be now: it replaces that \
+draft, keeping its id, and must be the same kind (a new email stays a new email, a reply stays a reply in its \
+thread). A draft no longer wanted is discarded with mail_discard_draft. Answers the draft's id, who it would go to, \
+and the mail_send_draft call that sends it. Working holds a draft for mail_send_draft, `draft`, and \
+mail_discard_draft only until Working restarts; after that the user sends or discards it in Gmail's Drafts.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -321,13 +365,15 @@ restarts; after that the user sends it from Gmail's Drafts.",
           "cc": addresses("Who gets a copy of a new email."),
           "bcc": addresses("Who gets a hidden copy of a new email."),
           "subject": { "type": "string", "description": "A new email's subject." },
-          "text": text,
+          "markdown": email_markdown,
+          "html": email_html,
           "thread": { "type": "string", "description": "Make a reply in this thread, its id as mail_inbox or mail_search gave it." },
           "reply_all": reply_all,
           "message": message,
+          "attachments": email_files,
+          "draft": { "type": "string", "description": "Replace this draft instead of making a new one: the id mail_draft gave for it." },
           "signature": signature
         },
-        "required": ["text"],
         "additionalProperties": false
       },
       "annotations": writes(false, false),
@@ -340,12 +386,28 @@ went to and its thread. A draft saved before Working restarted is not held: the 
       "inputSchema": {
         "type": "object",
         "properties": {
-          "draft": { "type": "string", "description": "The draft's id that mail_draft gave." }
+          "draft": draft
         },
         "required": ["draft"],
         "additionalProperties": false
       },
       "annotations": writes(false, false),
+    }),
+    json!({
+      "name": "mail_discard_draft",
+      "title": "Discard a draft",
+      "description": "Discard a draft that mail_draft saved, as Gmail's Discard drafts: it is gone from Gmail's \
+Drafts and nothing is sent. A draft saved before Working restarted is not held: the user discards it in Gmail's \
+Drafts.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "draft": draft
+        },
+        "required": ["draft"],
+        "additionalProperties": false
+      },
+      "annotations": writes(true, true),
     }),
     json!({
       "name": "mail_archive",
@@ -471,6 +533,7 @@ pub(super) async fn call(engine: &Arc<Engine>, writable: bool, name: &str, argum
     "mail_forward" => mail_forward(engine, arguments).await,
     "mail_draft" => mail_draft(engine, arguments).await,
     "mail_send_draft" => mail_send_draft(engine, arguments).await,
+    "mail_discard_draft" => mail_discard_draft(engine, arguments).await,
     "mail_archive" => mail_archive(engine, arguments).await,
     "mail_mark" => mail_mark(engine, arguments).await,
     "mail_star" => mail_star(engine, arguments).await,
@@ -561,9 +624,13 @@ struct MailSendArgs {
   #[serde(default)]
   subject: String,
   #[serde(default)]
-  text: String,
+  markdown: Option<String>,
+  #[serde(default)]
+  html: Option<String>,
   #[serde(default, deserialize_with = "loose_switch")]
   signature: Option<bool>,
+  #[serde(default, deserialize_with = "loose_paths")]
+  attachments: Vec<String>,
 }
 
 /// `mail_reply`'s arguments. There are no recipients: they come from the email answered.
@@ -572,13 +639,17 @@ struct MailSendArgs {
 struct MailReplyArgs {
   thread: String,
   #[serde(default)]
-  text: String,
+  markdown: Option<String>,
+  #[serde(default)]
+  html: Option<String>,
   #[serde(default, deserialize_with = "loose_flag")]
   reply_all: bool,
   #[serde(default, deserialize_with = "loose_text")]
   message: Option<String>,
   #[serde(default, deserialize_with = "loose_switch")]
   signature: Option<bool>,
+  #[serde(default, deserialize_with = "loose_paths")]
+  attachments: Vec<String>,
 }
 
 /// `mail_forward`'s arguments.
@@ -595,9 +666,13 @@ struct MailForwardArgs {
   #[serde(default, deserialize_with = "loose_addresses")]
   bcc: Vec<String>,
   #[serde(default)]
-  text: String,
+  markdown: Option<String>,
+  #[serde(default)]
+  html: Option<String>,
   #[serde(default, deserialize_with = "loose_switch")]
   signature: Option<bool>,
+  #[serde(default, deserialize_with = "loose_paths")]
+  attachments: Vec<String>,
 }
 
 /// `mail_draft`'s arguments: a new email's (`to`, `cc`, `bcc`, `subject`) or, with `thread`, a reply's (`reply_all`,
@@ -614,7 +689,9 @@ struct MailDraftArgs {
   #[serde(default, deserialize_with = "loose_text")]
   subject: Option<String>,
   #[serde(default)]
-  text: String,
+  markdown: Option<String>,
+  #[serde(default)]
+  html: Option<String>,
   #[serde(default, deserialize_with = "loose_text")]
   thread: Option<String>,
   #[serde(default, deserialize_with = "loose_switch")]
@@ -623,11 +700,17 @@ struct MailDraftArgs {
   message: Option<String>,
   #[serde(default, deserialize_with = "loose_switch")]
   signature: Option<bool>,
+  #[serde(default, deserialize_with = "loose_paths")]
+  attachments: Vec<String>,
+  /// The held draft this call replaces.
+  #[serde(default, deserialize_with = "loose_text")]
+  draft: Option<String>,
 }
 
+/// `mail_send_draft`'s and `mail_discard_draft`'s arguments.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MailSendDraftArgs {
+struct DraftArgs {
   draft: String,
 }
 
@@ -710,6 +793,31 @@ fn loose_threads<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Ve
 /// Label names as a list, or one name (names can hold commas, so one text is one name).
 fn loose_names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
   Ok(split_all(&loose_list(deserializer)?, |found| found == '\n'))
+}
+
+/// File paths as a list, or one path (paths can hold commas and spaces, so one text is one path).
+fn loose_paths<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+  Ok(split_all(&loose_list(deserializer)?, |found| found == '\n'))
+}
+
+/// The files an email carries, as `attachments` gives them: each an absolute path on this computer, in the order
+/// given. A relative path is refused before anything is sent; whether each file is there, and the 25 MB in all, the
+/// core checks. Every refusal ends in `nothing`.
+fn files_of(paths: &[String], nothing: &str) -> Result<Vec<PathBuf>, String> {
+  paths
+    .iter()
+    .map(|path| {
+      let file = PathBuf::from(path);
+      if file.is_absolute() {
+        Ok(file)
+      } else {
+        Err(format!(
+          "`attachments` takes absolute paths, and \"{path}\" is not one: give the file's whole path, such as \
+           /Users/jpark/report.pdf. {nothing}"
+        ))
+      }
+    })
+    .collect()
 }
 
 /// An address as written: `Jordan Park <jpark@example.com>`, `"Jordan Park" <jpark@example.com>`, or the address
@@ -1511,17 +1619,63 @@ async fn mail_attachment(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
 
 // ---- Writing ----
 
-/// The text of an email to send: what the agent wrote, which may not be empty.
-fn send_text(text: &str) -> Result<String, String> {
-  if text.trim().is_empty() {
-    return Err("`text` is empty: write what the email says. Nothing was sent.".into());
+/// The body of an email an agent writes: `markdown` or `html`, exactly one of them and not blank. `optional` (a
+/// forward) lets both be left out or blank, which writes nothing (an empty `Markdown`). Every refusal ends in
+/// `nothing`: "Nothing was sent." or "Nothing was saved.".
+fn body_of(markdown: Option<String>, html: Option<String>, optional: bool, nothing: &str) -> Result<MailBody, String> {
+  let (body, field) = match (markdown, html) {
+    (Some(_), Some(_)) => {
+      return Err(format!(
+        "Give `markdown` or `html`, not both: an email is written one way. {nothing}"
+      ));
+    },
+    (Some(markdown), None) => (MailBody::Markdown(markdown), "markdown"),
+    (None, Some(html)) => (MailBody::Html(html), "html"),
+    (None, None) if optional => return Ok(MailBody::Markdown(String::new())),
+    (None, None) => {
+      return Err(format!("Write the email in `markdown` (or as your own `html`). {nothing}"));
+    },
+  };
+  if !body.is_blank() {
+    Ok(body)
+  } else if optional {
+    Ok(MailBody::Markdown(String::new()))
+  } else {
+    Err(format!("`{field}` is empty: write what the email says. {nothing}"))
   }
-  Ok(text.to_string())
 }
 
-/// What a write tool answers when Gmail did not take it.
-fn not_written(what: &str, error: &str) -> String {
-  format!("{what} failed: {error}. Nothing was changed; try again in a moment.")
+/// A parse error that names `text`, the argument the email was once written in, saying what takes its place.
+fn written_as(error: String) -> String {
+  if error.contains("unknown field `text`") {
+    format!("{error} Write the email in `markdown` (or as your own `html`) instead of `text`.")
+  } else {
+    error
+  }
+}
+
+/// What a write tool answers when Gmail did not take it, or the core refused it (a file not there, too much in all):
+/// `nothing` is "Nothing was sent.".
+fn not_written(what: &str, error: &str, nothing: &str) -> String {
+  format!("{what} failed: {error}. {nothing}")
+}
+
+/// `count` files in words: "1 file", "3 files".
+fn files_word(count: usize) -> String {
+  if count == 1 {
+    "1 file".into()
+  } else {
+    format!("{count} files")
+  }
+}
+
+/// What a write answer adds for the files sent: nothing, or " with 2 files".
+fn files_note(files: &[PathBuf]) -> String {
+  if files.is_empty() {
+    String::new()
+  } else {
+    format!(" with {}", files_word(files.len()))
+  }
 }
 
 /// The recipients as written, read as addresses and checked as `ComposeMail` checks them: someone in `to`, `cc`, or
@@ -1535,14 +1689,14 @@ fn addresses_of(to: &[String], cc: &[String], bcc: &[String]) -> Result<[Vec<Mai
   Ok([to, cc, bcc])
 }
 
-/// A new email as `mail_send` and `mail_draft` take it, checked as `ComposeMail` is.
+/// A new email as `mail_send` and `mail_draft` take it, checked as `ComposeMail` is, carrying `files`.
 fn compose_of(
   to: &[String],
   cc: &[String],
   bcc: &[String],
   subject: &str,
-  text: &str,
-  signature: Option<bool>,
+  body: MailBody,
+  files: Vec<PathBuf>,
 ) -> Result<MailCompose, String> {
   let [to, cc, bcc] = addresses_of(to, cc, bcc)?;
   Ok(MailCompose {
@@ -1550,19 +1704,29 @@ fn compose_of(
     cc,
     bcc,
     subject: subject.trim().to_string(),
-    text: send_text(text)?,
-    signature: signature.unwrap_or(true),
+    body,
+    files,
+    signature: true,
   })
 }
 
 async fn mail_send(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailSendArgs = parse(arguments)?;
-  let compose = compose_of(&args.to, &args.cc, &args.bcc, &args.subject, &args.text, args.signature)?;
-  let went = recipients(&compose.to, &compose.cc, &compose.bcc);
+  let args: MailSendArgs = parse(arguments).map_err(written_as)?;
+  let body = body_of(args.markdown, args.html, false, "Nothing was sent.")?;
+  let files = files_of(&args.attachments, "Nothing was sent.")?;
+  let compose = MailCompose {
+    signature: args.signature.unwrap_or(true),
+    ..compose_of(&args.to, &args.cc, &args.bcc, &args.subject, body, files)?
+  };
+  let went = format!(
+    "{}{}",
+    recipients(&compose.to, &compose.cc, &compose.bcc),
+    files_note(&compose.files)
+  );
   let thread = engine
     .agent_compose(compose)
     .await
-    .map_err(|error| not_written("Sending", &error))?;
+    .map_err(|error| not_written("Sending", &error, "Nothing was sent."))?;
   Ok(format!(
     "Sent to {went}.\nThread: {thread}\nread: mail_read_thread thread=\"{thread}\"\n"
   ))
@@ -1612,17 +1776,16 @@ fn reply_plan<'a>(
 }
 
 /// A reply as `mail_reply` and `mail_draft` make it: the thread read now, the email it answers chosen by
-/// `reply_plan`, and the recipients from that email. With the words that name the email answered.
+/// `reply_plan`, and the recipients from that email, carrying `files`. With the words that name the email answered.
 async fn plan_reply(
   engine: &Arc<Engine>,
   thread: &str,
-  text: &str,
+  body: MailBody,
+  files: Vec<PathBuf>,
   all: bool,
   message: Option<&str>,
-  signature: Option<bool>,
 ) -> Result<(MailReply, String), String> {
   let thread = thread_arg(thread)?;
-  let text = send_text(text)?;
   let me = engine
     .mail_me()
     .await
@@ -1636,15 +1799,16 @@ async fn plan_reply(
     message: answered.id.clone(),
     to,
     cc,
-    text,
-    signature: signature.unwrap_or(true),
+    body,
+    files,
+    signature: true,
   };
   Ok((reply, answering))
 }
 
 /// A parse error of a tool that takes no recipients, saying where they come from.
 fn no_recipients(error: String) -> String {
-  if error.contains("unknown field") {
+  if error.contains("unknown field") && !error.contains("unknown field `text`") {
     format!("{error} mail_reply takes no recipients: they come from the email answered (reply_all for everyone).")
   } else {
     error
@@ -1652,25 +1816,25 @@ fn no_recipients(error: String) -> String {
 }
 
 async fn mail_reply(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailReplyArgs = parse(arguments).map_err(no_recipients)?;
-  let (reply, answering) = plan_reply(
-    engine,
-    &args.thread,
-    &args.text,
-    args.reply_all,
-    args.message.as_deref(),
-    args.signature,
-  )
-  .await?;
+  let args: MailReplyArgs = parse(arguments).map_err(written_as).map_err(no_recipients)?;
+  let body = body_of(args.markdown, args.html, false, "Nothing was sent.")?;
+  let files = files_of(&args.attachments, "Nothing was sent.")?;
+  let (reply, answering) =
+    plan_reply(engine, &args.thread, body, files, args.reply_all, args.message.as_deref()).await?;
+  let reply = MailReply {
+    signature: args.signature.unwrap_or(true),
+    ..reply
+  };
   let out = format!(
-    "Replied in thread {} to {}, answering {answering}.\n",
+    "Replied in thread {} to {}{}, answering {answering}.\n",
     reply.thread,
-    recipients(&reply.to, &reply.cc, &[])
+    recipients(&reply.to, &reply.cc, &[]),
+    files_note(&reply.files)
   );
   engine
     .agent_reply(reply)
     .await
-    .map_err(|error| not_written("Replying", &error))?;
+    .map_err(|error| not_written("Replying", &error, "Nothing was sent."))?;
   Ok(out)
 }
 
@@ -1700,18 +1864,29 @@ fn forwarded<'a>(messages: &'a [MailMessage], wanted: Option<&str>) -> Result<&'
   }
 }
 
-/// What `mail_forward` answers: who the email went to, the files left out, and the new thread.
-fn forward_answer(email: &MailMessage, went: &str, thread: &str) -> String {
+/// What `mail_forward` answers: who the email went to, the files that went with it (the email's own and `added` of
+/// this computer), and the new thread.
+fn forward_answer(email: &MailMessage, added: usize, went: &str, thread: &str) -> String {
   let mut out = format!(
     "Forwarded the email from {} of {} to {went}.\n",
     person(&email.from),
     stamp(email.time)
   );
-  match email.attachments.len() {
-    0 => {},
-    1 => out.push_str("Its 1 attached file was not sent with it.\n"),
-    count => {
-      let _ = writeln!(out, "Its {count} attached files were not sent with it.");
+  match (email.attachments.len(), added) {
+    (0, 0) => {},
+    (own, 0) => {
+      let _ = writeln!(out, "Its {} went with it.", files_word(own));
+    },
+    (0, added) => {
+      let _ = writeln!(out, "{} of this computer went with it.", files_word(added));
+    },
+    (own, added) => {
+      let _ = writeln!(
+        out,
+        "Its {} and {} of this computer went with it.",
+        files_word(own),
+        files_word(added)
+      );
     },
   }
   let _ = write!(out, "New thread: {thread}\nread: mail_read_thread thread=\"{thread}\"\n");
@@ -1719,26 +1894,30 @@ fn forward_answer(email: &MailMessage, went: &str, thread: &str) -> String {
 }
 
 async fn mail_forward(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailForwardArgs = parse(arguments)?;
+  let args: MailForwardArgs = parse(arguments).map_err(written_as)?;
+  let body = body_of(args.markdown, args.html, true, "Nothing was sent.")?;
+  let files = files_of(&args.attachments, "Nothing was sent.")?;
   let thread = thread_arg(&args.thread)?;
   let [to, cc, bcc] = addresses_of(&args.to, &args.cc, &args.bcc)?;
   let messages = thread_messages(engine, &thread).await?;
   let email = forwarded(&messages, args.message.as_deref())?;
   let went = recipients(&to, &cc, &bcc);
+  let added = files.len();
   let forward = MailForward {
     thread,
     message: email.id.clone(),
     to,
     cc,
     bcc,
-    text: args.text,
+    body,
+    files,
     signature: args.signature.unwrap_or(true),
   };
   let new_thread = engine
     .agent_forward(forward)
     .await
-    .map_err(|error| not_written("Forwarding", &error))?;
-  Ok(forward_answer(email, &went, &new_thread))
+    .map_err(|error| not_written("Forwarding", &error, "Nothing was sent."))?;
+  Ok(forward_answer(email, added, &went, &new_thread))
 }
 
 /// What `mail_draft` answers for the draft saved as `id`.
@@ -1748,6 +1927,10 @@ fn draft_answer(id: &str, draft: &MailDraft, answering: Option<&str>) -> String 
     MailDraft::Reply(reply) => (reply.to.as_slice(), reply.cc.as_slice(), &[]),
   };
   let mut out = format!("Saved in Gmail's Drafts, not sent.\nDraft: {id}\n");
+  let files = match draft {
+    MailDraft::New(compose) => &compose.files,
+    MailDraft::Reply(reply) => &reply.files,
+  };
   if !to.is_empty() {
     let _ = writeln!(out, "To: {}", people(to));
   }
@@ -1769,12 +1952,23 @@ fn draft_answer(id: &str, draft: &MailDraft, answering: Option<&str>) -> String 
       }
     },
   }
+  if !files.is_empty() {
+    let names: Vec<String> = files
+      .iter()
+      .map(|file| file.file_name().unwrap_or(file.as_os_str()).to_string_lossy().into_owned())
+      .collect();
+    let _ = writeln!(out, "Files: {}", names.join(", "));
+  }
   let _ = writeln!(out, "send: mail_send_draft draft=\"{id}\"");
   out
 }
 
 async fn mail_draft(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailDraftArgs = parse(arguments)?;
+  let args: MailDraftArgs = parse(arguments).map_err(written_as)?;
+  let body = body_of(args.markdown, args.html, false, "Nothing was saved.")?;
+  let files = files_of(&args.attachments, "Nothing was saved.")?;
+  let replacing = args.draft.as_deref().map(draft_id).transpose()?;
+  let signature = args.signature.unwrap_or(true);
   let (draft, answering) = if let Some(thread) = &args.thread {
     if !args.to.is_empty() || !args.cc.is_empty() || !args.bcc.is_empty() || args.subject.is_some() {
       return Err(
@@ -1786,26 +1980,43 @@ async fn mail_draft(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
     let (reply, answering) = plan_reply(
       engine,
       thread,
-      &args.text,
+      body,
+      files,
       args.reply_all.unwrap_or_default(),
       args.message.as_deref(),
-      args.signature,
     )
     .await?;
-    (MailDraft::Reply(reply), Some(answering))
+    (MailDraft::Reply(MailReply { signature, ..reply }), Some(answering))
   } else {
     if args.reply_all.is_some() || args.message.is_some() {
       return Err("`reply_all` and `message` are for a reply: pass its `thread` too. Nothing was saved.".into());
     }
     let subject = args.subject.as_deref().unwrap_or_default();
-    let compose = compose_of(&args.to, &args.cc, &args.bcc, subject, &args.text, args.signature)?;
-    (MailDraft::New(compose), None)
+    let compose = compose_of(&args.to, &args.cc, &args.bcc, subject, body, files)?;
+    (MailDraft::New(MailCompose { signature, ..compose }), None)
   };
-  let id = engine
-    .agent_draft(draft.clone())
-    .await
-    .map_err(|error| format!("Saving the draft failed: {error}. Nothing was saved; try again in a moment."))?;
+  let id = if let Some(id) = replacing {
+    engine
+      .agent_update_draft(id, draft.clone())
+      .await
+      .map_err(|error| not_written(&format!("Replacing draft {id}"), &error, "It stays as it was."))?;
+    id.to_string()
+  } else {
+    engine
+      .agent_draft(draft.clone())
+      .await
+      .map_err(|error| not_written("Saving the draft", &error, "Nothing was saved."))?
+  };
   Ok(draft_answer(&id, &draft, answering.as_deref()))
+}
+
+/// A draft's id as `mail_send_draft`, `mail_discard_draft`, and `mail_draft`'s `draft` take it: trimmed, not empty.
+fn draft_id(raw: &str) -> Result<&str, String> {
+  let id = raw.trim();
+  if id.is_empty() {
+    return Err("`draft` is empty. Pass the draft's id that mail_draft gave.".into());
+  }
+  Ok(id)
 }
 
 /// What `mail_send_draft` answers for the draft `id` sent.
@@ -1819,16 +2030,25 @@ fn sent_draft_answer(id: &str, sent: &MailDraftSent) -> String {
 }
 
 async fn mail_send_draft(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
-  let args: MailSendDraftArgs = parse(arguments)?;
-  let id = args.draft.trim();
-  if id.is_empty() {
-    return Err("`draft` is empty. Pass the draft's id that mail_draft gave.".into());
-  }
+  let args: DraftArgs = parse(arguments)?;
+  let id = draft_id(&args.draft)?;
   let sent = engine
     .agent_send_draft(id)
     .await
     .map_err(|error| format!("Sending the draft failed: {error}."))?;
   Ok(sent_draft_answer(id, &sent))
+}
+
+async fn mail_discard_draft(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
+  let args: DraftArgs = parse(arguments)?;
+  let id = draft_id(&args.draft)?;
+  engine
+    .agent_discard_draft(id)
+    .await
+    .map_err(|error| format!("Discarding the draft failed: {error}."))?;
+  Ok(format!(
+    "Discarded draft {id}: it is gone from Gmail's Drafts, and nothing was sent.\n"
+  ))
 }
 
 /// What a change of several threads did: each thread done, and each that failed with why.
@@ -1986,17 +2206,18 @@ async fn mail_label(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
 #[cfg(test)]
 mod tests {
   use super::{
-    Batch, Gate, MAIL_OFF, MailArchiveArgs, MailAttachmentArgs, MailDraftArgs, MailForwardArgs, MailInboxArgs,
-    MailLabelArgs, MailMarkArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs, READ_ONLY_MODE, Reading,
-    TOOLS, WRITE_OFF, WRITE_TOOLS, address_of, compose_of, data_address, draft_answer, email_page, file_answer,
-    file_text, find_label, forward_answer, forwarded, is_text, label_change, label_lines, label_note, list,
-    page_answer, page_arg, pick_file, recipients, refusal, reply_plan, scratch_name, send_text, sent_draft_answer,
-    size_text, thread_arg, thread_args, thread_list, thread_text, with_images,
+    Batch, DraftArgs, Gate, MAIL_OFF, MailArchiveArgs, MailAttachmentArgs, MailDraftArgs, MailForwardArgs,
+    MailInboxArgs, MailLabelArgs, MailMarkArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs,
+    READ_ONLY_MODE, Reading, TOOLS, WRITE_OFF, WRITE_TOOLS, address_of, body_of, compose_of, data_address,
+    draft_answer, draft_id, email_page, file_answer, file_text, files_of, find_label, forward_answer, forwarded,
+    is_text, label_change, label_lines, label_note, list, no_recipients, page_answer, page_arg, pick_file, recipients,
+    refusal, reply_plan, scratch_name, sent_draft_answer, size_text, thread_arg, thread_args, thread_list, thread_text,
+    with_images, written_as,
   };
   use crate::mail::ThreadPage;
   use crate::mcp::shared::parse;
   use crate::model::{
-    MailAddress, MailAttachment, MailDraft, MailDraftSent, MailLabel, MailMessage, MailReply, MailThread,
+    MailAddress, MailAttachment, MailBody, MailDraft, MailDraftSent, MailLabel, MailMessage, MailReply, MailThread,
   };
   use serde_json::json;
   use std::collections::HashMap;
@@ -2015,11 +2236,13 @@ mod tests {
     let all = list(true);
     let expected: Vec<&str> = TOOLS.iter().chain(WRITE_TOOLS.iter()).copied().collect();
     assert_eq!(names(&all), expected);
+    // Only discarding a draft takes something away for good.
     for tool in all.iter().filter(|tool| WRITE_TOOLS.contains(&tool["name"].as_str().unwrap())) {
       assert_eq!(tool["annotations"]["readOnlyHint"], false, "{}", tool["name"]);
-      assert_eq!(tool["annotations"]["destructiveHint"], false, "{}", tool["name"]);
+      let destructive = tool["name"] == "mail_discard_draft";
+      assert_eq!(tool["annotations"]["destructiveHint"], destructive, "{}", tool["name"]);
     }
-    // Sending twice sends twice; changing a thread twice does not.
+    // Sending twice sends twice; changing a thread twice, or discarding a draft twice, does not.
     let idempotent = |name: &str| {
       all.iter().find(|tool| tool["name"] == name).unwrap()["annotations"]["idempotentHint"]
         .as_bool()
@@ -2028,7 +2251,7 @@ mod tests {
     for name in ["mail_send", "mail_reply", "mail_forward", "mail_draft", "mail_send_draft"] {
       assert!(!idempotent(name), "{name}");
     }
-    for name in ["mail_archive", "mail_mark", "mail_star", "mail_label"] {
+    for name in ["mail_discard_draft", "mail_archive", "mail_mark", "mail_star", "mail_label"] {
       assert!(idempotent(name), "{name}");
     }
     let schema = |name: &str| all.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"].clone();
@@ -2074,7 +2297,7 @@ mod tests {
     let args: MailSendArgs = parse(json!({
       "to": "Jordan Park <jpark@example.com>, rbrooks@example.com",
       "cc": ["\"Riley Brooks\" <rbrooks@example.com>"],
-      "text": "Noon?",
+      "markdown": "Noon?",
       "signature": "false"
     }))
     .unwrap();
@@ -2083,9 +2306,8 @@ mod tests {
     assert_eq!(address_of(&args.to[0]), jordan());
     assert_eq!(address_of(&args.cc[0]).name, "Riley Brooks");
     assert_eq!(address_of(" rbrooks@example.com ").email, "rbrooks@example.com");
-    assert!(send_text("  \n").unwrap_err().contains("Nothing was sent"));
-    assert_eq!(send_text("Noon?").unwrap(), "Noon?");
-    let none: MailSendArgs = parse(json!({ "text": "Noon?" })).unwrap();
+    assert_eq!(args.markdown.as_deref(), Some("Noon?"));
+    let none: MailSendArgs = parse(json!({ "html": "<b>Noon?</b>" })).unwrap();
     assert!(none.to.is_empty() && none.signature.is_none());
     assert_eq!(thread_arg(" #1794896454636 ").unwrap(), "thread-f:1794896454636");
     assert_eq!(thread_arg("thread-a:r-12").unwrap(), "thread-a:r-12");
@@ -2093,8 +2315,67 @@ mod tests {
     let mark: MailMarkArgs = parse(json!({ "thread": "thread-f:1", "read": "false" })).unwrap();
     assert_eq!((mark.thread, mark.read), (vec!["thread-f:1".to_string()], Some(false)));
     // Recipients are not the agent's to give.
-    let given = parse::<MailReplyArgs>(json!({ "thread": "thread-f:1", "text": "Hi", "to": ["jpark@example.com"] }));
+    let given =
+      parse::<MailReplyArgs>(json!({ "thread": "thread-f:1", "markdown": "Hi", "to": ["jpark@example.com"] }));
     assert!(given.is_err());
+  }
+
+  #[test]
+  fn an_email_is_written_in_markdown_or_html() {
+    let sent = "Nothing was sent.";
+    assert_eq!(
+      body_of(Some("**Noon?**\n\n- Pizza".into()), None, false, sent),
+      Ok(MailBody::Markdown("**Noon?**\n\n- Pizza".into()))
+    );
+    assert_eq!(
+      body_of(None, Some("<p style=\"color:#333\">Noon?</p>".into()), false, sent),
+      Ok(MailBody::Html("<p style=\"color:#333\">Noon?</p>".into()))
+    );
+    let both = body_of(Some("Noon?".into()), Some("<p>Noon?</p>".into()), false, sent).unwrap_err();
+    assert!(both.contains("not both") && both.ends_with(sent), "{both}");
+    let neither = body_of(None, None, false, "Nothing was saved.").unwrap_err();
+    assert!(
+      neither.contains("`markdown`") && neither.ends_with("Nothing was saved."),
+      "{neither}"
+    );
+    let blank = body_of(None, Some(" \n ".into()), false, sent).unwrap_err();
+    assert!(blank.starts_with("`html` is empty") && blank.ends_with(sent), "{blank}");
+    // A forward may say nothing above the email it sends on.
+    assert_eq!(body_of(None, None, true, sent), Ok(MailBody::Markdown(String::new())));
+    assert_eq!(
+      body_of(Some("  ".into()), None, true, sent),
+      Ok(MailBody::Markdown(String::new()))
+    );
+    assert!(body_of(Some("FYI".into()), Some("<p>FYI</p>".into()), true, sent).is_err());
+  }
+
+  #[test]
+  fn text_is_refused_with_what_takes_its_place() {
+    let error = parse::<MailSendArgs>(json!({ "to": "jpark@example.com", "text": "Noon?" }))
+      .map(|_| ())
+      .map_err(written_as)
+      .unwrap_err();
+    assert!(error.contains("unknown field `text`"), "{error}");
+    assert!(error.ends_with("Write the email in `markdown` (or as your own `html`) instead of `text`."));
+    // A reply's `text` gets the same hint, not the one about recipients.
+    let reply = parse::<MailReplyArgs>(json!({ "thread": "thread-f:1", "text": "Hi" }))
+      .map(|_| ())
+      .map_err(written_as)
+      .map_err(no_recipients)
+      .unwrap_err();
+    assert!(
+      reply.ends_with("instead of `text`.") && !reply.contains("recipients"),
+      "{reply}"
+    );
+    let to = parse::<MailReplyArgs>(json!({ "thread": "thread-f:1", "markdown": "Hi", "to": "jpark@example.com" }))
+      .map(|_| ())
+      .map_err(written_as)
+      .map_err(no_recipients)
+      .unwrap_err();
+    assert!(
+      to.contains("mail_reply takes no recipients") && !to.contains("instead of `text`"),
+      "{to}"
+    );
   }
 
   #[test]
@@ -2470,12 +2751,11 @@ mod tests {
   #[test]
   fn drafts_answer_their_id_recipients_and_send_call() {
     let args: MailDraftArgs =
-      parse(json!({ "to": "jpark@example.com", "bcc": "rbrooks@example.com", "text": "Noon?" })).unwrap();
-    assert!(
-      parse::<MailDraftArgs>(json!({ "text": "Noon?", "draft": "msg-a:r5" })).is_err(),
-      "no saving over"
-    );
-    let compose = compose_of(&args.to, &args.cc, &args.bcc, "Lunch", &args.text, args.signature).unwrap();
+      parse(json!({ "to": "jpark@example.com", "bcc": "rbrooks@example.com", "markdown": "Noon?" })).unwrap();
+    let replacing: MailDraftArgs = parse(json!({ "markdown": "Noon?", "draft": "msg-a:r5" })).unwrap();
+    assert_eq!(replacing.draft.as_deref(), Some("msg-a:r5"));
+    let body = body_of(args.markdown, args.html, false, "Nothing was saved.").unwrap();
+    let compose = compose_of(&args.to, &args.cc, &args.bcc, "Lunch", body, Vec::new()).unwrap();
     assert!(compose.signature);
     let text = draft_answer("msg-a:r5", &MailDraft::New(compose), None);
     assert_eq!(
@@ -2485,7 +2765,7 @@ mod tests {
        send: mail_send_draft draft=\"msg-a:r5\"\n"
     );
     assert!(
-      compose_of(&[], &[], &[], "", "Noon?", None)
+      compose_of(&[], &[], &[], "", MailBody::Markdown("Noon?".into()), Vec::new())
         .unwrap_err()
         .contains("Nothing was sent")
     );
@@ -2494,12 +2774,14 @@ mod tests {
       message: "msg-f:2".into(),
       to: vec![jordan()],
       cc: vec![riley()],
-      text: "Sure.".into(),
+      body: MailBody::Markdown("Sure.".into()),
+      files: vec![std::env::temp_dir().join("report.pdf"), std::env::temp_dir().join("chart.png")],
       signature: true,
     };
     let text = draft_answer("msg-a:r6", &MailDraft::Reply(reply), Some("the email from Jordan Park"));
     assert!(text.contains("To: Jordan Park <jpark@example.com>\nCc: rbrooks@example.com\nThread: thread-f:9\n"));
     assert!(text.contains("It answers the email from Jordan Park.\n"));
+    assert!(text.contains("Files: report.pdf, chart.png\nsend: mail_send_draft draft=\"msg-a:r6\"\n"));
     let sent = MailDraftSent {
       thread: "thread-f:9".into(),
       to: vec![jordan()],
@@ -2512,8 +2794,49 @@ mod tests {
        Thread: thread-f:9\nread: mail_read_thread thread=\"thread-f:9\"\n"
     );
     // Only a copy hidden from everyone is still someone to send to.
-    let hidden = compose_of(&[], &[], &["rbrooks@example.com".to_string()], "", "Noon?", None).unwrap();
+    let hidden = compose_of(
+      &[],
+      &[],
+      &["rbrooks@example.com".to_string()],
+      "",
+      MailBody::Markdown("Noon?".into()),
+      Vec::new(),
+    )
+    .unwrap();
     assert_eq!(hidden.bcc, vec![riley()]);
+  }
+
+  #[test]
+  fn attachments_are_absolute_paths_given_as_one_or_a_list() {
+    let report = std::env::temp_dir().join("Q3 report, final.pdf");
+    let chart = std::env::temp_dir().join("chart.png");
+    let one: MailSendArgs =
+      parse(json!({ "to": "jpark@example.com", "markdown": "Here.", "attachments": report })).unwrap();
+    assert_eq!(
+      files_of(&one.attachments, "Nothing was sent."),
+      Ok(vec![report.clone()]),
+      "one text is one path, commas and spaces included"
+    );
+    let list: MailReplyArgs =
+      parse(json!({ "thread": "thread-f:1", "markdown": "Here.", "attachments": [report, chart] })).unwrap();
+    assert_eq!(files_of(&list.attachments, "Nothing was sent."), Ok(vec![report, chart]));
+    let none: MailForwardArgs = parse(json!({ "thread": "thread-f:1", "to": "jpark@example.com" })).unwrap();
+    assert_eq!(none.attachments, Vec::<String>::new());
+    let relative: MailDraftArgs = parse(json!({ "markdown": "Here.", "attachments": ["chart.png"] })).unwrap();
+    let error = files_of(&relative.attachments, "Nothing was saved.").unwrap_err();
+    assert!(
+      error.contains("\"chart.png\" is not one") && error.ends_with("Nothing was saved."),
+      "{error}"
+    );
+  }
+
+  #[test]
+  fn a_draft_to_send_or_discard_is_named_by_its_id() {
+    let args: DraftArgs = parse(json!({ "draft": " msg-a:r5 " })).unwrap();
+    assert_eq!(draft_id(&args.draft), Ok("msg-a:r5"));
+    assert!(draft_id("  ").unwrap_err().contains("the draft's id that mail_draft gave"));
+    assert!(parse::<DraftArgs>(json!({})).is_err(), "a draft is required");
+    assert!(parse::<DraftArgs>(json!({ "draft": "msg-a:r5", "thread": "thread-f:1" })).is_err());
   }
 
   #[test]
@@ -2528,13 +2851,13 @@ mod tests {
   }
 
   #[test]
-  fn a_forward_sends_the_newest_sent_email_without_its_files() {
+  fn a_forward_sends_the_newest_sent_email_with_its_files() {
     let args: MailForwardArgs = parse(json!({
       "thread": "thread-f:9",
       "bcc": "Jordan Park <jpark@example.com>; rbrooks@example.com"
     }))
     .unwrap();
-    assert!(args.to.is_empty() && args.text.is_empty() && args.message.is_none());
+    assert!(args.to.is_empty() && args.markdown.is_none() && args.html.is_none() && args.message.is_none());
     assert_eq!(args.bcc.len(), 2);
     assert!(
       parse::<MailForwardArgs>(json!({ "to": "jpark@example.com" })).is_err(),
@@ -2546,13 +2869,21 @@ mod tests {
     assert!(forwarded(&thread, Some("msg-a:r7")).unwrap_err().contains("draft"));
     assert!(forwarded(&thread, Some("msg-f:8")).unwrap_err().contains("not in this thread"));
     thread[0].attachments = vec![menu(), notes()];
-    let text = forward_answer(&thread[0], "copy to rbrooks@example.com", "thread-f:10");
+    let text = forward_answer(&thread[0], 0, "copy to rbrooks@example.com", "thread-f:10");
     assert!(text.starts_with("Forwarded the email from Jordan Park <jpark@example.com> of "));
     assert!(text.ends_with(
-      " to copy to rbrooks@example.com.\nIts 2 attached files were not sent with it.\nNew thread: thread-f:10\n\
+      " to copy to rbrooks@example.com.\nIts 2 files went with it.\nNew thread: thread-f:10\n\
        read: mail_read_thread thread=\"thread-f:10\"\n"
     ));
-    assert!(!forward_answer(&thread[1], "jpark@example.com", "thread-f:11").contains("attached"));
+    assert!(
+      forward_answer(&thread[0], 1, "jpark@example.com", "thread-f:11")
+        .contains("\nIts 2 files and 1 file of this computer went with it.\n")
+    );
+    assert!(
+      forward_answer(&thread[1], 3, "jpark@example.com", "thread-f:11")
+        .contains("\n3 files of this computer went with it.\n")
+    );
+    assert!(!forward_answer(&thread[1], 0, "jpark@example.com", "thread-f:11").contains("file"));
   }
 
   fn labels() -> Vec<MailLabel> {

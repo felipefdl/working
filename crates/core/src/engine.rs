@@ -3751,6 +3751,17 @@ enum MailChange {
     id: String,
     thread: String,
   },
+  /// The held draft `id`, in `thread`, replaced with `draft`: the same email in the same thread.
+  UpdateDraft {
+    draft: Box<MailDraft>,
+    thread: String,
+    id: String,
+  },
+  /// The held draft `id`, in `thread`, discarded in Gmail.
+  DiscardDraft {
+    id: String,
+    thread: String,
+  },
 }
 
 /// One entry of the mail write queue: a change to write, or a command already refused (read-only, Mail off) whose
@@ -4139,7 +4150,8 @@ impl Engine {
     Ok(thread)
   }
 
-  /// An agent forwards an email: a new email that quotes it, without its files. Answers the new thread's id.
+  /// An agent forwards an email: a new email that quotes it and carries its files, then the agent's own. Answers the
+  /// new thread's id.
   pub(crate) async fn agent_forward(&self, forward: MailForward) -> Result<String, String> {
     let thread = crate::mail::new_thread_id();
     self
@@ -4225,6 +4237,42 @@ impl Engine {
     Ok(sent)
   }
 
+  /// Replaces the held draft `id` with `draft`, in Gmail and in what Working holds: same id, same thread. A new
+  /// email's draft stays a new email, a reply's stays a reply in its thread; anything else, or an id not held, is
+  /// refused.
+  pub(crate) async fn agent_update_draft(&self, id: &str, draft: MailDraft) -> Result<(), String> {
+    let thread = self.held_draft_thread(id)?;
+    self
+      .agent_mail_write(MailChange::UpdateDraft {
+        draft: Box::new(draft),
+        thread,
+        id: id.to_string(),
+      })
+      .await
+  }
+
+  /// Discards the held draft `id` in Gmail and forgets it. An id not held is refused.
+  pub(crate) async fn agent_discard_draft(&self, id: &str) -> Result<(), String> {
+    let thread = self.held_draft_thread(id)?;
+    self
+      .agent_mail_write(MailChange::DiscardDraft { id: id.to_string(), thread })
+      .await
+  }
+
+  /// The thread of the held draft `id`, after `mail_refused`; an id not held is refused with where the draft still
+  /// is.
+  fn held_draft_thread(&self, id: &str) -> Result<String, String> {
+    if let Some(refused) = self.mail_refused() {
+      return Err(refused.into());
+    }
+    self
+      .mail_lock()
+      .drafts
+      .get(id)
+      .map(|draft| draft.thread.clone())
+      .ok_or_else(|| draft_gone(id))
+  }
+
   /// Why a mail write is refused now, in `mail_job`'s order: read-only, then Mail off. For an agent's write that
   /// checks more before it is queued.
   fn mail_refused(&self) -> Option<&'static str> {
@@ -4246,15 +4294,32 @@ impl Engine {
 
   /// Sends the held draft `id` and forgets it; one Gmail did not take stays held, to send again.
   async fn send_draft(&self, id: &str) -> Result<crate::mail::Draft> {
-    let draft = self
-      .mail_lock()
-      .drafts
-      .get(id)
-      .cloned()
-      .ok_or_else(|| anyhow!(draft_gone(id)))?;
+    let draft = self.held_draft(id)?;
     self.mail.send_draft(&draft).await?;
     self.mail_lock().drafts.remove(id);
     Ok(draft)
+  }
+
+  /// Replaces the held draft `id` with `draft` in Gmail and holds what its send needs now; one Gmail did not take
+  /// stays held as it was.
+  async fn update_draft(&self, draft: &MailDraft, id: &str) -> Result<crate::mail::Draft> {
+    let held = self.held_draft(id)?;
+    let saved = self.mail.update_draft(&held, draft, id).await?;
+    self.mail_lock().drafts.insert(id.to_string(), saved.clone());
+    Ok(saved)
+  }
+
+  /// Discards the held draft `id` in Gmail and forgets it; one Gmail did not discard stays held.
+  async fn discard_draft(&self, id: &str) -> Result<crate::mail::Draft> {
+    let draft = self.held_draft(id)?;
+    self.mail.discard_draft(&draft).await?;
+    self.mail_lock().drafts.remove(id);
+    Ok(draft)
+  }
+
+  /// The held draft `id`, for a write the queue runs now.
+  fn held_draft(&self, id: &str) -> Result<crate::mail::Draft> {
+    self.mail_lock().drafts.get(id).cloned().ok_or_else(|| anyhow!(draft_gone(id)))
   }
 
   /// The address mail goes from, as the Gmail page said. Callers check `mail_on` first.
@@ -4289,6 +4354,7 @@ impl Engine {
   async fn run_mail_write(&self, change: MailChange, generation: u64, undo: MailUndo, answer: Option<MailAnswer>) {
     let mut to_me = false;
     let mut sent_reply = false;
+    let mut reply_draft = false;
     let result = match &change {
       MailChange::Mark { thread, read } => self.mail.mark(thread, *read).await,
       MailChange::Archive { thread, archive } => self.mail.archive(thread, *archive).await,
@@ -4298,7 +4364,16 @@ impl Engine {
       MailChange::Forward { forward, thread } => self.mail.forward(forward, thread).await.map(|mine| to_me = mine),
       MailChange::Star { thread, starred } => self.mail.star(thread, *starred).await,
       MailChange::Label { thread, add, remove } => self.mail.label(thread, add, remove).await,
-      MailChange::Draft { draft, thread, id } => self.save_draft(draft, thread, id).await,
+      MailChange::Draft { draft, thread, id } => {
+        reply_draft = matches!(**draft, MailDraft::Reply(_));
+        self.save_draft(draft, thread, id).await
+      },
+      MailChange::UpdateDraft { draft, id, .. } => self.update_draft(draft, id).await.map(|draft| {
+        reply_draft = draft.is_reply();
+      }),
+      MailChange::DiscardDraft { id, .. } => self.discard_draft(id).await.map(|draft| {
+        reply_draft = draft.is_reply();
+      }),
       MailChange::SendDraft { id, .. } => self.send_draft(id).await.map(|draft| {
         to_me = draft.to_me;
         sent_reply = draft.is_reply();
@@ -4313,7 +4388,9 @@ impl Engine {
       | MailChange::Star { thread, .. }
       | MailChange::Label { thread, .. }
       | MailChange::Draft { thread, .. }
-      | MailChange::SendDraft { thread, .. } => thread.clone(),
+      | MailChange::SendDraft { thread, .. }
+      | MailChange::UpdateDraft { thread, .. }
+      | MailChange::DiscardDraft { thread, .. } => thread.clone(),
       MailChange::Reply(reply) => reply.thread.clone(),
     };
     match result {
@@ -4323,8 +4400,10 @@ impl Engine {
         match change {
           MailChange::Reply(_) => self.open_mail(thread).await,
           MailChange::SendDraft { .. } if sent_reply => self.open_mail(thread).await,
-          // A reply's draft shows in its thread when that thread is open.
-          MailChange::Draft { draft, .. } if matches!(*draft, MailDraft::Reply(_)) => {
+          // A reply's draft, saved, changed, or discarded, shows in its thread when that thread is open.
+          MailChange::Draft { .. } | MailChange::UpdateDraft { .. } | MailChange::DiscardDraft { .. }
+            if reply_draft =>
+          {
             let open = self.mail_lock().open.as_ref().is_some_and(|(open, _)| *open == thread);
             if open {
               self.open_mail(thread).await;
@@ -4428,7 +4507,10 @@ impl Engine {
       MailChange::Compose { thread, .. }
       | MailChange::Forward { thread, .. }
       | MailChange::Draft { thread, .. }
+      | MailChange::UpdateDraft { thread, .. }
       | MailChange::SendDraft { thread, .. } => held.arrivals.note_own(thread, own_until()),
+      // A discarded draft takes nothing away that was shown.
+      MailChange::DiscardDraft { .. } => {},
     }
     undo
   }

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gchat_core::{MailAddress, MailReply, Mailbox};
+use gchat_core::{MailAddress, MailBody, MailReply, Mailbox};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -226,7 +226,15 @@ impl MailView {
     // Rewrite only ever sees the body: the signature goes on in the core, as Gmail adds it.
     let signature =
       !self.reply.as_ref().is_some_and(|reply| reply.sig_off) && self.store.read(cx).mail.signature_reply.is_some();
-    let reply = MailReply { thread, message, to, cc, text, signature };
+    let reply = MailReply {
+      thread,
+      message,
+      to,
+      cc,
+      body: MailBody::Text(text),
+      files: Vec::new(),
+      signature,
+    };
     self.store.update(cx, |store, cx| store.reply_mail(reply, cx));
   }
 

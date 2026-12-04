@@ -5,8 +5,9 @@ use super::data::{APPROVE, BUILD_BOT, ME};
 use super::{Action, Demo, Window};
 use crate::mail::SignaturePlace;
 use crate::model::{
-  AttachmentKind, Chip, ChipKind, Command, Event, GroupId, MailAddress, MailCompose, MailReply, MailThread, Mailbox,
-  MemberRole, Message, Placement, Quoting, Reaction, ReadReceipt, SectionId, Shortcut, SidebarSection, SpanKind,
+  AttachmentKind, Chip, ChipKind, Command, Event, GroupId, MailAddress, MailBody, MailCompose, MailReply, MailThread,
+  Mailbox, MemberRole, Message, Placement, Quoting, Reaction, ReadReceipt, SectionId, Shortcut, SidebarSection,
+  SpanKind,
 };
 
 fn demo() -> (Demo, flume::Receiver<Event>) {
@@ -1356,7 +1357,8 @@ fn reply_to(thread: &str, message: &str, to: &str, text: &str) -> Command {
     message: message.into(),
     to: vec![MailAddress { name: String::new(), email: to.into() }],
     cc: Vec::new(),
-    text: text.into(),
+    body: MailBody::Text(text.into()),
+    files: Vec::new(),
     signature: false,
   }))
 }
@@ -1450,7 +1452,8 @@ fn compose(to: &[&str], cc: &[&str], subject: &str) -> Command {
     cc: addresses(cc),
     bcc: Vec::new(),
     subject: subject.into(),
-    text: "Shall we meet at noon?\n\nAvery".into(),
+    body: MailBody::Text("Shall we meet at noon?\n\nAvery".into()),
+    files: Vec::new(),
     signature: false,
   }))
 }
@@ -1555,10 +1558,9 @@ fn signatures_come_with_the_first_inbox_and_sign_what_avery_sends() {
   let out = drain(&events);
   let id = list_of(&out, &Mailbox::Sent).unwrap().first().unwrap().id.clone();
   let email = emails(&mut demo, &events, &id).pop().unwrap();
-  assert!(email.html.ends_with(&crate::mail::signature_block(
-    &new.html,
-    SignaturePlace::NewEmail { with_text: true }
-  )));
+  // Inside the written part's element, as Gmail's own.
+  let block = crate::mail::signature_block(&new.html, SignaturePlace::NewEmail { with_text: true });
+  assert!(email.html.ends_with(&format!("{block}</div>")));
   assert!(email.text.ends_with(&format!("-- \n{}", new.text)));
   // Without it, as before.
   demo.handle(compose(&["billing@acmecloud.example.com"], &[], "Plain"));
