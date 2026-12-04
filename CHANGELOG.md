@@ -2,6 +2,13 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.22.0 - 2026-12-04
+
+- **Formatted emails from agents.** An agent connected to Working now writes an email in Markdown or in its own HTML, so bold, lists, links, and tables arrive formatted. Emails you write in the app are sent as before. An agent set up for the earlier plain text argument is told to use the new one.
+- **Files and pictures from agents.** An agent can attach files from this computer to an email, a reply, a forward, or a draft, up to 25 MB together, and show a picture inside the email.
+- **Forwards keep their files.** An email an agent forwards now goes with its attached files and the pictures inside it.
+- **Agents' drafts.** An agent can change a draft it saved instead of saving another one, and discard a draft.
+
 ## 0.21.0 - 2026-12-03
 
 - **Links in chat messages.** Choose Insert link in the formatting bar to give an address a label. To change a link before sending, put the cursor inside it and open Insert link again. The address is selected so you can type over it.
