@@ -2,6 +2,11 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.23.0 - 2026-12-06
+
+- **Mark as unread from a message.** The More menu of a message has Mark as unread: the conversation is unread from that message on, and the New line moves above it. It stays unread while you keep the conversation open, also when new messages arrive, until you write in it, leave and come back, or mark it as read.
+- Mark as unread on the conversation you have open now shows the New line and keeps the conversation unread when a new message arrives. Before, the next message marked it as read again.
+
 ## 0.22.0 - 2026-12-04
 
 - **Formatted emails from agents.** An agent connected to Working now writes an email in Markdown or in its own HTML, so bold, lists, links, and tables arrive formatted. Emails you write in the app are sent as before. An agent set up for the earlier plain text argument is told to use the new one.
