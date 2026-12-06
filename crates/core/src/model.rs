@@ -1636,8 +1636,13 @@ pub enum Command {
   CreateMeeting,
   /// Mark this conversation read.
   MarkRead(GroupId),
-  /// Marks a conversation unread from its newest message.
-  MarkUnread(GroupId),
+  /// Marks a conversation unread from a message on: everything sent at or after it counts as new.
+  MarkUnread {
+    /// Conversation.
+    group: GroupId,
+    /// The send time of the first message to count as new; `None` for the newest message.
+    from: Option<Micros>,
+  },
   /// Pins or unpins a conversation.
   SetPinned {
     /// Conversation.

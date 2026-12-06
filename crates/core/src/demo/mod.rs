@@ -333,7 +333,7 @@ impl Demo {
       Command::Edit { group, message_id, text, chips } => self.edit(&group, &message_id, &text, &chips),
       Command::Delete { group, message_id } => self.delete(&group, &message_id),
       Command::MarkRead(group) => self.mark_read(&group),
-      Command::MarkUnread(group) => self.mark_unread(&group),
+      Command::MarkUnread { group, from } => self.mark_unread(&group, from),
       Command::SetPinned { group, pinned } => self.set_pinned(&group, pinned),
       Command::SetMuted { group, muted } => self.set_muted(&group, muted),
       Command::SetHidden { group, hidden } => self.update_group(&group, |group| group.hidden = hidden),
@@ -801,8 +801,16 @@ impl Demo {
     });
   }
 
-  fn mark_unread(&mut self, group: &GroupId) {
-    self.update_group(group, |group| group.unread = true);
+  /// Marks a conversation unread from the message sent at `from`, else from its newest, as the engine does: the read
+  /// cursor moves to just before it.
+  fn mark_unread(&mut self, group: &GroupId, from: Option<Micros>) {
+    let time = from
+      .or_else(|| self.messages(group).iter().map(|message| message.time).max())
+      .unwrap_or(0);
+    self.update_group(group, |group| {
+      group.unread = true;
+      group.last_read_time = crate::convert::marked_cursor(group.last_read_time, time);
+    });
   }
 
   fn set_pinned(&mut self, group: &GroupId, pinned: bool) {

@@ -280,9 +280,7 @@ pub fn last_own<'a>(messages: &'a [Arc<Message>], me_id: &str, topic: Option<&st
 }
 
 /// Where the New line goes among `rows`, the main list's or a thread panel's, built from `messages`: the id of the
-/// row it sits above, and whether a message past it mentions the user (`receipt_logic::new_line`). A reply the rows
-/// do not show stands for the row of the message that started its thread, and a message without either for nothing;
-/// a line of the conversation itself is never new.
+/// row it sits above, and whether a message past it mentions the user (`receipt_logic::new_line`).
 pub fn new_line(
   messages: &[Arc<Message>],
   rows: &[Row],
@@ -290,13 +288,28 @@ pub fn new_line(
   read: Micros,
   marked: bool,
 ) -> Option<(SharedString, bool)> {
+  let line = receipt_logic::new_line(&sent_rows(messages, rows, me_id), read, marked)?;
+  Some((rows.get(line.row)?.id.clone(), line.mention))
+}
+
+/// Where the New line goes among `rows` once the user marked the conversation unread from the message sent at `from`
+/// (`receipt_logic::marked_line`), answered as `new_line` answers.
+pub fn marked_line(messages: &[Arc<Message>], rows: &[Row], me_id: &str, from: Micros) -> Option<(SharedString, bool)> {
+  let line = receipt_logic::marked_line(&sent_rows(messages, rows, me_id), from)?;
+  Some((rows.get(line.row)?.id.clone(), line.mention))
+}
+
+/// The `messages` as the New line sees them among `rows`. A reply the rows do not show stands for the row of the
+/// message that started its thread, and a message without either for nothing; a line of the conversation itself is
+/// never new.
+fn sent_rows(messages: &[Arc<Message>], rows: &[Row], me_id: &str) -> Vec<receipt_logic::Sent> {
   // A row by its message's id, and the row of a message that started a thread by its topic too.
   let starters = rows.iter().enumerate().filter(|(_, row)| !row.msg.is_thread_reply());
   let at: HashMap<&str, usize> = starters
     .map(|(ix, row)| (row.msg.topic(), ix))
     .chain(rows.iter().enumerate().map(|(ix, row)| (row.msg.id.as_str(), ix)))
     .collect();
-  let sent: Vec<receipt_logic::Sent> = messages
+  messages
     .iter()
     .filter(|msg| !msg.system)
     .filter_map(|msg| {
@@ -308,9 +321,7 @@ pub fn new_line(
         row,
       })
     })
-    .collect();
-  let line = receipt_logic::new_line(&sent, read, marked)?;
-  Some((rows.get(line.row)?.id.clone(), line.mention))
+    .collect()
 }
 
 /// What the New line says: that what follows is new, and when it is so, that it mentions the user.
@@ -449,6 +460,8 @@ pub enum Act {
   Unhover,
   /// The pointer left a toolbar: the conversation checks whether any message is still pointed at.
   Leave,
+  /// Mark the conversation unread from the message on.
+  MarkUnread,
 }
 
 pub type Actor = Rc<dyn Fn(Act, &Arc<Message>, &mut Window, &mut App)>;
@@ -1245,7 +1258,7 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
     );
   }
 
-  let (core, own, target) = (ctx.core.clone(), row.own, msg.clone());
+  let (core, own, target, actor) = (ctx.core.clone(), row.own, msg.clone(), ctx.act.clone());
   tools.child(
     tool(id(PART_MORE), Icon::More).on_mouse_down(MouseButton::Left, move |event, window, cx| {
       // First, as Google Chat lists it after its own quote entry. Any message can go to another conversation: one of a
@@ -1264,6 +1277,10 @@ fn toolbar(row: &Row, ctx: &MsgCtx) -> Div {
         }));
       }
       if !target.pending {
+        let (actor, msg) = (actor.clone(), target.clone());
+        items.push(MenuItem::new("Mark as unread", move |window, cx| {
+          actor(Act::MarkUnread, &msg, window, cx)
+        }));
         let (core, msg) = (core.clone(), target.clone());
         let label = if msg.starred { "Unstar" } else { "Star" };
         items.push(MenuItem::new(label, move |_, _| {

@@ -790,7 +790,7 @@ fn conversation_actions_change_the_list() {
   let group = release();
   demo.handle(Command::SetPinned { group: group.clone(), pinned: true });
   demo.handle(Command::SetMuted { group: group.clone(), muted: true });
-  demo.handle(Command::MarkUnread(group.clone()));
+  demo.handle(Command::MarkUnread { group: group.clone(), from: None });
   let held = demo.groups.get(&group).unwrap();
   assert!(held.pinned && held.muted && held.unread);
   assert!(drain(&events).iter().any(|event| matches!(
@@ -800,7 +800,7 @@ fn conversation_actions_change_the_list() {
   demo.handle(Command::MarkRead(group.clone()));
   assert!(!demo.groups.get(&group).unwrap().unread);
   drain(&events);
-  demo.handle(Command::MarkUnread(group.clone()));
+  demo.handle(Command::MarkUnread { group: group.clone(), from: None });
   demo.handle(Command::SetHidden { group: group.clone(), hidden: true });
   let held = demo.groups.get(&group).expect("a hidden conversation stays in the world");
   assert!(held.hidden && !held.unread);
@@ -864,12 +864,62 @@ fn a_mention_marks_an_unread_conversation_until_it_is_read() {
   assert_eq!(mark(&demo), (true, true), "a later message keeps the earlier mention");
   demo.upsert(&message("m3", 3, false, ME), None);
   assert_eq!(mark(&demo), (false, false), "the user's own message reads the conversation");
-  demo.handle(Command::MarkUnread(group.clone()));
+  demo.handle(Command::MarkUnread { group: group.clone(), from: None });
   assert_eq!(mark(&demo), (true, true), "the mention past the read cursor is held");
   demo.handle(Command::MarkRead(group.clone()));
   assert_eq!(mark(&demo), (false, false), "read clears it");
-  demo.handle(Command::MarkUnread(group.clone()));
+  demo.handle(Command::MarkUnread { group: group.clone(), from: None });
   assert_eq!(mark(&demo), (true, false), "marked unread by hand, with the mention read");
+}
+
+#[test]
+fn marking_unread_from_a_message_makes_it_and_what_follows_new() {
+  let (events, _received) = flume::unbounded();
+  let mut demo = Demo::new(events, super::now_micros() - 3_600_000_000);
+  let group = release();
+  let start = super::now_micros() - 1_000;
+  let base = demo.messages(&group).last().unwrap().clone();
+  assert_ne!(base.sender_id, ME);
+  let message = |id: &str, step: i64, mention: bool| {
+    let mut message = (*base).clone();
+    message.id = id.into();
+    message.topic_id = id.into();
+    message.time = start + step;
+    message.spans = if mention {
+      vec![crate::model::Span {
+        range: 0..0,
+        kind: SpanKind::Mention(ME.into()),
+      }]
+    } else {
+      Vec::new()
+    };
+    std::sync::Arc::new(message)
+  };
+  let (first, second) = (message("m1", 1, true), message("m2", 2, false));
+  demo.upsert(&first, None);
+  demo.upsert(&second, None);
+  demo.handle(Command::MarkRead(group.clone()));
+  let state = |demo: &Demo| {
+    let held = &demo.groups[&group];
+    (held.unread, held.mentioned, held.last_read_time)
+  };
+  demo.handle(Command::MarkUnread {
+    group: group.clone(),
+    from: Some(second.time),
+  });
+  assert_eq!(
+    state(&demo),
+    (true, false, second.time - 1),
+    "new from the later message, the mention before it read"
+  );
+  demo.handle(Command::MarkUnread {
+    group: group.clone(),
+    from: Some(first.time),
+  });
+  assert_eq!(state(&demo), (true, true, first.time - 1), "new from the mention");
+  demo.handle(Command::MarkRead(group.clone()));
+  let (unread, mentioned, read) = state(&demo);
+  assert!(!unread && !mentioned && read > second.time, "read clears the mark");
 }
 
 #[test]

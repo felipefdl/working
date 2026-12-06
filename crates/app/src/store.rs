@@ -942,7 +942,8 @@ impl Store {
             let new_incoming = view.update(cx, |view, cx| {
               view.set_history(messages, reached_start, reached_end, prepended, focus, window, cx)
             });
-            if new_incoming && reached_end && window.is_window_active() {
+            // A mark the user made here holds while they stay, whatever comes.
+            if new_incoming && reached_end && window.is_window_active() && !view.read(cx).marked_unread() {
               self.core.send(Command::MarkRead(group));
             }
           }
@@ -1538,7 +1539,8 @@ impl Store {
         );
       });
       let mine = self.me.as_ref().is_some_and(|me| me.id == message.sender_id);
-      if !mine && !message.pending && existing.is_none() && window.is_window_active() {
+      let marked = view.read(cx).marked_unread();
+      if !mine && !message.pending && existing.is_none() && window.is_window_active() && !marked {
         self.core.send(Command::MarkRead(group));
       }
     }

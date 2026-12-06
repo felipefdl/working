@@ -250,7 +250,7 @@ impl History {
 /// Settles `Group::mentioned` after `group` changed: it holds only while the conversation is unread. A held history
 /// that is loaded and reaches back past the read cursor decides it alone: a message from someone else, newer than
 /// `last_read_time`, that mentions `me`. Short of that, `known` (what the stream told, with the read cursor where it
-/// was) stays, and a held message can only add to it.
+/// was or moved back) stays, and a held message can only add to it.
 fn settle_mention(group: &mut Group, known: bool, history: Option<&History>, me: &str) {
   let read = group.last_read_time;
   group.mentioned = group.unread
@@ -931,11 +931,12 @@ impl Engine {
       .values()
       .filter_map(|item| convert::group(item, me_id, &state.users, &state.sidebar))
       .map(|mut group| {
-        // The list carries no mention: the held history decides it, else the earlier flag while the cursor stays.
+        // The list carries no mention: the held history decides it, else the earlier flag while the cursor does not
+        // move on.
         let known = state
           .groups
           .get(&group.id)
-          .is_some_and(|held| held.mentioned && held.last_read_time == group.last_read_time);
+          .is_some_and(|held| held.mentioned && held.last_read_time >= group.last_read_time);
         let history = state.histories.get(&group.id);
         settle_mention(&mut group, known, history, me_id);
         (group.id.clone(), group)
@@ -1997,21 +1998,26 @@ impl Engine {
           engine.report(result.map(|_| ()));
         });
       },
-      Command::MarkUnread(group) => {
+      Command::MarkUnread { group, from } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the conversation was not marked unread.".into()));
         }
         let Some(before) = self.group(&group) else {
           return;
         };
-        let time = before.snippet.as_ref().map_or(before.sort_time, |snippet| snippet.time);
+        let time = from.unwrap_or_else(|| before.snippet.as_ref().map_or(before.sort_time, |snippet| snippet.time));
         let marked = self.marked_unread(&group);
         self.set_marked_unread(&group, time);
-        self.update_group(&group, |group| group.unread = true);
+        self.update_group(&group, |group| {
+          group.unread = true;
+          group.last_read_time = convert::marked_cursor(group.last_read_time, time);
+        });
         tokio::spawn(async move {
           let result = engine.set_mark_as_unread(&group, time).await;
           if result.is_err() {
             engine.set_marked_unread(&group, marked);
+            // The cursor goes back first, then the mark as it was, which a cursor moving on would drop.
+            engine.update_group(&group, |group| group.last_read_time = before.last_read_time);
             engine.update_group(&group, |group| {
               group.unread = before.unread;
               group.mentioned = before.mentioned;
@@ -2277,8 +2283,8 @@ impl Engine {
     if group.hidden || group.blocked {
       group.unread = false;
     }
-    // A mark known from the stream holds only while the read cursor stays where it was.
-    let known = group.mentioned && group.last_read_time == before.last_read_time;
+    // A mark known from the stream holds only while the read cursor does not move on: moving it back can only add.
+    let known = group.mentioned && group.last_read_time <= before.last_read_time;
     settle_mention(group, known, state.histories.get(id), &me);
     if *group == before {
       return false;
@@ -3428,7 +3434,8 @@ impl Engine {
         let marked_unread = mark.unwrap_or(0) > 0;
         let me = me.as_str();
         self.update_group(&group, |group| {
-          group.last_read_time = group.last_read_time.max(read_time.unwrap_or(0));
+          let read = group.last_read_time.max(read_time.unwrap_or(0));
+          group.last_read_time = convert::marked_cursor(read, mark.unwrap_or(0));
           let newer = group
             .snippet
             .as_ref()
@@ -3449,7 +3456,10 @@ impl Engine {
             self.set_marked_unread(&group, time);
           }
           if time != Some(0) {
-            self.update_group(&group, |group| group.unread = true);
+            self.update_group(&group, |group| {
+              group.unread = true;
+              group.last_read_time = convert::marked_cursor(group.last_read_time, time.unwrap_or(0));
+            });
           }
         }
       }

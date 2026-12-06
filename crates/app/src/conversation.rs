@@ -497,6 +497,9 @@ pub struct ConversationView {
   threads_seen: HashMap<String, Micros>,
   /// The main list's New line is still to be placed: the messages it is placed among have not all come.
   placing_new_line: bool,
+  /// The user marked the conversation unread here, from the message sent at this time: the New line sits above it,
+  /// and nothing marks the conversation read on its own until the user writes in it.
+  marked: Option<Micros>,
   rewrite_task: Option<Task<()>>,
   /// Which composer is being rewritten: `Some(false)` main, `Some(true)` thread.
   rewriting: Option<bool>,
@@ -663,6 +666,7 @@ impl ConversationView {
       caught_up,
       threads_seen: HashMap::new(),
       placing_new_line: read_at_open.is_some(),
+      marked: None,
       rewrite_task: None,
       rewriting: None,
       rewrite_error: None,
@@ -837,13 +841,50 @@ impl ConversationView {
     });
   }
 
-  /// Takes the New line off both lists: the user wrote, so everything before is read.
+  /// Takes the New line and the user's own mark off both lists: the user wrote, so everything before is read.
   fn clear_new_line(&mut self, cx: &mut Context<Self>) {
     self.read_at_open = None;
     self.placing_new_line = false;
+    self.marked = None;
     for view in self.lists() {
       view.update(cx, |list, cx| list.set_new_line(None, cx));
     }
+  }
+
+  /// Whether the user marked the conversation unread here: until they write in it, the store marks it read on no
+  /// incoming message.
+  pub const fn marked_unread(&self) -> bool {
+    self.marked.is_some()
+  }
+
+  /// Marks the conversation unread from the message sent at `from`, or from the newest message when None, and shows
+  /// it at once: the New line goes above that message (the newest of someone else) in both lists, and thread replies
+  /// sent from then on count as new.
+  pub fn mark_unread(&mut self, from: Option<Micros>, cx: &mut Context<Self>) {
+    self.command(Command::MarkUnread { group: self.group.id.clone(), from });
+    let newest = || {
+      let me_id = self.me_id.as_str();
+      self
+        .messages
+        .iter()
+        .filter(|msg| !msg.system && !msg.pending && msg.sender_id != me_id)
+        .map(|msg| msg.time)
+        .max()
+    };
+    let Some(from) = from.or_else(newest) else {
+      return;
+    };
+    self.marked = Some(from);
+    self.read_at_open = Some(from - 1);
+    self.placing_new_line = false;
+    self.rebuild_main(0, cx);
+    for view in self.lists() {
+      view.update(cx, |list, cx| {
+        let line = message::marked_line(&self.messages, &list.rows, &self.me_id, from);
+        list.set_new_line(line, cx);
+      });
+    }
+    cx.notify();
   }
 
   /// Hands what the rows show besides their messages (`Marks`) to both lists.
@@ -1446,6 +1487,7 @@ impl ConversationView {
         });
       },
       Act::Leave => return self.pointer_left(window, cx),
+      Act::MarkUnread => self.mark_unread(Some(message.time), cx),
       Act::Thread => self.open_thread(message.topic(), window, cx),
       Act::Origin => {
         let Some(origin) = message.quote.as_ref().and_then(|quote| quote.origin.clone()) else {
@@ -1633,9 +1675,12 @@ impl ConversationView {
       let mut list = MessageList::new(rows, parts, None, false, cx);
       list.readers = Readers::place(&list.rows, &receipts);
       // The thread's own New line, placed as the main list's is, and the panel opens on it.
-      let line = self
-        .read_at_open
-        .and_then(|read| message::new_line(&self.messages, &list.rows, &self.me_id, read, false));
+      let line = match self.marked {
+        Some(from) => message::marked_line(&self.messages, &list.rows, &self.me_id, from),
+        None => self
+          .read_at_open
+          .and_then(|read| message::new_line(&self.messages, &list.rows, &self.me_id, read, false)),
+      };
       list.set_new_line(line, cx);
       if let Some(ix) = list.new_line_row() {
         list.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
@@ -1742,9 +1787,24 @@ impl ConversationView {
     cx.notify();
   }
 
-  /// The user sent a message: writing is having read, so the New line goes and thread replies count as new only past
-  /// now.
+  /// The user sent a message: writing is having read, so a mark the user made here is taken back with the
+  /// conversation marked read.
   fn sent(&mut self, cx: &mut Context<Self>) {
+    if self.marked.is_some() {
+      self.command(Command::MarkRead(self.group.id.clone()));
+    }
+    self.read_all(cx);
+  }
+
+  /// Marks the conversation read, as the user asked from its menu while it is open.
+  pub fn mark_read(&mut self, cx: &mut Context<Self>) {
+    self.command(Command::MarkRead(self.group.id.clone()));
+    self.read_all(cx);
+    cx.notify();
+  }
+
+  /// The user has read everything here: the New line and their mark go, and thread replies count as new only past now.
+  fn read_all(&mut self, cx: &mut Context<Self>) {
     self.clear_new_line(cx);
     self.caught_up = crate::calendar_layout::now_micros();
     self.rebuild_main(0, cx);

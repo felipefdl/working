@@ -101,6 +101,18 @@ pub fn new_line(sent: &[Sent], read: Micros, marked: bool) -> Option<NewLine> {
   Some(NewLine { row: newest.row, mention: newest.mention })
 }
 
+/// The line of a conversation the user marked unread from the message sent at `from`: above the first row, in the
+/// order the list shows them, that stands for a message sent then or later, whoever sent it, since the mark says
+/// where new begins. None when no message here is that recent.
+pub fn marked_line(sent: &[Sent], from: Micros) -> Option<NewLine> {
+  let mut marked = sent.iter().filter(|message| message.time >= from);
+  let row = marked.clone().map(|message| message.row).min()?;
+  Some(NewLine {
+    row,
+    mention: marked.any(|message| !message.own && message.mention),
+  })
+}
+
 /// A thread reply as the count of new replies sees it.
 pub struct Reply {
   pub time: Micros,
@@ -122,7 +134,7 @@ pub fn new_replies(replies: impl Iterator<Item = Reply> + Clone, seen: Micros) -
 
 #[cfg(test)]
 mod tests {
-  use super::{MAX_SHOWN, NewLine, Reply, Sent, new_line, new_replies, place, read_by, shown};
+  use super::{MAX_SHOWN, NewLine, Reply, Sent, marked_line, new_line, new_replies, place, read_by, shown};
 
   /// The places `place` answers, as `(message, readers)` pairs.
   fn placed(times: &[i64], read_times: &[i64]) -> Vec<(usize, Vec<usize>)> {
@@ -147,6 +159,41 @@ mod tests {
     assert_eq!(new_line(&sent, 0, false), Some(NewLine { row: 0, mention: false }));
     assert_eq!(new_line(&sent, 30, false), None);
     assert_eq!(new_line(&[], 0, true), None);
+  }
+
+  #[test]
+  fn a_mark_puts_the_line_above_the_marked_message_whoever_wrote_after_it() {
+    // The user's own reply at 30 does not move a mark made at 20.
+    let sent = [theirs(10, 0), theirs(20, 1), mine(30, 2), theirs(40, 3)];
+    assert_eq!(marked_line(&sent, 20), Some(NewLine { row: 1, mention: false }));
+    // A mark on the user's own message counts it as new too.
+    assert_eq!(marked_line(&sent, 30), Some(NewLine { row: 2, mention: false }));
+    assert_eq!(marked_line(&sent, 50), None);
+  }
+
+  #[test]
+  fn a_marked_reply_stands_for_its_threads_row_and_only_others_mention() {
+    // A reply at 40 in the thread of row 0, shown in the main list by that row.
+    let mention = Sent {
+      time: 40,
+      own: false,
+      mention: true,
+      row: 0,
+    };
+    let own_mention = || Sent {
+      time: 30,
+      own: true,
+      mention: true,
+      row: 2,
+    };
+    assert_eq!(
+      marked_line(&[theirs(10, 0), theirs(20, 1), own_mention(), mention], 25),
+      Some(NewLine { row: 0, mention: true })
+    );
+    assert_eq!(
+      marked_line(&[theirs(10, 0), own_mention()], 25),
+      Some(NewLine { row: 2, mention: false })
+    );
   }
 
   #[test]

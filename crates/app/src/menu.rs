@@ -217,11 +217,7 @@ fn state_items(store: &Store, group: &Group) -> Vec<MenuItem> {
   let core = &store.core;
   let id = &group.id;
   let mut items = vec![
-    if group.unread {
-      send(core, "Mark as read", Command::MarkRead(id.clone()))
-    } else {
-      send(core, "Mark as unread", Command::MarkUnread(id.clone()))
-    },
+    read_mark(store, group),
     send(
       core,
       if group.pinned { "Unpin" } else { "Pin" },
@@ -318,6 +314,27 @@ pub fn place_menu(handle: &Entity<Store>, place: Place) -> impl Fn(&MouseDownEve
 fn send(core: &Core, label: impl Into<SharedString>, command: Command) -> MenuItem {
   let core = core.clone();
   MenuItem::new(label, move |_, _| core.send(command.clone()))
+}
+
+/// Mark as read or, from the newest message, Mark as unread. On the open conversation they go through its view, which
+/// shows the mark at once and keeps it while the user stays (`ConversationView::mark_unread`), and drops it when read.
+fn read_mark(store: &Store, group: &Group) -> MenuItem {
+  let id = &group.id;
+  let open = store.conv.clone().filter(|_| store.is_open(id));
+  match (open, group.unread) {
+    (Some(view), true) => MenuItem::new("Mark as read", move |_, cx| {
+      view.update(cx, crate::conversation::ConversationView::mark_read)
+    }),
+    (Some(view), false) => MenuItem::new("Mark as unread", move |_, cx| {
+      view.update(cx, |view, cx| view.mark_unread(None, cx))
+    }),
+    (None, true) => send(&store.core, "Mark as read", Command::MarkRead(id.clone())),
+    (None, false) => send(
+      &store.core,
+      "Mark as unread",
+      Command::MarkUnread { group: id.clone(), from: None },
+    ),
+  }
 }
 
 /// A choice that asks first, saying `question` at `at`, and sends `command` once confirmed.

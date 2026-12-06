@@ -118,6 +118,12 @@ pub fn section_key(item: &proto::WorldItemLite) -> Option<&str> {
     .find_map(|label| label.label_secondary_key.as_deref())
 }
 
+/// The read cursor of a conversation read up to `read` and marked unread at `mark` (0 for no mark): just before the
+/// marked message when that is earlier.
+pub fn marked_cursor(read: crate::model::Micros, mark: crate::model::Micros) -> crate::model::Micros {
+  if mark > 0 { read.min(mark - 1) } else { read }
+}
+
 pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Roster]) -> Option<Group> {
   use proto::SharedAttributeCheckerGroupType as Type;
   let id = group_id(item.group_id.as_ref()?)?;
@@ -188,12 +194,14 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
     .and_then(|info| info.emoji.as_ref())
     .and_then(|emoji| emoji.unicode.clone());
   let state = item.read_state.as_ref();
-  let last_read_time = state.and_then(|state| state.last_read_time).unwrap_or(0);
+  // A "Mark as unread" mark makes everything sent at or after its time new again.
+  let mark = state.and_then(|state| state.mark_as_unread_timestamp_usec).unwrap_or(0);
+  let last_read_time = marked_cursor(state.and_then(|state| state.last_read_time).unwrap_or(0), mark);
   let sort_time = item.sort_timestamp.unwrap_or(0);
   let snippet = item.message.as_ref().and_then(|message| snippet(message, users));
   let hidden = state.and_then(|state| state.hide_timestamp).unwrap_or(0) != 0;
   let blocked = state.and_then(|state| state.blocked).unwrap_or(false);
-  let marked_unread = state.and_then(|state| state.mark_as_unread_timestamp_usec).unwrap_or(0) > 0;
+  let marked_unread = mark > 0;
   let counted_unread = state.and_then(|state| state.unread_message_count).unwrap_or(0) > 0;
   let newer = match &snippet {
     Some(snippet) => snippet.time > last_read_time && snippet.sender_id != me,
@@ -1353,6 +1361,23 @@ mod tests {
     };
     assert!(role(proto::MembershipRole::RoleOwner));
     assert!(!role(proto::MembershipRole::RoleMember));
+  }
+
+  #[test]
+  fn a_mark_as_unread_moves_the_read_cursor_before_the_marked_message() {
+    let users = Users::default();
+    let cursor = |mark: i64| {
+      let item = space_item(proto::GroupReadState {
+        last_read_time: Some(500),
+        mark_as_unread_timestamp_usec: Some(mark),
+        ..Default::default()
+      });
+      let shown = group(&item, "me", &users, &[]).expect("listed");
+      (shown.last_read_time, shown.unread)
+    };
+    assert_eq!(cursor(300), (299, true), "marked from an earlier message");
+    assert_eq!(cursor(900), (500, true), "a mark past the cursor leaves it");
+    assert_eq!(cursor(0), (500, false), "no mark");
   }
 
   #[test]
