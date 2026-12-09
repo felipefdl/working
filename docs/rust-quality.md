@@ -103,13 +103,13 @@ opt-level = 2
 debug = false
 
 # GPUI's layout and text pipeline is unusable at opt-level 0 even in dev.
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui-fast]
 opt-level = 3
 
-[profile.dev.package.gpui-pre-platform]
+[profile.dev.package.gpui-fast-platform]
 opt-level = 3
 
-[profile.dev.package.gpui-pre-macros]
+[profile.dev.package.gpui-fast-macros]
 opt-level = 3
 
 # Full debug info on demand: `cargo build --profile debugging`.

@@ -1515,14 +1515,19 @@ pub fn open(url: &str, cx: &mut App) {
     ..Default::default()
   };
   chrome::set_title_bar(&mut options, "Meeting", TOP_BAR_HEIGHT);
-  match open_window(options, cx, move |window, cx| cx.new(|cx| CallView::new(&url, window, cx))) {
-    Ok((window, view)) => {
-      let calls = cx.default_global::<Calls>();
-      calls.0.retain(|(_, call)| call.upgrade().is_some());
-      calls.0.push((window, view.downgrade()));
-    },
-    Err(_) => cx.open_url(&fallback),
-  }
+  let opening = open_window(options, cx, move |window, cx| cx.new(|cx| CallView::new(&url, window, cx)));
+  cx.spawn(async move |cx| {
+    let opened = opening.await;
+    cx.update(|cx| match opened {
+      Ok((window, view)) => {
+        let calls = cx.default_global::<Calls>();
+        calls.0.retain(|(_, call)| call.upgrade().is_some());
+        calls.0.push((window, view.downgrade()));
+      },
+      Err(_) => cx.open_url(&fallback),
+    });
+  })
+  .detach();
 }
 
 /// Asks before closing `window` when it is a call window in a call, and closes it on Leave. Says whether it asked:

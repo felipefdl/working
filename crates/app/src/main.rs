@@ -154,11 +154,17 @@ impl MainWindow {
 /// What it takes to bring the main window back: the window itself, and what a new one is made from.
 #[cfg(target_os = "macos")]
 struct Main {
-  /// Empty once the window is closed, which leaves the app running.
+  /// Empty once the window is closed, which leaves the app running, and while it opens.
   open: Option<MainWindow>,
+  /// What runs on the main window once it has opened: `Some` only while it opens.
+  waiting: Option<Vec<OnMain>>,
   core: Core,
   store: Entity<Store>,
 }
+
+/// Something to do with the main window once it is open.
+#[cfg(target_os = "macos")]
+type OnMain = Box<dyn FnOnce(&MainWindow, &mut App)>;
 
 #[cfg(target_os = "macos")]
 impl Global for Main {}
@@ -167,7 +173,8 @@ impl Global for Main {}
 impl Main {
   /// Whether the app is running with its main window closed, as it does while a call window stays open.
   fn closed(cx: &App) -> bool {
-    cx.try_global::<Self>().is_some_and(|main| main.open.is_none())
+    cx.try_global::<Self>()
+      .is_some_and(|main| main.open.is_none() && main.waiting.is_none())
   }
 
   /// The main window was closed, if `closed` is its id: observers of `Main` hear of it.
@@ -180,30 +187,53 @@ impl Main {
       cx.global_mut::<Self>().open = None;
     }
   }
+
+  /// The main window has opened: it is kept, and what waited for it runs on it, in order.
+  fn opened(open: &MainWindow, cx: &mut App) {
+    let main = cx.global_mut::<Self>();
+    main.open = Some(open.clone());
+    for run in main.waiting.take().into_iter().flatten() {
+      run(open, cx);
+    }
+  }
+
+  /// Runs `run` on the main window: at once when it is open, once it has opened otherwise, opening it again first
+  /// when it was closed.
+  fn with(cx: &mut App, run: impl FnOnce(&MainWindow, &mut App) + 'static) {
+    let Some(main) = cx.try_global::<Self>() else {
+      return;
+    };
+    if let Some(open) = main.open.clone() {
+      run(&open, cx);
+      return;
+    }
+    let main = cx.global_mut::<Self>();
+    if let Some(waiting) = &mut main.waiting {
+      waiting.push(Box::new(run));
+      return;
+    }
+    main.waiting = Some(vec![Box::new(run)]);
+    let (core, store) = (main.core.clone(), main.store.clone());
+    open_main(core, store, cx, |open, cx| Self::opened(&open, cx));
+  }
 }
 
 /// A click on the Dock icon, Working in the Window menu, or the button of a call window: the main window comes
 /// forward, or opens again after it was closed.
 #[cfg(target_os = "macos")]
 fn reopen(cx: &mut App) {
-  let Some(main) = cx.try_global::<Main>() else {
-    return;
-  };
-  let (open, core, store) = (
-    main.open.as_ref().map(|open| open.window),
-    main.core.clone(),
-    main.store.clone(),
-  );
-  if let Some(window) = open {
-    let _ = window.update(cx, |_, window, _| window.activate_window());
-  } else {
-    let open = open_main(core.clone(), store.clone(), cx);
-    // The new window shows what the closed one did.
+  let closed = Main::closed(cx);
+  Main::with(cx, move |open, cx| {
+    let store = cx.global::<Main>().store.clone();
     let _ = open.window.update(cx, |_, window, cx| {
-      store.update(cx, |store, cx| store.show_again(window, cx));
+      if closed {
+        // The new window shows what the closed one did.
+        store.update(cx, |store, cx| store.show_again(window, cx));
+      } else {
+        window.activate_window();
+      }
     });
-    cx.set_global(Main { open: Some(open), core, store });
-  }
+  });
   cx.activate(true);
 }
 
@@ -214,9 +244,9 @@ fn reopen(cx: &mut App) {
 fn on_main(cx: &mut App, run: root::MenuCommand) {
   cx.defer(move |cx| {
     reopen(cx);
-    if let Some(open) = cx.try_global::<Main>().and_then(|main| main.open.clone()) {
+    Main::with(cx, move |open, cx| {
       open.update(cx, move |root, window, cx| root.run_menu_command(run, window, cx));
-    }
+    });
   });
 }
 
@@ -330,16 +360,22 @@ fn main() {
     })
     .detach();
     #[cfg(target_os = "macos")]
-    let main_window = {
-      let open = open_main(core.clone(), store.clone(), cx);
-      cx.set_global(Main { open: Some(open.clone()), core, store });
+    {
+      cx.set_global(Main {
+        open: None,
+        waiting: Some(Vec::new()),
+        core: core.clone(),
+        store: store.clone(),
+      });
       cx.on_window_closed(|cx, closed| Main::on_closed(closed, cx)).detach();
-      open
-    };
+      open_main(core, store, cx, move |open, cx| {
+        Main::opened(&open, cx);
+        started(&open, whats_new, cx);
+      });
+    }
     // Only macOS brings a closed main window back (from the Dock): elsewhere closing it quits.
     #[cfg(not(target_os = "macos"))]
-    let main_window = {
-      let open = open_main(core, store, cx);
+    open_main(core, store, cx, move |open, cx| {
       let id = open.window.window_id();
       cx.on_window_closed(move |cx, closed| {
         if closed == id {
@@ -347,32 +383,40 @@ fn main() {
         }
       })
       .detach();
-      open
-    };
-    // The first run after an update shows what changed, once.
-    if whats_new {
-      main_window.update(cx, RootView::open_whats_new);
-    }
-    // `Working https://meet.google.com/<code>` also opens that meeting.
-    if let Some(url) = std::env::args()
-      .nth(1)
-      .filter(|arg| arg.starts_with("https://meet.google.com/"))
-    {
-      call::open(&url, cx);
-    }
+      started(&open, whats_new, cx);
+    });
     cx.activate(true);
   });
 }
 
-fn open_main(core: Core, store: Entity<Store>, cx: &mut App) -> MainWindow {
+/// What follows the first opening of the main window.
+fn started(open: &MainWindow, whats_new: bool, cx: &mut App) {
+  // The first run after an update shows what changed, once.
+  if whats_new {
+    open.update(cx, RootView::open_whats_new);
+  }
+  // `Working https://meet.google.com/<code>` also opens that meeting.
+  if let Some(url) = std::env::args()
+    .nth(1)
+    .filter(|arg| arg.starts_with("https://meet.google.com/"))
+  {
+    call::open(&url, cx);
+  }
+}
+
+/// Opens the main window, then runs `then` on it. Windows open asynchronously; the app exits when this one cannot.
+fn open_main(core: Core, store: Entity<Store>, cx: &mut App, then: impl FnOnce(MainWindow, &mut App) + 'static) {
   let mut options = TitleBar::window_options();
   chrome::set_title_bar(&mut options, "Working", TOP_BAR_HEIGHT);
   options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx)));
   options.window_min_size = Some(size(px(800.), px(500.)));
-  let (window, root) = open_window(options, cx, |window, cx| cx.new(|cx| RootView::new(core, store, window, cx)))
-    .unwrap_or_else(|_| {
+  let opening = open_window(options, cx, |window, cx| cx.new(|cx| RootView::new(core, store, window, cx)));
+  cx.spawn(async move |cx| {
+    let Ok((window, root)) = opening.await else {
       tracing::error!("failed to open the main window");
       std::process::exit(1);
-    });
-  MainWindow { window, root: root.downgrade() }
+    };
+    cx.update(|cx| then(MainWindow { window, root: root.downgrade() }, cx));
+  })
+  .detach();
 }

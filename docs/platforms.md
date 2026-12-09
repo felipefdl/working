@@ -38,7 +38,7 @@ Notifications for messages, new mail, and event reminders go to the desktop's no
 
 ### Emoji
 
-Working draws emoji with its own copy of Google's Noto Color Emoji on every distribution. GPUI's Linux text stack cannot draw the COLRv1 color emoji font some distributions install (Fedora's `Noto-COLRv1.ttf`), so emoji would otherwise be blank there ([zed#42255](https://github.com/zed-industries/zed/issues/42255), [swash#21](https://github.com/dfrg/swash/issues/21)). The system emoji font is not used and does not need replacing.
+Working draws emoji with its own copy of Google's Noto Color Emoji on every distribution, so they look the same everywhere, and an emoji your interface font also has, such as `❤️`, still shows in color in messages. The system emoji font is not used and does not need replacing.
 
 ### Known limits
 
