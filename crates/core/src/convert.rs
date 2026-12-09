@@ -577,7 +577,8 @@ pub fn chip_annotations(text: &str, chips: &[Chip]) -> Vec<proto::Annotation> {
 /// The annotations that carry the formatting and the links of an outgoing message, at UTF-16 offsets: the mirror of
 /// `annotations`, which reads them. A link (a `[label](url)` the person typed) goes as a `Url` annotation over its
 /// label; an address typed as it is has no span and goes as plain text. Mentions are left out: `chip_annotations`
-/// marks them. Items on neighboring lines also get the list that wraps them, as on a message that was received.
+/// marks them. Items on neighboring lines also get the list that wraps them, as on a message that was received. A
+/// code block goes with the line break that ends it when text follows, as Google Chat's own clients send it.
 pub fn format_annotations(text: &str, spans: &[Span]) -> Vec<proto::Annotation> {
   use proto::format_metadata::FormatType as Format;
   let format = |format: Format| proto::Annotation {
@@ -611,7 +612,13 @@ pub fn format_annotations(text: &str, spans: &[Span]) -> Vec<proto::Annotation> 
       },
       SpanKind::Mention(_) | SpanKind::MentionAll => return None,
     };
-    Some((span.range.clone(), annotation))
+    let range = match span.kind {
+      SpanKind::CodeBlock if text.get(span.range.end..).is_some_and(|rest| rest.starts_with('\n')) => {
+        span.range.start..span.range.end + 1
+      },
+      _ => span.range.clone(),
+    };
+    Some((range, annotation))
   });
   lists
     .chain(formats)
@@ -709,7 +716,13 @@ fn annotations(text: &str, annotations: &[proto::Annotation]) -> (Vec<Span>, Vec
   let mut spans = Vec::new();
   let mut attachments = Vec::new();
   for annotation in annotations {
-    let range = index.range(annotation.start_index.unwrap_or(0), annotation.length.unwrap_or(0));
+    let mut range = index.range(annotation.start_index.unwrap_or(0), annotation.length.unwrap_or(0));
+    // A code block comes with the line break that ends it, which is not code.
+    let block =
+      annotation.format_metadata.as_ref().and_then(|format| format.format_type) == Some(Format::MonospaceBlock as i32);
+    if block && text.get(range.clone()).is_some_and(|covered| covered.ends_with('\n')) {
+      range.end -= 1;
+    }
     let mut span = |kind: SpanKind| {
       if !range.is_empty() {
         spans.push(Span { range: range.clone(), kind });
@@ -1890,6 +1903,22 @@ mod tests {
       wire.iter().map(shape).collect::<Vec<_>>(),
       [(list, 0, 3), (list, 5, 1), (line, 0, 1), (line, 2, 1), (line, 5, 1)]
     );
+  }
+
+  #[test]
+  fn a_code_block_goes_with_the_line_break_that_ends_it() {
+    use proto::format_metadata::FormatType as Format;
+    let block = |range| Span { range, kind: SpanKind::CodeBlock };
+    let sent = |text: &str, span: Span| {
+      let wire = format_annotations(text, std::slice::from_ref(&span));
+      // Read back, the block is the code again.
+      assert_eq!(annotations(text, &wire).0, [span]);
+      wire.iter().map(shape).collect::<Vec<_>>()
+    };
+    let format = Format::MonospaceBlock as i32;
+    assert_eq!(sent("see\nlet a = 1;\nafter", block(4..14)), [(format, 4, 11)]);
+    assert_eq!(sent("see\nlet a = 1;", block(4..14)), [(format, 4, 10)]);
+    assert_eq!(sent("a x b", block(2..3)), [(format, 2, 1)]);
   }
 
   #[test]

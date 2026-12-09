@@ -974,6 +974,16 @@ mod tests {
   }
 
   #[test]
+  fn a_code_block_between_paragraphs_with_marks_around_it() {
+    let typed = "See https://example.com/docs/ssh\n\nIn ~/.ssh/config, before Host *:\n```\nHost example.com\n    \
+                 Port 443\n    ControlPath ~/.ssh/cm-%C\n```\nThen run `ssh -T git@example.com`. The Control* lines \
+                 are optional.";
+    let code = "Host example.com\n    Port 443\n    ControlPath ~/.ssh/cm-%C";
+    let parsed = parse(typed, &[]);
+    assert_eq!(marked(&parsed), [(code, CodeBlock), ("ssh -T git@example.com", Code)]);
+  }
+
+  #[test]
   fn a_fence_around_nothing_stays_as_typed() {
     for typed in ["```", "```x", "x```", "``` ```", "``````", "```\n\n```", "```code``"] {
       check(typed, typed, &[]);
