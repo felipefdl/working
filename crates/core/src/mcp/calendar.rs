@@ -15,16 +15,18 @@ use super::shared::{
   answer, clip, cursor, keep_end, local, loose_count, loose_flag, loose_switch, loose_text, no_arguments, now_line,
   parse, read_only, writes,
 };
+use crate::EVENT_COLORS;
 use crate::engine::Engine;
 use crate::model::{
-  Calendar, CalendarAccess, CalendarEvent, EditScope, EventDraft, EventKind, Micros, Reminder, Rsvp, Visibility,
+  Calendar, CalendarAccess, CalendarEvent, EditScope, EventDraft, EventKind, Micros, Reminder, Repeat, Rsvp, Visibility,
 };
 
 /// The calendar part of the server's instructions.
 pub(super) const INSTRUCTIONS: &str = "Google Calendar: calendar_events lists events in a date range (today and the \
 next 7 days unless asked otherwise), calendar_get_event reads one, and calendar_list names the calendars. Times are \
 written like 2026-11-20T14:30. When the user allowed it, calendar_create_event, calendar_update_event, \
-calendar_delete_event, and calendar_respond change events; guests are emailed only when `notify` is true, and an \
+calendar_delete_event, and calendar_respond change events, with everything Working's event editor sets: kind, \
+repeat, busy or free, visibility, color, and notification; guests are emailed only when `notify` is true, and an \
 event that repeats needs `scope` (\"this\" or \"all\").";
 
 /// The tools that read.
@@ -103,13 +105,20 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
   }
   let scope = json!({ "type": "string", "enum": ["this", "all"], "description": "For an event that repeats: this occurrence alone, or the whole series. Required then." });
   let notify = json!({ "type": "boolean", "description": "Email the guests about it. Default false." });
+  let repeat = |what: &str| json!({ "type": "string", "enum": ["never", "daily", "weekly", "monthly", "yearly", "weekdays"], "description": format!("How it repeats: weekly on the start's weekday, monthly on the start's day of the month, yearly on its date, weekdays Monday to Friday. {what}") });
+  let busy = |what: &str| json!({ "type": "boolean", "description": format!("Show the user as busy (true) or free (false) during it. {what}") });
+  let visibility = json!({ "type": "string", "enum": ["default", "public", "private"], "description": "Who sees its details: as the calendar shares its events (default), everyone who can see the calendar (public), or only its guests (private)." });
+  let color = json!({ "type": "string", "description": "Its color: Lavender, Sage, Grape, Flamingo, Banana, Tangerine, Peacock, Graphite, Blueberry, Basil, or Tomato; \"calendar\" takes the calendar's color." });
+  let reminder = json!({ "anyOf": [{ "type": "integer" }, { "type": "string" }], "description": "Its notification: minutes before the start (0 at the start, 60 an hour, 1440 a day), \"none\", or \"default\" for the calendar's own." });
   tools.extend([
     json!({
       "name": "calendar_create_event",
       "title": "Create an event",
       "description": "Create an event in the user's calendar: a title and a start, and if wanted an end (default an \
-    hour later, or the next day for an all-day event), place, description, guests by email, and a Google Meet link. \
-    Guests are emailed only with notify true. Answers the new event's start and the calendar it went to.",
+    hour later, or the next day for an all-day event), place, description, guests by email, a Google Meet link, how it \
+    repeats, busy or free, visibility, color, and notification. `kind` makes out-of-office or focus time instead: those \
+    are timed, in the user's own calendar, without guests, place, or Meet link. Guests are emailed only with notify \
+    true. Answers the new event's start and the calendar it went to.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -122,6 +131,12 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
           "description": { "type": "string" },
           "guests": { "type": "array", "items": { "type": "string" }, "description": "Guests' emails, such as jpark@example.com." },
           "add_meet": { "type": "boolean", "description": "Give it a Google Meet link. Default false." },
+          "kind": { "type": "string", "enum": ["event", "out_of_office", "focus_time"], "description": "An ordinary event (default); out of office, which declines invitations that overlap it; or focus time, which mutes chat notifications during it." },
+          "repeat": repeat("Default never."),
+          "busy": busy("Default busy, free for an all-day event."),
+          "visibility": visibility,
+          "color": color,
+          "reminder": reminder,
           "notify": notify
         },
         "required": ["title", "start"],
@@ -133,7 +148,8 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
       "name": "calendar_update_event",
       "title": "Change an event",
       "description": "Change an event: pass only what changes. `guests` replaces the guest list (guests already \
-    invited keep their answers). `calendar` moves it to another calendar. An event that repeats needs scope.",
+    invited keep their answers). `calendar` moves it to another calendar. An event that repeats needs scope, and keeps \
+    its repeat rule: `repeat` only makes an event that does not repeat yet repeat. An event's kind stays as it is.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -148,6 +164,11 @@ pub(super) fn list(writable: bool) -> Vec<Value> {
           "guests": { "type": "array", "items": { "type": "string" } },
           "add_meet": { "type": "boolean", "description": "Give it a Google Meet link when it has none." },
           "calendar": { "type": "string", "description": "Move it to this calendar: id or name." },
+          "repeat": repeat("Only for an event that does not repeat yet."),
+          "busy": busy(""),
+          "visibility": visibility,
+          "color": color,
+          "reminder": reminder,
           "scope": scope,
           "notify": notify
         },
@@ -264,8 +285,47 @@ struct CreateArgs {
   guests: Vec<String>,
   #[serde(default, deserialize_with = "loose_flag")]
   add_meet: bool,
+  #[serde(default)]
+  kind: Option<KindArg>,
+  #[serde(default)]
+  repeat: Option<RepeatArg>,
+  #[serde(default, deserialize_with = "loose_switch")]
+  busy: Option<bool>,
+  #[serde(default)]
+  visibility: Option<VisibilityArg>,
+  #[serde(default, deserialize_with = "loose_text")]
+  color: Option<String>,
+  #[serde(default)]
+  reminder: Option<Value>,
   #[serde(default, deserialize_with = "loose_flag")]
   notify: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum KindArg {
+  Event,
+  OutOfOffice,
+  FocusTime,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RepeatArg {
+  Never,
+  Daily,
+  Weekly,
+  Monthly,
+  Yearly,
+  Weekdays,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VisibilityArg {
+  Default,
+  Public,
+  Private,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -298,6 +358,16 @@ struct UpdateArgs {
   add_meet: bool,
   #[serde(default, deserialize_with = "loose_text")]
   calendar: Option<String>,
+  #[serde(default)]
+  repeat: Option<RepeatArg>,
+  #[serde(default, deserialize_with = "loose_switch")]
+  busy: Option<bool>,
+  #[serde(default)]
+  visibility: Option<VisibilityArg>,
+  #[serde(default, deserialize_with = "loose_text")]
+  color: Option<String>,
+  #[serde(default)]
+  reminder: Option<Value>,
   #[serde(default)]
   scope: Option<ScopeArg>,
   #[serde(default, deserialize_with = "loose_flag")]
@@ -415,9 +485,23 @@ fn event_text(event: &CalendarEvent, calendar: Option<&Calendar>, full: bool) ->
     if !event.organizer.is_empty() {
       let _ = writeln!(out, "  Organizer: {}", event.organizer);
     }
+    if !event.link.is_empty() {
+      let _ = writeln!(out, "  In Google Calendar: {}", event.link);
+    }
     if event.series.is_some() {
       out.push_str("  Repeats: yes (changing it needs scope \"this\" or \"all\")\n");
     }
+    if let Some(kind) = kind_text(event.kind) {
+      let _ = writeln!(out, "  Kind: {kind}");
+    }
+    let _ = writeln!(
+      out,
+      "  Shows as: {}  Visibility: {}  Color: {}  Notification: {}",
+      if event.busy { "busy" } else { "free" },
+      visibility_text(event.visibility),
+      color_text(event.color_id),
+      reminder_text(event.reminder)
+    );
     if !event.description.is_empty() {
       let _ = writeln!(out, "  Description:\n{}", event.description);
     }
@@ -490,6 +574,142 @@ fn span(start: &str, end: Option<&str>, all_day: bool) -> Result<(Micros, Micros
     return Err("`end` is before `start`.".into());
   }
   Ok((start, end))
+}
+
+/// Google Calendar's longest notification ahead of an event: four weeks, in minutes.
+const MAX_REMINDER: u32 = 40_320;
+
+/// What answers call a kind of event; `None` for an ordinary one.
+const fn kind_text(kind: EventKind) -> Option<&'static str> {
+  match kind {
+    EventKind::Event => None,
+    EventKind::OutOfOffice => Some("out of office"),
+    EventKind::FocusTime => Some("focus time"),
+    EventKind::WorkingLocation => Some("working location"),
+    EventKind::Birthday => Some("birthday"),
+  }
+}
+
+const fn visibility_text(visibility: Visibility) -> &'static str {
+  match visibility {
+    Visibility::Default => "default",
+    Visibility::Public => "public",
+    Visibility::Private => "private",
+  }
+}
+
+fn color_text(color_id: Option<u8>) -> &'static str {
+  color_id
+    .and_then(|id| EVENT_COLORS.iter().find(|(held, _, _)| *held == id))
+    .map_or("calendar", |(_, name, _)| name)
+}
+
+fn reminder_text(reminder: Reminder) -> String {
+  match reminder {
+    Reminder::Default => "default".into(),
+    Reminder::None => "none".into(),
+    Reminder::Minutes(0) => "at the start".into(),
+    Reminder::Minutes(minutes) => format!("{minutes} minutes before"),
+  }
+}
+
+const fn kind_of(kind: KindArg) -> EventKind {
+  match kind {
+    KindArg::Event => EventKind::Event,
+    KindArg::OutOfOffice => EventKind::OutOfOffice,
+    KindArg::FocusTime => EventKind::FocusTime,
+  }
+}
+
+const fn visibility_of(visibility: VisibilityArg) -> Visibility {
+  match visibility {
+    VisibilityArg::Default => Visibility::Default,
+    VisibilityArg::Public => Visibility::Public,
+    VisibilityArg::Private => Visibility::Private,
+  }
+}
+
+/// The color a model names: one of Google Calendar's event colors by name (any case), or "calendar" for none.
+fn color_of(name: &str) -> Result<Option<u8>, String> {
+  let name = name.trim();
+  if name.eq_ignore_ascii_case("calendar") || name.eq_ignore_ascii_case("default") {
+    return Ok(None);
+  }
+  EVENT_COLORS
+    .iter()
+    .find(|(_, held, _)| held.eq_ignore_ascii_case(name))
+    .map(|(id, _, _)| Some(*id))
+    .ok_or_else(|| {
+      let names: Vec<&str> = EVENT_COLORS.iter().map(|(_, held, _)| *held).collect();
+      format!(
+        "\"{name}\" is not a color. Pass one of {}, or \"calendar\". Nothing was changed.",
+        names.join(", ")
+      )
+    })
+}
+
+/// The notification a model asks for: minutes before the start (a number or its text), "none", or "default".
+fn reminder_of(value: &Value) -> Result<Reminder, String> {
+  let wrong = || {
+    format!(
+      "`reminder` takes minutes before the start, from 0 to {MAX_REMINDER}, \"none\", or \"default\". Nothing was \
+       changed."
+    )
+  };
+  let minutes = match value {
+    Value::Number(number) => number.as_u64().ok_or_else(wrong)?,
+    Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+      "default" => return Ok(Reminder::Default),
+      "none" => return Ok(Reminder::None),
+      number => number.parse::<u64>().map_err(|_| wrong())?,
+    },
+    _ => return Err(wrong()),
+  };
+  u32::try_from(minutes)
+    .ok()
+    .filter(|minutes| *minutes <= MAX_REMINDER)
+    .map(Reminder::Minutes)
+    .ok_or_else(wrong)
+}
+
+/// The repeat rule a save sends, as Working's editor decides it: a new event takes the one asked for (never by
+/// default); an edited one keeps its own (`None`), and only one that does not repeat yet takes a new rule. `repeats`
+/// is `None` for a new event, else whether the edited one repeats.
+fn repeat_of(asked: Option<RepeatArg>, repeats: Option<bool>) -> Result<Option<Repeat>, String> {
+  let rule = asked.map(|asked| match asked {
+    RepeatArg::Never => Repeat::Never,
+    RepeatArg::Daily => Repeat::Daily,
+    RepeatArg::Weekly => Repeat::Weekly,
+    RepeatArg::Monthly => Repeat::Monthly,
+    RepeatArg::Yearly => Repeat::Yearly,
+    RepeatArg::Weekdays => Repeat::Weekdays,
+  });
+  match (repeats, rule) {
+    (None, rule) => Ok(Some(rule.unwrap_or_default())),
+    (Some(_), None | Some(Repeat::Never)) => Ok(None),
+    (Some(false), rule) => Ok(rule),
+    (Some(true), Some(_)) => Err(
+      "This event already repeats, and Working keeps its rule. To change how often it happens, delete the series \
+       (scope \"all\") and create it again. Nothing was changed."
+        .into(),
+    ),
+  }
+}
+
+/// Out-of-office and focus time are timed, without place, guests, or Meet link, as Working's editor makes them.
+/// `given` is each such argument by name, and whether the call set it.
+fn plain_only(kind: EventKind, given: &[(&str, bool)]) -> Result<(), String> {
+  let Some(name) = kind_text(kind) else {
+    return Ok(());
+  };
+  let extra: Vec<&str> = given.iter().filter(|(_, set)| *set).map(|(argument, _)| *argument).collect();
+  if extra.is_empty() {
+    return Ok(());
+  }
+  Err(format!(
+    "An event of kind {name} takes a start and an end only: leave out {}. Nothing was changed.",
+    extra.join(", ")
+  ))
 }
 
 // ---- Tools ----
@@ -586,22 +806,40 @@ async fn calendar_create_event(engine: &Arc<Engine>, arguments: Value) -> Result
     return Err("`title` is empty.".into());
   }
   let calendars = engine.calendar_list().await.map_err(|error| offline(&error))?;
+  let kind = args.kind.map_or(EventKind::Event, kind_of);
+  plain_only(
+    kind,
+    &[
+      ("all_day", args.all_day),
+      ("location", !args.location.trim().is_empty()),
+      ("guests", !args.guests.is_empty()),
+      ("add_meet", args.add_meet),
+    ],
+  )?;
+  let own = calendars.iter().find(|calendar| calendar.primary);
   let calendar = match &args.calendar {
     Some(wanted) => find_calendar(&calendars, wanted)?,
-    None => calendars
-      .iter()
-      .find(|calendar| calendar.primary)
-      .ok_or("The user has no calendar of their own.")?,
+    None => own.ok_or("The user has no calendar of their own.")?,
   };
+  if kind != EventKind::Event && own.is_none_or(|own| own.id != calendar.id) {
+    return Err(
+      "Out of office and focus time go only in the user's own calendar: leave out `calendar`. Nothing \
+                was changed."
+        .into(),
+    );
+  }
   if !calendar.access.can_write() {
     return Err(format!("{} is read only: pick a calendar the user can change.", calendar.name));
   }
   let (start, end) = span(&args.start, args.end.as_deref(), args.all_day)?;
+  let color_id = args.color.as_deref().map(color_of).transpose()?.flatten();
+  let reminder = args.reminder.as_ref().map(reminder_of).transpose()?.unwrap_or_default();
+  let notify = args.notify && !args.guests.is_empty();
   let draft = EventDraft {
     calendar_id: calendar.id.clone(),
     editing: None,
     scope: EditScope::This,
-    kind: EventKind::Event,
+    kind,
     title: title.to_string(),
     start,
     end,
@@ -610,12 +848,12 @@ async fn calendar_create_event(engine: &Arc<Engine>, arguments: Value) -> Result
     description: args.description,
     guests: args.guests,
     add_meet: args.add_meet,
-    repeat: None,
-    busy: true,
-    visibility: Visibility::Default,
-    color_id: None,
-    reminder: Reminder::Default,
-    notify: args.notify,
+    repeat: repeat_of(args.repeat, None)?,
+    busy: args.busy.unwrap_or(!args.all_day),
+    visibility: args.visibility.map_or(Visibility::Default, visibility_of),
+    color_id,
+    reminder,
+    notify,
   };
   engine.calendar_save(&draft).await.map_err(|error| offline(&error))?;
   let mut created = format!(
@@ -667,6 +905,31 @@ async fn calendar_update_event(engine: &Arc<Engine>, arguments: Value) -> Result
   draft.scope = scope_of(&event, args.scope)?;
   draft.notify = args.notify;
   draft.add_meet = args.add_meet;
+  plain_only(
+    event.kind,
+    &[
+      ("all_day", args.all_day == Some(true)),
+      (
+        "location",
+        args.location.as_deref().is_some_and(|location| !location.trim().is_empty()),
+      ),
+      ("guests", args.guests.as_ref().is_some_and(|guests| !guests.is_empty())),
+      ("add_meet", args.add_meet),
+    ],
+  )?;
+  draft.repeat = repeat_of(args.repeat, Some(event.series.is_some()))?;
+  if let Some(busy) = args.busy {
+    draft.busy = busy;
+  }
+  if let Some(visibility) = args.visibility {
+    draft.visibility = visibility_of(visibility);
+  }
+  if let Some(color) = &args.color {
+    draft.color_id = color_of(color)?;
+  }
+  if let Some(reminder) = &args.reminder {
+    draft.reminder = reminder_of(reminder)?;
+  }
   if let Some(title) = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
     draft.title = title.to_string();
   }
@@ -700,6 +963,13 @@ async fn calendar_update_event(engine: &Arc<Engine>, arguments: Value) -> Result
     draft.guests = guests;
   }
   if let Some(wanted) = &args.calendar {
+    if event.kind != EventKind::Event {
+      return Err(
+        "Out of office and focus time stay in the user's own calendar: leave out `calendar`. Nothing was \
+                  changed."
+          .into(),
+      );
+    }
     let calendars = engine.calendar_list().await.map_err(|error| offline(&error))?;
     let calendar = find_calendar(&calendars, wanted)?;
     if !calendar.access.can_write() {
@@ -707,6 +977,7 @@ async fn calendar_update_event(engine: &Arc<Engine>, arguments: Value) -> Result
     }
     draft.calendar_id = calendar.id.clone();
   }
+  draft.notify = draft.notify && !draft.guests.is_empty();
   engine.calendar_save(&draft).await.map_err(|error| offline(&error))?;
   Ok(format!("Changed \"{}\".", draft.title))
 }
@@ -757,8 +1028,13 @@ async fn calendar_respond(engine: &Arc<Engine>, arguments: Value) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
-  use super::{WRITE_TOOLS, find_calendar, list, scope_of, span, when_text};
-  use crate::model::{Calendar, CalendarAccess, CalendarEvent, EditScope};
+  use super::{
+    CreateArgs, RepeatArg, UpdateArgs, WRITE_TOOLS, color_of, find_calendar, list, plain_only, reminder_of, repeat_of,
+    scope_of, span, when_text,
+  };
+  use crate::mcp::shared::parse;
+  use crate::model::{Calendar, CalendarAccess, CalendarEvent, EditScope, EventKind, Reminder, Repeat};
+  use serde_json::json;
 
   fn names(writable: bool) -> Vec<String> {
     list(writable)
@@ -850,5 +1126,67 @@ mod tests {
     timed.start = start;
     timed.end = end;
     assert_eq!(when_text(&timed), "2026-11-20 14:30–15:00");
+  }
+
+  #[test]
+  fn the_editors_options_parse_loosely_and_refuse_what_is_not_there() {
+    let create: CreateArgs = parse(json!({
+      "title": "Focus", "start": "2026-11-20T09:00", "kind": "focus_time", "repeat": "weekdays",
+      "busy": "false", "visibility": "private", "color": "sage", "reminder": "10"
+    }))
+    .unwrap();
+    assert!(matches!(create.kind, Some(super::KindArg::FocusTime)));
+    assert_eq!(create.busy, Some(false));
+    assert!(parse::<CreateArgs>(json!({ "title": "x", "start": "2026-11-20", "kind": "birthday" })).is_err());
+    assert!(parse::<CreateArgs>(json!({ "title": "x", "start": "2026-11-20", "repeat": "hourly" })).is_err());
+    assert!(parse::<UpdateArgs>(json!({ "calendar_id": "c", "event_id": "e", "kind": "event" })).is_err());
+
+    assert_eq!(color_of("Sage"), Ok(Some(2)));
+    assert_eq!(color_of(" tomato "), Ok(Some(11)));
+    assert_eq!(color_of("calendar"), Ok(None));
+    assert!(color_of("Teal").unwrap_err().contains("Nothing was changed"));
+
+    assert_eq!(reminder_of(&json!(30)), Ok(Reminder::Minutes(30)));
+    assert_eq!(reminder_of(&json!("0")), Ok(Reminder::Minutes(0)));
+    assert_eq!(reminder_of(&json!("None")), Ok(Reminder::None));
+    assert_eq!(reminder_of(&json!("default")), Ok(Reminder::Default));
+    assert!(reminder_of(&json!(-5)).is_err());
+    assert!(reminder_of(&json!(40_321)).is_err());
+    assert!(reminder_of(&json!("soon")).is_err());
+  }
+
+  #[test]
+  fn repeat_follows_the_editor() {
+    // A new event repeats as asked, never by default.
+    assert_eq!(repeat_of(None, None), Ok(Some(Repeat::Never)));
+    assert_eq!(repeat_of(Some(RepeatArg::Weekly), None), Ok(Some(Repeat::Weekly)));
+    // An edited event keeps its rule unless it has none yet.
+    assert_eq!(repeat_of(None, Some(true)), Ok(None));
+    assert_eq!(repeat_of(Some(RepeatArg::Never), Some(false)), Ok(None));
+    assert_eq!(repeat_of(Some(RepeatArg::Daily), Some(false)), Ok(Some(Repeat::Daily)));
+    assert!(
+      repeat_of(Some(RepeatArg::Daily), Some(true))
+        .unwrap_err()
+        .contains("Nothing was changed")
+    );
+  }
+
+  #[test]
+  fn out_of_office_and_focus_time_take_no_guests_place_or_meeting() {
+    let given = |all_day, guests| {
+      [
+        ("all_day", all_day),
+        ("location", false),
+        ("guests", guests),
+        ("add_meet", false),
+      ]
+    };
+    assert_eq!(plain_only(EventKind::Event, &given(true, true)), Ok(()));
+    assert_eq!(plain_only(EventKind::FocusTime, &given(false, false)), Ok(()));
+    let refused = plain_only(EventKind::OutOfOffice, &given(true, true)).unwrap_err();
+    assert!(
+      refused.contains("all_day, guests") && refused.contains("Nothing was changed"),
+      "{refused}"
+    );
   }
 }

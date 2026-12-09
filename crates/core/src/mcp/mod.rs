@@ -17,6 +17,8 @@
 
 mod calendar;
 mod chat;
+mod chat_manage;
+mod chat_messages;
 mod mail;
 mod meet;
 mod shared;
@@ -86,7 +88,7 @@ impl Group {
   /// Its tool descriptors under `config`.
   fn tools(self, config: &McpConfig) -> Vec<Value> {
     match self {
-      Self::Chat => chat::list(config.allow_send),
+      Self::Chat => [chat::list(config.allow_send), chat_manage::list(config.allow_send)].concat(),
       Self::Mail => mail::list(config.mail_write),
       Self::Calendar => calendar::list(config.calendar_write),
       Self::Meet => meet::list(),
@@ -96,7 +98,7 @@ impl Group {
   /// It runs a tool of this name (a write tool too, which refuses while its write switch is off).
   fn owns(self, name: &str) -> bool {
     match self {
-      Self::Chat => chat::owns(name),
+      Self::Chat => chat::owns(name) || chat_manage::owns(name),
       Self::Mail => mail::owns(name),
       Self::Calendar => calendar::owns(name),
       Self::Meet => meet::owns(name),
@@ -125,6 +127,10 @@ fn instructions(config: &McpConfig) -> String {
   for group in Group::on_in(config) {
     text.push_str("\n\n");
     text.push_str(group.instructions());
+    if group == Group::Chat {
+      text.push(' ');
+      text.push_str(chat_manage::INSTRUCTIONS);
+    }
   }
   text
 }
@@ -494,6 +500,9 @@ async fn dispatch(context: &Context, method: &str, params: &Value) -> Result<Val
 async fn call(context: &Context, group: Group, name: &str, arguments: Value) -> Option<Value> {
   let engine = &context.engine;
   match group {
+    Group::Chat if chat_manage::owns(name) => {
+      chat_manage::call(engine, context.config.allow_send, name, arguments).await
+    },
     Group::Chat => chat::call(engine, &context.reads, context.config.allow_send, name, arguments).await,
     Group::Mail => mail::call(engine, context.config.mail_write, name, arguments).await,
     Group::Calendar => calendar::call(engine, context.config.calendar_write, name, arguments).await,
@@ -596,7 +605,16 @@ mod tests {
 
     let mut all = config(&Group::ALL);
     let listed = names(&all);
-    assert!(!listed.contains(&"send_message".to_string()));
+    for write in ["send_message", "edit_message", "delete_message", "mark_read", "start_meet"] {
+      assert!(!listed.contains(&write.to_string()), "{write} waits for allow_send");
+    }
+    assert!(listed.contains(&"who_reacted".to_string()));
+    for read in ["conversation_details", "hidden_conversations", "sidebar_sections", "my_status"] {
+      assert!(listed.contains(&read.to_string()), "{read} is always listed");
+    }
+    for write in ["conversation_settings", "block_conversation", "delete_space", "set_my_status"] {
+      assert!(!listed.contains(&write.to_string()), "{write} waits for allow_send");
+    }
     assert!(!listed.contains(&"mail_send".to_string()));
     assert!(!listed.contains(&"calendar_create_event".to_string()));
     // Chat first, then mail, calendar, and Meet.
@@ -612,6 +630,13 @@ mod tests {
     let listed = names(&all);
     for write in [
       "send_message",
+      "edit_message",
+      "react_to_message",
+      "forward_message",
+      "mark_unread",
+      "conversation_settings",
+      "leave_conversation",
+      "set_my_status",
       "mail_send",
       "mail_label",
       "calendar_create_event",

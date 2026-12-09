@@ -23,12 +23,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 
-use super::{Engine, WEB_REQUEST_HEADER, created_group};
+use super::{Engine, Refused, WEB_REQUEST_HEADER, created_group, refuse};
 use crate::convert::{self, ROSTER_CUSTOM, Roster};
-use crate::http::{SignedOut, request_header};
-use crate::model::{Event, GroupKind, SectionId};
+use crate::http::request_header;
+use crate::model::{Event, GroupId, GroupKind, SectionId, SidebarSection};
 use crate::proto;
 
 /// The fields of a roster section an update names in its mask.
@@ -36,7 +36,7 @@ const SORT_ORDER: u32 = 2;
 const NAME: u32 = 3;
 
 /// One of the writes `Event::Sections` follows.
-pub(super) enum SectionWrite {
+pub(crate) enum SectionWrite {
   Create(String),
   Rename { id: String, name: String },
   Delete(String),
@@ -56,6 +56,12 @@ impl SectionWrite {
 }
 
 impl Engine {
+  /// The sidebar's sections as held, in the user's order, as `Event::Sections` lists them.
+  pub(crate) fn sections(&self) -> Vec<SidebarSection> {
+    let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    convert::listed_sections(&state.sidebar)
+  }
+
   /// Publishes the sidebar as held.
   fn emit_sections(&self) {
     let sections = {
@@ -125,39 +131,37 @@ impl Engine {
     });
   }
 
-  /// Runs one section write after the ones before it, then tells the sidebar as the server has it.
+  /// `Command`'s section writes: one after the ones before it, then the sidebar as the server has it, after
+  /// `Event::Error` when the write was refused or failed.
   pub(super) fn write_section(self: &Arc<Self>, write: SectionWrite) {
     let engine = self.clone();
     tokio::spawn(async move {
-      let _turn = engine.section_writes.lock().await;
-      let result = if engine.readonly {
-        Err(Refusal("Read-only mode: the sidebar was not changed.").into())
-      } else {
-        engine.section_request(&write).await
-      };
-      match result {
-        Ok(()) => {},
-        Err(error) => match error.downcast_ref::<Refusal>() {
-          Some(refusal) => return engine.refused(refusal.0),
-          None if error.downcast_ref::<SignedOut>().is_some() => engine.report(Err(error)),
-          None => {
-            tracing::warn!("{} {error:#}", write.failure());
-            engine.emit(Event::Error(write.failure().to_string()));
-          },
-        },
-      }
-      // What the server has after the write, or what is held when it cannot be read.
-      if let Err(error) = engine.read_sidebar().await {
-        tracing::warn!("sidebar read after a section write: {error:#}");
-      }
-      engine.emit_sections();
+      // The error went out as an event already.
+      let _ = engine.change_sections(&write, true).await;
     });
   }
 
-  /// A write refused before any request: its text, and the sidebar unchanged.
-  fn refused(&self, text: &str) {
-    self.emit(Event::Error(text.to_string()));
+  /// Runs one section write after the ones before it, then publishes the sidebar (`Event::Sections`) as the server
+  /// has it after the write, or as held when the write was refused before anything went out. With `report`, a
+  /// refusal or failure also goes out as `Event::Error`, before the `Event::Sections`.
+  pub(crate) async fn change_sections(self: &Arc<Self>, write: &SectionWrite, report: bool) -> Result<()> {
+    let _turn = self.section_writes.lock().await;
+    let mut result = if self.readonly {
+      Err(refuse("Read-only mode: the sidebar was not changed."))
+    } else {
+      self.section_request(write).await
+    };
+    let refused = result.as_ref().is_err_and(anyhow::Error::is::<Refused>);
+    if report && let Err(error) = result {
+      self.report_change(Err(error), write.failure());
+      result = Err(anyhow!(write.failure()));
+    }
+    // What the server has after the write, or what is held when it cannot be read.
+    if !refused && let Err(error) = self.read_sidebar().await {
+      tracing::warn!("sidebar read after a section write: {error:#}");
+    }
     self.emit_sections();
+    result
   }
 
   async fn section_request(&self, write: &SectionWrite) -> Result<()> {
@@ -200,18 +204,20 @@ impl Engine {
         let section = sidebar
           .iter()
           .position(|section| section.section_id().as_ref() == Some(id))
-          .ok_or(Refusal("That section is no longer there."))?;
+          .ok_or_else(|| refuse("That section is no longer there."))?;
         // The listed section it changes places with; the ones the app does not list stay where they are among them.
         let neighbour = if *up {
           sidebar[..section].iter().rev().find(|other| other.section_id().is_some())
         } else {
           sidebar[section + 1..].iter().find(|other| other.section_id().is_some())
         };
-        let neighbour = neighbour.ok_or(Refusal(if *up {
-          "That section is already first."
-        } else {
-          "That section is already last."
-        }))?;
+        let neighbour = neighbour.ok_or_else(|| {
+          refuse(if *up {
+            "That section is already first."
+          } else {
+            "That section is already last."
+          })
+        })?;
         self
           .update(&sidebar[section], SORT_ORDER, neighbour.order.to_string().into())
           .await?;
@@ -231,16 +237,19 @@ impl Engine {
   }
 
   /// `Command::CreateSpace`: a named space with the people in `user_ids` invited, answered as `Command::CreateChat`
-  /// is: `ChatStarting`, then `GroupUpsert` and `OpenChat` with the new space.
-  pub(super) async fn create_space(
+  /// is: `ChatStarting`, then `GroupUpsert` and `OpenChat` with the new space, whose id it answers.
+  pub(crate) async fn create_space(
     self: &Arc<Self>,
     name: &str,
     emoji: Option<String>,
     user_ids: Vec<String>,
-  ) -> Result<()> {
+  ) -> Result<GroupId> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: the space was not created."));
+    }
     let name = name.trim();
     if name.is_empty() {
-      bail!("Type a name for the space.");
+      return Err(refuse("Type a name for the space."));
     }
     let emoji = emoji.filter(|emoji| !emoji.is_empty());
     let me = self.me_id();
@@ -258,7 +267,7 @@ impl Engine {
       group.can_delete = true;
       group
     };
-    self.emit(Event::ChatStarting(space(crate::model::GroupId::starting())));
+    self.emit(Event::ChatStarting(space(GroupId::starting())));
     let request = proto::CreateGroupRequest {
       request_header: Some(request_header()),
       space: Some(proto::SpaceCreationInfo {
@@ -302,28 +311,16 @@ impl Engine {
       .groups
       .insert(id.clone(), group.clone());
     self.emit(Event::GroupUpsert(group));
-    self.emit(Event::OpenChat(id));
+    self.emit(Event::OpenChat(id.clone()));
     self.queue_world_refresh();
-    Ok(())
+    Ok(id)
   }
 }
-
-/// A write refused before it is sent, with the text the user sees.
-#[derive(Debug)]
-struct Refusal(&'static str);
-
-impl std::fmt::Display for Refusal {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(self.0)
-  }
-}
-
-impl std::error::Error for Refusal {}
 
 /// A section name as typed, trimmed; an empty one is refused.
 fn named(name: &str) -> Result<&str> {
   match name.trim() {
-    "" => Err(Refusal("Type a name.").into()),
+    "" => Err(refuse("Type a name.")),
     name => Ok(name),
   }
 }
@@ -333,7 +330,7 @@ fn custom<'a>(sidebar: &'a [Roster], id: &str) -> Result<&'a Roster> {
   sidebar
     .iter()
     .find(|section| section.section_id() == Some(SectionId::Custom(id.to_string())))
-    .ok_or_else(|| Refusal("That section is no longer there.").into())
+    .ok_or_else(|| refuse("That section is no longer there."))
 }
 
 /// A positional-JSON request with the web client's header at field 100.

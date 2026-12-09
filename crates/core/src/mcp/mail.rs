@@ -37,7 +37,8 @@ one, and mail_labels names \
 the labels. Reading changes nothing: threads stay unread. When the user allowed it, the other mail tools write: \
 mail_send sends a new email, mail_reply answers in a thread, mail_forward sends an email of a thread on to others \
 with its files, mail_draft saves an email in Gmail's Drafts (or replaces one it saved), mail_send_draft sends it and \
-mail_discard_draft discards it, and mail_archive, mail_mark, mail_star, and mail_label change threads. An email is \
+mail_discard_draft discards it, mail_archive, mail_mark, mail_star, and mail_label change threads, and mail_trash \
+moves threads to Gmail's Trash. An email is \
 written as Markdown, which Working renders to HTML before it goes, or as the agent's own HTML; it carries files of \
 this computer by absolute path (`attachments`), and a picture inside it is an image whose address is such a path. \
 Writes are real and show in Gmail at once, and a sent email reaches its recipients at once: send only what the user \
@@ -55,7 +56,7 @@ const TOOLS: [&str; 7] = [
 ];
 
 /// The tools that change mail: listed and run only with `mail_write`.
-const WRITE_TOOLS: [&str; 10] = [
+const WRITE_TOOLS: [&str; 11] = [
   "mail_send",
   "mail_reply",
   "mail_forward",
@@ -63,6 +64,7 @@ const WRITE_TOOLS: [&str; 10] = [
   "mail_send_draft",
   "mail_discard_draft",
   "mail_archive",
+  "mail_trash",
   "mail_mark",
   "mail_star",
   "mail_label",
@@ -427,6 +429,23 @@ failed, with why.",
       "annotations": writes(false, true),
     }),
     json!({
+      "name": "mail_trash",
+      "title": "Move threads to Trash",
+      "description": "Move threads to Gmail's Trash, as Gmail's Delete does: each leaves the inbox and every other \
+list, and Gmail deletes it for good 30 days later. Working cannot take a thread out of the Trash again: only the user \
+can, in Gmail. Name each thread by the exact id mail_inbox or mail_search gave, and trash only what the user asked \
+for. Each thread is changed in turn; the answer lists the ones done and each one that failed, with why.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread": threads
+        },
+        "required": ["thread"],
+        "additionalProperties": false
+      },
+      "annotations": writes(true, true),
+    }),
+    json!({
       "name": "mail_mark",
       "title": "Mark threads read or unread",
       "description": "Mark threads read or unread, as Gmail's Mark as read and Mark as unread. Reading a thread with \
@@ -535,6 +554,7 @@ pub(super) async fn call(engine: &Arc<Engine>, writable: bool, name: &str, argum
     "mail_send_draft" => mail_send_draft(engine, arguments).await,
     "mail_discard_draft" => mail_discard_draft(engine, arguments).await,
     "mail_archive" => mail_archive(engine, arguments).await,
+    "mail_trash" => mail_trash(engine, arguments).await,
     "mail_mark" => mail_mark(engine, arguments).await,
     "mail_star" => mail_star(engine, arguments).await,
     "mail_label" => mail_label(engine, arguments).await,
@@ -721,6 +741,13 @@ struct MailArchiveArgs {
   thread: Vec<String>,
   #[serde(default, deserialize_with = "loose_switch")]
   archive: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailTrashArgs {
+  #[serde(deserialize_with = "loose_threads")]
+  thread: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2115,6 +2142,18 @@ async fn mail_archive(engine: &Arc<Engine>, arguments: Value) -> Result<String, 
   }
 }
 
+async fn mail_trash(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
+  let args: MailTrashArgs = parse(arguments)?;
+  let threads = thread_args(&args.thread)?;
+  let engine: &Engine = engine;
+  let batch = Batch::run(threads, move |thread| engine.agent_trash(thread)).await;
+  batch.answer(
+    "Moved",
+    " to Gmail's Trash (Gmail deletes them for good after 30 days; the user can take them back out in Gmail)",
+    "Moving to the Trash",
+  )
+}
+
 async fn mail_mark(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
   let args: MailMarkArgs = parse(arguments)?;
   let threads = thread_args(&args.thread)?;
@@ -2207,7 +2246,7 @@ async fn mail_label(engine: &Arc<Engine>, arguments: Value) -> Result<String, St
 mod tests {
   use super::{
     Batch, DraftArgs, Gate, MAIL_OFF, MailArchiveArgs, MailAttachmentArgs, MailDraftArgs, MailForwardArgs,
-    MailInboxArgs, MailLabelArgs, MailMarkArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs,
+    MailInboxArgs, MailLabelArgs, MailMarkArgs, MailReadArgs, MailReplyArgs, MailSendArgs, MailStarArgs, MailTrashArgs,
     READ_ONLY_MODE, Reading, TOOLS, WRITE_OFF, WRITE_TOOLS, address_of, body_of, compose_of, data_address,
     draft_answer, draft_id, email_page, file_answer, file_text, files_of, find_label, forward_answer, forwarded,
     is_text, label_change, label_lines, label_note, list, no_recipients, page_answer, page_arg, pick_file, recipients,
@@ -2236,10 +2275,10 @@ mod tests {
     let all = list(true);
     let expected: Vec<&str> = TOOLS.iter().chain(WRITE_TOOLS.iter()).copied().collect();
     assert_eq!(names(&all), expected);
-    // Only discarding a draft takes something away for good.
+    // Discarding a draft and moving threads to the Trash take something away that Working cannot bring back.
     for tool in all.iter().filter(|tool| WRITE_TOOLS.contains(&tool["name"].as_str().unwrap())) {
       assert_eq!(tool["annotations"]["readOnlyHint"], false, "{}", tool["name"]);
-      let destructive = tool["name"] == "mail_discard_draft";
+      let destructive = tool["name"] == "mail_discard_draft" || tool["name"] == "mail_trash";
       assert_eq!(tool["annotations"]["destructiveHint"], destructive, "{}", tool["name"]);
     }
     // Sending twice sends twice; changing a thread twice, or discarding a draft twice, does not.
@@ -2251,7 +2290,14 @@ mod tests {
     for name in ["mail_send", "mail_reply", "mail_forward", "mail_draft", "mail_send_draft"] {
       assert!(!idempotent(name), "{name}");
     }
-    for name in ["mail_discard_draft", "mail_archive", "mail_mark", "mail_star", "mail_label"] {
+    for name in [
+      "mail_discard_draft",
+      "mail_archive",
+      "mail_mark",
+      "mail_star",
+      "mail_label",
+      "mail_trash",
+    ] {
       assert!(idempotent(name), "{name}");
     }
     let schema = |name: &str| all.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"].clone();
@@ -2392,6 +2438,18 @@ mod tests {
       parse(json!({ "thread": "thread-f:1", "add": "Clients, Acme", "remove": ["Receipts"] })).unwrap();
     assert_eq!(labels.add, ["Clients, Acme"], "one text is one name");
     assert_eq!(labels.remove, ["Receipts"]);
+  }
+
+  #[test]
+  fn trash_takes_exact_thread_ids_and_nothing_else() {
+    let trash: MailTrashArgs = parse(json!({ "thread": ["#18c2a", "thread-f:42"] })).unwrap();
+    assert_eq!(thread_args(&trash.thread).unwrap(), ["18c2a", "thread-f:42"]);
+    assert!(parse::<MailTrashArgs>(json!({})).is_err(), "a thread is required");
+    // Trashing is never a search: no query, and no switch that could read as "take it back out".
+    assert!(parse::<MailTrashArgs>(json!({ "query": "from:jpark@example.com" })).is_err());
+    assert!(parse::<MailTrashArgs>(json!({ "thread": "thread-f:1", "trash": false })).is_err());
+    let blank: MailTrashArgs = parse(json!({ "thread": "" })).unwrap();
+    assert!(thread_args(&blank.thread).unwrap_err().contains("Nothing was changed"));
   }
 
   #[test]

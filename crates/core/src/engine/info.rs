@@ -20,14 +20,14 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
-use super::{Engine, WEB_REQUEST_HEADER, client_id};
+use super::{Engine, Refused, WEB_REQUEST_HEADER, client_id, refuse};
 use crate::convert;
 use crate::http::{SignedOut, request_header};
 use crate::model::{Event, GroupId, GroupInfo, GroupKind, Member, MemberRole, User, sort_members};
 use crate::proto;
 
 /// One of the writes `Event::Info` follows.
-pub(super) enum InfoWrite {
+pub(crate) enum InfoWrite {
   Add(Vec<String>),
   Remove(String),
   Role(String, MemberRole),
@@ -50,22 +50,6 @@ impl InfoWrite {
   }
 }
 
-/// A write refused before anything went out, with the text to show.
-#[derive(Debug)]
-struct Refused(String);
-
-impl std::fmt::Display for Refused {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    formatter.write_str(&self.0)
-  }
-}
-
-impl std::error::Error for Refused {}
-
-fn refuse(text: &str) -> anyhow::Error {
-  anyhow!(Refused(text.to_string()))
-}
-
 impl Engine {
   /// `Command::LoadInfo`: one `Event::Info`. A read, allowed under `WORKING_READONLY=1`.
   pub(super) fn load_info(self: &Arc<Self>, group: GroupId) {
@@ -73,23 +57,30 @@ impl Engine {
     tokio::spawn(async move { engine.emit_info(group).await });
   }
 
-  /// Runs one write, then answers the conversation as it is now.
+  /// `Command`'s writes: runs one, then answers the conversation as it is now, after `Event::Error` when it was
+  /// refused or failed.
   pub(super) fn write_info(self: &Arc<Self>, group: GroupId, write: InfoWrite) {
     let engine = self.clone();
     tokio::spawn(async move {
-      let result = if engine.readonly {
-        Err(refuse("Read-only mode: the conversation was not changed."))
-      } else {
-        engine.apply(&group, &write).await
-      };
-      if let Err(error) = result {
-        match error.downcast_ref::<Refused>() {
-          Some(refused) => engine.emit(Event::Error(refused.0.clone())),
-          None => engine.report_change(Err(error), write.failure()),
-        }
-      }
-      engine.emit_info(group).await;
+      // The error went out as an event already.
+      let _ = engine.change_info(&group, &write, true).await;
     });
+  }
+
+  /// Runs one write, then reads the conversation again and publishes it (`Event::Info`), so the app shows the truth
+  /// after it. With `report`, a refusal or failure also goes out as `Event::Error`, before the `Event::Info`.
+  pub(crate) async fn change_info(self: &Arc<Self>, group: &GroupId, write: &InfoWrite, report: bool) -> Result<()> {
+    let mut result = if self.readonly {
+      Err(refuse("Read-only mode: the conversation was not changed."))
+    } else {
+      self.apply(group, write).await
+    };
+    if report && let Err(error) = result {
+      self.report_change(Err(error), write.failure());
+      result = Err(anyhow!(write.failure()));
+    }
+    self.emit_info(group.clone()).await;
+    result
   }
 
   async fn emit_info(self: &Arc<Self>, group: GroupId) {
@@ -110,7 +101,7 @@ impl Engine {
   }
 
   /// The members, details, and rights of a conversation, read from the server.
-  async fn group_info(self: &Arc<Self>, group: &GroupId) -> Result<GroupInfo> {
+  pub(crate) async fn group_info(self: &Arc<Self>, group: &GroupId) -> Result<GroupInfo> {
     use proto::get_group_request::FetchOptions;
     let kind = self
       .group(group)

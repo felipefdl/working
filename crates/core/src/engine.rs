@@ -36,19 +36,19 @@ use crate::http::{Http, ServiceSession, SignedOut, request_header};
 use crate::markup;
 use crate::mcp;
 use crate::model::{
-  Attachment, AttachmentKind, CardAction, Chip, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope,
-  Event, EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward,
-  MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros,
-  MyStatus, Notify, PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit,
-  Shortcut, Snippet, User,
+  Attachment, AttachmentKind, CardAction, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope, Event,
+  EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
+  MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
+  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, Snippet, User,
 };
 use crate::proto;
 
 mod info;
+mod messages;
 mod sections;
 
-use info::InfoWrite;
-use sections::SectionWrite;
+pub(crate) use info::InfoWrite;
+pub(crate) use sections::SectionWrite;
 
 /// Topics per history page, as the web client asks.
 const LATEST_PAGE: i32 = 40;
@@ -462,7 +462,7 @@ pub(crate) struct TopicPage {
 }
 
 /// The message a sent one quotes in reply or forwards, and the conversation it is in.
-struct Carried {
+pub(crate) struct Carried {
   message: Arc<Message>,
   group: GroupId,
   forward: bool,
@@ -1736,62 +1736,34 @@ impl Engine {
         });
       },
       Command::SetPresence(presence) => {
+        // The app sets presence by itself as the user comes and goes: read-only mode drops it without a word.
         if self.readonly {
           return;
         }
-        let before = self
-          .presence
-          .lock()
-          .unwrap_or_else(std::sync::PoisonError::into_inner)
-          .replace(presence);
-        if before == Some(presence) {
-          return;
-        }
         tokio::spawn(async move {
-          // Away is Google Chat's "Set as away": the account stops sharing that it is there.
-          let shared = presence != Presence::Away;
-          if before.is_none_or(|before| (before != Presence::Away) != shared) {
-            let request = proto::SetPresenceSharedRequest {
-              request_header: Some(request_header()),
-              presence_shared: Some(shared),
-            };
-            let result = engine
-              .http
-              .api::<_, proto::SetPresenceSharedResponse>("set_presence_shared", &request)
-              .await;
-            engine.report(result.map(|_| ()));
-          }
-          engine.heartbeat(presence).await;
+          let result = engine.set_presence(presence).await;
+          engine.report(result);
         });
       },
       Command::LoadDnd => {
         tokio::spawn(async move {
-          let result = engine.load_dnd().await;
+          let result = engine.dnd_schedules().await.map(|schedules| engine.emit(Event::Dnd(schedules)));
           engine.report(result);
         });
       },
       Command::SaveDnd(schedules) => {
-        if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the schedules were not saved.".into()));
-        }
         tokio::spawn(async move {
           let result = engine.save_dnd(schedules).await;
           engine.report(result);
         });
       },
       Command::SetDnd(choice) => {
-        if self.readonly {
-          return self.emit(Event::Error("Read-only mode: do not disturb was not changed.".into()));
-        }
         tokio::spawn(async move {
           let result = engine.set_dnd(choice).await;
           engine.report(result);
         });
       },
       Command::SetStatus { emoji, text, until } => {
-        if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the status was not changed.".into()));
-        }
         tokio::spawn(async move {
           let result = engine.set_status(emoji, text, until).await;
           engine.report(result);
@@ -1828,94 +1800,26 @@ impl Engine {
         }
         let carried = match quote {
           None => None,
-          Some(Quoting::Reply(id)) => self.held(&group, &id).map(|message| Carried {
-            message,
-            group: group.clone(),
-            forward: false,
-          }),
-          Some(Quoting::Forward { .. }) if topic_id.is_some() => {
-            return self.emit(Event::Error("A message can be forwarded only as a new message.".into()));
-          },
+          Some(Quoting::Reply(id)) => self.held(&group, &id).map(|message| Carried::reply(message, group.clone())),
           Some(Quoting::Forward { group: source, message_id }) => {
             let Some(message) = self.held(&source, &message_id) else {
               return self.emit(Event::Error("The message to forward is no longer loaded.".into()));
             };
-            Some(Carried { message, group: source, forward: true })
+            Some(Carried::forward(message, source))
           },
         };
-        let shown = carried.as_ref().map(|carried| Quote {
-          sender_name: carried.message.sender_name.clone(),
-          text: carried.message.text.clone(),
-          forwarded_from: carried.forward.then(|| self.group_name(&carried.group)).flatten(),
-          origin: (!carried.forward).then(|| crate::model::QuoteOrigin {
-            message_id: carried.message.id.clone(),
-            time: Some(carried.message.time),
-          }),
-        });
-        let attached = files.iter().map(|path| local_attachment(path)).collect();
-        let typed = markup::parse(&text, &chips);
-        let Some(pending) = self.add_pending(&group, topic_id.as_deref(), &typed, shown, attached) else {
-          return;
-        };
-        tokio::spawn(async move {
-          let result = async {
-            let uploads = engine.upload_files(&group, files).await?;
-            engine
-              .send_message(&group, topic_id.as_deref(), &typed, carried.as_ref(), uploads, &pending)
-              .await
-          }
-          .await;
-          if result.is_err() {
-            engine.fail_pending(&group, &pending);
-          }
-          engine.report(result);
-        });
+        let sent = self.send(group, topic_id, &text, &chips, carried, files);
+        tokio::spawn(async move { engine.report(sent.await) });
       },
-      Command::Edit { group, message_id, text, mut chips } => {
+      Command::Edit { group, message_id, text, chips } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the message was not edited.".into()));
         }
         let Some(original) = self.held(&group, &message_id) else {
           return;
         };
-        // A composer refills the mentions of the message from its spans, which do not say who is an app.
-        let users = self.users();
-        for chip in &mut chips {
-          if let crate::model::ChipKind::Mention { user_id, bot } = &mut chip.kind {
-            *bot = *bot || users.get(user_id.as_str()).is_some_and(|user| user.is_bot);
-          }
-        }
-        let typed = markup::reparse(&original.text, &original.spans, &text, &chips);
-        // Shown at once; the server's answer brings the final message, a failure puts the old one back.
-        let mut edited = (*original).clone();
-        edited.text.clone_from(&typed.text);
-        edited.spans = convert::pending_spans(&typed);
-        edited.edited = true;
-        self.upsert_message(Arc::new(edited), None);
-        tokio::spawn(async move {
-          let mut annotations = convert::chip_annotations(&typed.text, &typed.chips);
-          annotations.extend(convert::format_annotations(&typed.text, &typed.spans));
-          let request = proto::EditMessageRequest {
-            request_header: Some(request_header()),
-            id: Some(proto_message_id(&group, &original.topic_id, &original.id)),
-            annotations,
-            text_body: Some(typed.text),
-            message_info: Some(proto::MessageInfo {
-              accept_format_annotations: Some(true),
-              ..Default::default()
-            }),
-            ..Default::default()
-          };
-          let result = engine.http.api::<_, proto::EditMessageResponse>("edit_message", &request).await;
-          let answered = result.as_ref().ok().and_then(|response| response.message.as_ref());
-          let converted = answered.and_then(|message| convert::message(message, &engine.users()));
-          match converted {
-            Some(message) => engine.upsert_message(Arc::new(message), None),
-            None if result.is_err() => engine.upsert_message(original, None),
-            None => {},
-          }
-          engine.report(result.map(|_| ()));
-        });
+        let edited = self.edit(group, original, &text, chips);
+        tokio::spawn(async move { engine.report(edited.await) });
       },
       Command::Delete { group, message_id } => {
         if self.readonly {
@@ -1925,34 +1829,21 @@ impl Engine {
           return;
         };
         tokio::spawn(async move {
-          let request = proto::DeleteMessageRequest {
-            request_header: Some(request_header()),
-            message_id: Some(proto_message_id(&group, &message.topic_id, &message.id)),
-          };
-          let result = engine
-            .http
-            .api::<_, proto::DeleteMessageResponse>("delete_message", &request)
-            .await;
-          if result.is_ok() {
-            engine.remove_message(&group, &message.id);
-          }
-          engine.report(result.map(|_| ()));
+          let result = engine.delete(&group, &message).await;
+          engine.report(result);
         });
       },
       Command::StartMeet(group) => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the meeting was not started.".into()));
         }
-        let status = markup::parse("Starting a video meeting…", &[]);
-        let Some(pending) = self.add_pending(&group, None, &status, None, Vec::new()) else {
-          return;
-        };
+        let posted = self.post_meet(group);
         tokio::spawn(async move {
-          let result = engine.start_meet(&group, &pending).await;
-          if result.is_err() {
-            engine.fail_pending(&group, &pending);
+          match posted.await {
+            Ok(Some(url)) => engine.emit(Event::MeetStarted(url)),
+            Ok(None) => {},
+            Err(error) => engine.report(Err(error)),
           }
-          engine.report(result);
         });
       },
       Command::CreateMeeting => {
@@ -1965,123 +1856,67 @@ impl Engine {
         if self.readonly {
           return;
         }
-        let time = now_micros();
-        let changed = self.update_group(&group, |group| {
-          group.unread = false;
-          group.last_read_time = time;
-        });
-        if !changed {
-          return;
-        }
-        // A mark set with "Mark as unread" stays until it is cleared on its own.
-        let marked = self.marked_unread(&group);
-        if marked > 0 {
-          self.set_marked_unread(&group, 0);
-        }
-        tokio::spawn(async move {
-          if marked > 0 {
-            let cleared = engine.set_mark_as_unread(&group, 0).await;
-            if cleared.is_err() {
-              engine.set_marked_unread(&group, marked);
-            }
-            engine.report(cleared);
-          }
-          let request = proto::MarkGroupReadstateRequest {
-            request_header: Some(request_header()),
-            id: Some(convert::proto_group_id(&group)),
-            last_read_time: Some(time),
-          };
-          let result = engine
-            .http
-            .api::<_, proto::MarkGroupReadstateResponse>("mark_group_readstate", &request)
-            .await;
-          engine.report(result.map(|_| ()));
-        });
+        let marked = self.mark_read(group);
+        tokio::spawn(async move { engine.report(marked.await) });
       },
       Command::MarkUnread { group, from } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the conversation was not marked unread.".into()));
         }
-        let Some(before) = self.group(&group) else {
-          return;
-        };
-        let time = from.unwrap_or_else(|| before.snippet.as_ref().map_or(before.sort_time, |snippet| snippet.time));
-        let marked = self.marked_unread(&group);
-        self.set_marked_unread(&group, time);
-        self.update_group(&group, |group| {
-          group.unread = true;
-          group.last_read_time = convert::marked_cursor(group.last_read_time, time);
-        });
+        let marked = self.mark_unread(group, from);
         tokio::spawn(async move {
-          let result = engine.set_mark_as_unread(&group, time).await;
-          if result.is_err() {
-            engine.set_marked_unread(&group, marked);
-            // The cursor goes back first, then the mark as it was, which a cursor moving on would drop.
-            engine.update_group(&group, |group| group.last_read_time = before.last_read_time);
-            engine.update_group(&group, |group| {
-              group.unread = before.unread;
-              group.mentioned = before.mentioned;
-            });
-          }
-          engine.report_change(result, "The conversation was not marked unread.");
+          engine.report_change(marked.await, "The conversation was not marked unread.");
         });
       },
       Command::SetPinned { group, pinned } => {
-        if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the pin was not changed.".into()));
-        }
-        let Some(before) = self.group(&group) else {
-          return;
+        let failure = if pinned {
+          "The conversation was not pinned."
+        } else {
+          "The conversation was not unpinned."
         };
-        self.update_group(&group, |group| group.pinned = pinned);
-        tokio::spawn(async move {
-          let arguments = serde_json::json!([page_group_id(&group), i32::from(pinned)]);
-          let result = engine.http.page_rpc("XZhsdc", &arguments).await.map(|_| ());
-          if result.is_err() {
-            engine.update_group(&group, |group| group.pinned = before.pinned);
-          }
-          let failure = if pinned {
-            "The conversation was not pinned."
-          } else {
-            "The conversation was not unpinned."
-          };
-          engine.report_change(result, failure);
-        });
+        self.spawn_change(failure, async move { engine.set_pinned(&group, pinned).await });
       },
       Command::SetMuted { group, muted } => {
-        if self.readonly {
-          return self.emit(Event::Error("Read-only mode: notifications were not changed.".into()));
-        }
-        let Some(before) = self.group(&group) else {
-          return;
+        let failure = if muted {
+          "The conversation was not muted."
+        } else {
+          "The conversation was not unmuted."
         };
-        let room_state = self.room_state(&group);
-        self.update_group(&group, |group| {
-          group.muted = muted;
-          group.notify = convert::notify(muted, room_state);
-        });
-        tokio::spawn(async move {
-          let result = engine.update_notifications(&group, room_state, muted).await;
-          if result.is_err() {
-            engine.update_group(&group, |group| {
-              group.muted = before.muted;
-              group.notify = before.notify;
-            });
-          }
-          let failure = if muted {
-            "The conversation was not muted."
-          } else {
-            "The conversation was not unmuted."
-          };
-          engine.report_change(result, failure);
+        self.spawn_change(failure, async move { engine.set_muted(&group, muted).await });
+      },
+      Command::SetHidden { group, hidden } => {
+        let failure = if hidden {
+          "The conversation was not hidden."
+        } else {
+          "The conversation was not unhidden."
+        };
+        self.spawn_change(failure, async move { engine.set_hidden(&group, hidden).await });
+      },
+      Command::SetBlocked { group, blocked } => {
+        self.spawn_change(
+          blocked_failure(blocked),
+          async move { engine.set_blocked(&group, blocked).await },
+        );
+      },
+      Command::Leave(group) => {
+        self.spawn_change("The conversation was not left.", async move { engine.leave(&group).await });
+      },
+      Command::DeleteConversation(group) => {
+        self.spawn_change(
+          "The space was not deleted.",
+          async move { engine.delete_conversation(&group).await },
+        );
+      },
+      Command::SetNotify { group, notify } => {
+        self.spawn_change("Notifications were not changed.", async move {
+          engine.set_notify(&group, notify).await
         });
       },
-      Command::SetHidden { group, hidden } => self.set_hidden(group, hidden),
-      Command::SetBlocked { group, blocked } => self.set_blocked(group, blocked),
-      Command::Leave(group) => self.leave(group),
-      Command::DeleteConversation(group) => self.delete_conversation(group),
-      Command::SetNotify { group, notify } => self.set_notify(group, notify),
-      Command::MoveToSection { group, section } => self.move_to_section(group, section),
+      Command::MoveToSection { group, section } => {
+        self.spawn_change("The conversation was not moved.", async move {
+          engine.move_to_section(&group, section).await
+        });
+      },
       Command::ClickCard {
         group,
         topic_id,
@@ -2093,8 +1928,7 @@ impl Engine {
           return self.emit(Event::Error("Read-only mode: the card button was not pressed.".into()));
         }
         tokio::spawn(async move {
-          let request = click_card_request(&group, &topic_id, &message_id, &card_id, &action);
-          let result = engine.http.api_json("click_card", &request).await.map(|_| ());
+          let result = engine.click_card(&group, &topic_id, &message_id, &card_id, &action).await;
           engine.report(result);
         });
       },
@@ -2102,51 +1936,15 @@ impl Engine {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the star was not changed.".into()));
         }
-        self.apply_star(&group, &message_id, starred);
-        tokio::spawn(async move {
-          let endpoint = if starred {
-            "apply_message_label"
-          } else {
-            "remove_message_label"
-          };
-          let result = match star_request(&group, &topic_id, &message_id) {
-            Ok(request) => engine.http.api_json(endpoint, &request).await.map(|_| ()),
-            Err(error) => Err(error),
-          };
-          if result.is_err() {
-            engine.apply_star(&group, &message_id, !starred);
-          }
-          engine.report(result);
-        });
+        let starred = self.star(group, topic_id, message_id, starred);
+        tokio::spawn(async move { engine.report(starred.await) });
       },
       Command::React { group, topic_id, message_id, emoji, add } => {
         if self.readonly {
           return self.emit(Event::Error("Read-only mode: the reaction was not sent.".into()));
         }
-        let me = self.me_id();
-        self.apply_reaction(&group, &message_id, &emoji, &me, add);
-        tokio::spawn(async move {
-          let request = proto::UpdateReactionRequest {
-            request_header: Some(request_header()),
-            message_id: Some(wire_message_id(&group, topic_id, message_id.clone())),
-            emoji: Some(wire_emoji(&emoji)),
-            option: Some(
-              (if add {
-                proto::ReactionOption::Add
-              } else {
-                proto::ReactionOption::Remove
-              }) as i32,
-            ),
-          };
-          let result = engine
-            .http
-            .api::<_, proto::UpdateReactionResponse>("update_reaction", &request)
-            .await;
-          if result.is_err() {
-            engine.apply_reaction(&group, &message_id, &emoji, &me, !add);
-          }
-          engine.report(result.map(|_| ()));
-        });
+        let reacted = self.react(group, topic_id, message_id, emoji, add);
+        tokio::spawn(async move { engine.report(reacted.await) });
       },
       Command::LoadReactors { group, topic_id, message_id, emoji } => {
         tokio::spawn(async move {
@@ -2241,28 +2039,22 @@ impl Engine {
       Command::DeleteSection { id } => self.write_section(SectionWrite::Delete(id)),
       Command::MoveSection { id, up } => self.write_section(SectionWrite::Move { id, up }),
       Command::CreateSpace { name, emoji, user_ids } => {
-        if self.readonly {
-          return self.emit(Event::ChatFailed("Read-only mode: the space was not created.".into()));
-        }
         tokio::spawn(async move {
           match engine.create_space(&name, emoji, user_ids).await {
             Err(error) if error.downcast_ref::<SignedOut>().is_none() => {
               engine.emit(Event::ChatFailed(format!("{error:#}")));
             },
-            result => engine.report(result),
+            result => engine.report(result.map(|_| ())),
           }
         });
       },
       Command::CreateChat { user_ids } => {
-        if self.readonly {
-          return self.emit(Event::ChatFailed("Read-only mode: the chat was not created.".into()));
-        }
         tokio::spawn(async move {
           match engine.create_chat(user_ids).await {
             Err(error) if error.downcast_ref::<SignedOut>().is_none() => {
               engine.emit(Event::ChatFailed(format!("{error:#}")));
             },
-            result => engine.report(result),
+            result => engine.report(result.map(|_| ())),
           }
         });
       },
@@ -2407,9 +2199,16 @@ impl Engine {
       .map(|_| ())
   }
 
-  /// Reports a failed conversation change with `failure`, short enough to show; the cause goes to the log.
+  /// Reports a failed conversation change with `failure`, short enough to show; the cause goes to the log. A refusal
+  /// shows its own text, and a conversation that is no longer held shows nothing.
   fn report_change(&self, result: Result<()>, failure: &str) {
     let Err(error) = result else { return };
+    if error.is::<Gone>() {
+      return;
+    }
+    if let Some(refused) = error.downcast_ref::<Refused>() {
+      return self.emit(Event::Error(refused.0.clone()));
+    }
     match error.downcast_ref::<SignedOut>() {
       Some(signed_out) => self.emit(Event::SignedOut(signed_out.0.clone())),
       None => {
@@ -2419,203 +2218,201 @@ impl Engine {
     }
   }
 
+  /// Runs a conversation change a `Command` asked for and reports how it failed (`report_change`).
+  fn spawn_change(self: &Arc<Self>, failure: &'static str, change: impl Future<Output = Result<()>> + Send + 'static) {
+    let engine = self.clone();
+    tokio::spawn(async move { engine.report_change(change.await, failure) });
+  }
+
+  /// A conversation as held now, or `Gone`.
+  fn held_group(&self, id: &GroupId) -> Result<Group> {
+    self.group(id).ok_or_else(|| anyhow!(Gone))
+  }
+
+  /// `Command::SetPinned`: page RPC `XZhsdc` with 1 to pin, 0 to unpin. Shown at once, put back on a failure.
+  pub(crate) async fn set_pinned(&self, group: &GroupId, pinned: bool) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: the pin was not changed."));
+    }
+    let before = self.held_group(group)?;
+    self.update_group(group, |held| held.pinned = pinned);
+    let arguments = serde_json::json!([page_group_id(group), i32::from(pinned)]);
+    let result = self.http.page_rpc("XZhsdc", &arguments).await.map(|_| ());
+    if result.is_err() {
+      self.update_group(group, |held| held.pinned = before.pinned);
+    }
+    result
+  }
+
+  /// `Command::SetMuted`: `update_group_notification_settings` echoing the held room state. Shown at once, put back
+  /// on a failure.
+  pub(crate) async fn set_muted(&self, group: &GroupId, muted: bool) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: notifications were not changed."));
+    }
+    let before = self.held_group(group)?;
+    let room_state = self.room_state(group);
+    self.update_group(group, |held| {
+      held.muted = muted;
+      held.notify = convert::notify(muted, room_state);
+    });
+    let result = self.update_notifications(group, room_state, muted).await;
+    if result.is_err() {
+      self.update_group(group, |held| {
+        held.muted = before.muted;
+        held.notify = before.notify;
+      });
+    }
+    result
+  }
+
   /// `Command::SetHidden`: page RPC `n7ICcf` with 1 to hide, 0 to bring the conversation back.
-  fn set_hidden(self: &Arc<Self>, group: GroupId, hidden: bool) {
+  pub(crate) async fn set_hidden(&self, group: &GroupId, hidden: bool) -> Result<()> {
     if self.readonly {
       let what = if hidden { "hidden" } else { "unhidden" };
-      return self.emit(Event::Error(format!("Read-only mode: the conversation was not {what}.")));
+      return Err(refuse(&format!("Read-only mode: the conversation was not {what}.")));
     }
-    let Some(before) = self.group(&group) else {
-      return;
-    };
-    self.update_group(&group, |group| group.hidden = hidden);
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let arguments = serde_json::json!([page_group_id(&group), i32::from(hidden)]);
-      let result = engine.http.page_rpc("n7ICcf", &arguments).await.map(|_| ());
-      if result.is_err() {
-        engine.update_group(&group, |group| {
-          group.hidden = before.hidden;
-          group.unread = before.unread;
-          group.mentioned = before.mentioned;
-        });
-      }
-      let failure = if hidden {
-        "The conversation was not hidden."
-      } else {
-        "The conversation was not unhidden."
-      };
-      engine.report_change(result, failure);
-    });
+    let before = self.held_group(group)?;
+    self.update_group(group, |held| held.hidden = hidden);
+    let arguments = serde_json::json!([page_group_id(group), i32::from(hidden)]);
+    let result = self.http.page_rpc("n7ICcf", &arguments).await.map(|_| ());
+    if result.is_err() {
+      self.update_group(group, |held| {
+        held.hidden = before.hidden;
+        held.unread = before.unread;
+        held.mentioned = before.mentioned;
+      });
+    }
+    result
   }
 
   /// `Command::SetBlocked`: page RPC `BFhA9d`, naming the other person of a DM, or a space. Blocking a space also
   /// leaves it, so it goes from the list once the server agrees; a blocked DM stays, marked.
-  fn set_blocked(self: &Arc<Self>, group: GroupId, blocked: bool) {
-    let failure = if blocked {
-      "The conversation was not blocked."
-    } else {
-      "The conversation was not unblocked."
-    };
+  pub(crate) async fn set_blocked(&self, group: &GroupId, blocked: bool) -> Result<()> {
+    let failure = blocked_failure(blocked);
     if self.readonly {
-      return self.emit(Event::Error(format!("Read-only mode: {}", failure.to_lowercase())));
+      return Err(refuse(&format!("Read-only mode: {}", failure.to_lowercase())));
     }
-    let Some(before) = self.group(&group) else {
-      return;
-    };
+    let before = self.held_group(group)?;
     let arguments = match before.kind {
-      GroupKind::Space if blocked => block_arguments(&group, None, true),
-      GroupKind::Space => return self.emit(Event::Error("A space cannot be unblocked here.".into())),
+      GroupKind::Space if blocked => block_arguments(group, None, true),
+      GroupKind::Space => return Err(refuse("A space cannot be unblocked here.")),
       GroupKind::Dm => {
         let Some(user) = before.member_ids.first() else {
-          return self.emit(Event::Error(format!("{failure} The other person is not known.")));
+          return Err(refuse(&format!("{failure} The other person is not known.")));
         };
-        block_arguments(&group, Some(user.as_str()), blocked)
+        block_arguments(group, Some(user.as_str()), blocked)
       },
-      GroupKind::GroupDm | GroupKind::App => {
-        return self.emit(Event::Error("Only a person or a space can be blocked.".into()));
-      },
+      GroupKind::GroupDm | GroupKind::App => return Err(refuse("Only a person or a space can be blocked.")),
     };
     let space = before.kind == GroupKind::Space;
     if !space {
-      self.update_group(&group, |group| group.blocked = blocked);
+      self.update_group(group, |held| held.blocked = blocked);
     }
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let result = engine.http.page_rpc("BFhA9d", &arguments).await.map(|_| ());
-      match (&result, space) {
-        (Ok(()), true) => engine.remove_group(&group),
-        (Ok(()), false) => {},
-        (Err(_), _) => {
-          engine.update_group(&group, |group| {
-            group.blocked = before.blocked;
-            group.unread = before.unread;
-            group.mentioned = before.mentioned;
-          });
-        },
-      }
-      engine.report_change(result, failure);
-    });
+    let result = self.http.page_rpc("BFhA9d", &arguments).await.map(|_| ());
+    match (&result, space) {
+      (Ok(()), true) => self.remove_group(group),
+      (Ok(()), false) => {},
+      (Err(_), _) => {
+        self.update_group(group, |held| {
+          held.blocked = before.blocked;
+          held.unread = before.unread;
+          held.mentioned = before.mentioned;
+        });
+      },
+    }
+    result
   }
 
   /// `Command::Leave`: `remove_memberships` naming the signed-in user. The conversation goes from the list once the
   /// server agrees.
-  fn leave(self: &Arc<Self>, group: GroupId) {
+  pub(crate) async fn leave(&self, group: &GroupId) -> Result<()> {
     if self.readonly {
-      return self.emit(Event::Error("Read-only mode: the conversation was not left.".into()));
+      return Err(refuse("Read-only mode: the conversation was not left."));
     }
-    let Some(held) = self.group(&group) else {
-      return;
-    };
+    let held = self.held_group(group)?;
     if !matches!(held.kind, GroupKind::Space | GroupKind::GroupDm) {
-      return self.emit(Event::Error("Only a space or a group conversation can be left.".into()));
+      return Err(refuse("Only a space or a group conversation can be left."));
     }
     let me = self.me_id();
     if me.is_empty() {
-      return self.emit(Event::Error(
-        "The conversation was not left. The signed-in user is not known yet.".into(),
-      ));
+      return Err(refuse("The conversation was not left. The signed-in user is not known yet."));
     }
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let request = proto::RemoveMembershipsRequest {
-        request_header: Some(request_header()),
-        member_ids: vec![proto::MemberId {
-          user_id: Some(proto::UserId { id: Some(me), ..Default::default() }),
-          ..Default::default()
-        }],
-        group_id: Some(convert::proto_group_id(&group)),
-        membership_state: None,
-      };
-      let result = engine
-        .http
-        .api::<_, proto::RemoveMembershipsResponse>("remove_memberships", &request)
-        .await
-        .map(|_| ());
-      if result.is_ok() {
-        engine.remove_group(&group);
-      }
-      engine.report_change(result, "The conversation was not left.");
-    });
+    let request = proto::RemoveMembershipsRequest {
+      request_header: Some(request_header()),
+      member_ids: vec![proto::MemberId {
+        user_id: Some(proto::UserId { id: Some(me), ..Default::default() }),
+        ..Default::default()
+      }],
+      group_id: Some(convert::proto_group_id(group)),
+      membership_state: None,
+    };
+    self
+      .http
+      .api::<_, proto::RemoveMembershipsResponse>("remove_memberships", &request)
+      .await?;
+    self.remove_group(group);
+    Ok(())
   }
 
   /// `Command::DeleteConversation`: page RPC `U3Vwwb`, spaces only. The space goes from the list once the server
   /// agrees.
-  fn delete_conversation(self: &Arc<Self>, group: GroupId) {
+  pub(crate) async fn delete_conversation(&self, group: &GroupId) -> Result<()> {
     if self.readonly {
-      return self.emit(Event::Error("Read-only mode: the space was not deleted.".into()));
+      return Err(refuse("Read-only mode: the space was not deleted."));
     }
-    let Some(held) = self.group(&group) else {
-      return;
-    };
-    if held.kind != GroupKind::Space {
-      return self.emit(Event::Error("Only a space can be deleted.".into()));
+    if self.held_group(group)?.kind != GroupKind::Space {
+      return Err(refuse("Only a space can be deleted."));
     }
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let arguments = delete_arguments(&group);
-      let result = engine.http.page_rpc("U3Vwwb", &arguments).await.map(|_| ());
-      if result.is_ok() {
-        engine.remove_group(&group);
-      }
-      engine.report_change(result, "The space was not deleted.");
-    });
+    self.http.page_rpc("U3Vwwb", &delete_arguments(group)).await?;
+    self.remove_group(group);
+    Ok(())
   }
 
   /// `Command::SetNotify`: `update_group_notification_settings` with the level's raw room state and the current
   /// mute state, as the web client's dialog sends them.
-  fn set_notify(self: &Arc<Self>, group: GroupId, notify: Notify) {
+  pub(crate) async fn set_notify(&self, group: &GroupId, notify: Notify) -> Result<()> {
     if self.readonly {
-      return self.emit(Event::Error("Read-only mode: notifications were not changed.".into()));
+      return Err(refuse("Read-only mode: notifications were not changed."));
     }
-    let Some(before) = self.group(&group) else {
-      return;
-    };
-    let held_room_state = self.room_state(&group);
+    let before = self.held_group(group)?;
+    let held_room_state = self.room_state(group);
     let room_state = convert::room_state(notify);
-    self.set_room_state(&group, Some(room_state));
-    self.update_group(&group, |group| group.notify = convert::notify(group.muted, Some(room_state)));
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let result = engine.update_notifications(&group, Some(room_state), before.muted).await;
-      if result.is_err() {
-        engine.set_room_state(&group, held_room_state);
-        engine.update_group(&group, |group| group.notify = before.notify);
-      }
-      engine.report_change(result, "Notifications were not changed.");
-    });
+    self.set_room_state(group, Some(room_state));
+    self.update_group(group, |held| held.notify = convert::notify(held.muted, Some(room_state)));
+    let result = self.update_notifications(group, Some(room_state), before.muted).await;
+    if result.is_err() {
+      self.set_room_state(group, held_room_state);
+      self.update_group(group, |held| held.notify = before.notify);
+    }
+    result
   }
 
   /// `Command::MoveToSection`: `apply_group_label` for the new custom section, after `remove_group_label` for the
   /// user's section the conversation is in; back to the section of its kind is the removal alone. The web client was
   /// never seen removing the Meetings label, so a meeting chat only gains the new label and is never moved back.
-  fn move_to_section(self: &Arc<Self>, group: GroupId, section: Option<String>) {
+  pub(crate) async fn move_to_section(&self, group: &GroupId, section: Option<String>) -> Result<()> {
     if self.readonly {
-      return self.emit(Event::Error("Read-only mode: the conversation was not moved.".into()));
+      return Err(refuse("Read-only mode: the conversation was not moved."));
     }
-    let Some(before) = self.group(&group) else {
-      return;
-    };
+    let before = self.held_group(group)?;
     let current = match &before.placement {
       Placement::Custom { id, .. } => Some(id.clone()),
       Placement::ByKind | Placement::Meeting => None,
     };
     if current == section || (matches!(before.placement, Placement::Meeting) && section.is_none()) {
-      return;
+      return Ok(());
     }
     let placement = section.as_ref().map_or(Placement::ByKind, |id| Placement::Custom {
       id: id.clone(),
       name: self.section_name(id),
     });
-    self.update_group(&group, |group| group.placement = placement);
-    let engine = self.clone();
-    tokio::spawn(async move {
-      let result = engine.relabel(&group, current.as_deref(), section.as_deref()).await;
-      if result.is_err() {
-        engine.update_group(&group, |group| group.placement = before.placement);
-      }
-      engine.report_change(result, "The conversation was not moved.");
-    });
+    self.update_group(group, |held| held.placement = placement);
+    let result = self.relabel(group, current.as_deref(), section.as_deref()).await;
+    if result.is_err() {
+      self.update_group(group, |held| held.placement = before.placement);
+    }
+    result
   }
 
   /// The title of one of the user's sections, as the list names it.
@@ -2830,7 +2627,7 @@ impl Engine {
 
   /// Who reacted to a message with one emoji, every page of `list_reactors` followed, in the server's order. Ids the
   /// users map does not know are looked up; people without a name are left out.
-  async fn reactors(
+  pub(crate) async fn reactors(
     self: &Arc<Self>,
     group: &GroupId,
     topic_id: &str,
@@ -2973,8 +2770,9 @@ impl Engine {
     Ok(())
   }
 
-  /// Asks the server for a new meeting, then posts the annotation it answers with as a message of its own.
-  async fn start_meet(&self, group: &GroupId, local_id: &str) -> Result<()> {
+  /// Asks the server for a new meeting, then posts the annotation it answers with as a message of its own. Answers
+  /// the meeting's link when the message carries one.
+  async fn start_meet(&self, group: &GroupId, local_id: &str) -> Result<Option<String>> {
     let request = proto::CreateVideoCallRequest {
       group_id: Some(convert::proto_group_id(group)),
       request_header: Some(request_header()),
@@ -3004,10 +2802,7 @@ impl Engine {
       .find(|att| att.kind == AttachmentKind::Meet)
       .map(|att| att.url.clone());
     self.upsert_message(Arc::new(message), Some(local_id));
-    if let Some(url) = url {
-      self.emit(Event::MeetStarted(url));
-    }
-    Ok(())
+    Ok(url)
   }
 
   /// Meet's "New meeting": a meeting of its own, in no conversation and on no calendar. Answers
@@ -3233,11 +3028,20 @@ impl Engine {
   /// Every conversation the user sees in the lists (not hidden, not blocked) with the text it can be found by: its
   /// name and, for a one-to-one chat, the other side's email.
   pub(crate) fn directory(&self) -> Vec<(Group, String)> {
+    self.directory_of(|group| !group.hidden && !group.blocked)
+  }
+
+  /// The conversations `directory` leaves out, hidden or blocked, found the same way.
+  pub(crate) fn set_aside(&self) -> Vec<(Group, String)> {
+    self.directory_of(|group| group.hidden || group.blocked)
+  }
+
+  fn directory_of(&self, keep: impl Fn(&Group) -> bool) -> Vec<(Group, String)> {
     let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     state
       .groups
       .values()
-      .filter(|group| !group.hidden && !group.blocked)
+      .filter(|group| keep(group))
       .map(|group| {
         let mut text = group.name.clone();
         if matches!(group.kind, GroupKind::Dm | GroupKind::App) {
@@ -3254,6 +3058,12 @@ impl Engine {
         (group.clone(), text)
       })
       .collect()
+  }
+
+  /// The people the user can start a chat with, as the new-chat picker offers them (`Event::People`).
+  pub(crate) fn people(&self) -> Vec<User> {
+    let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    people_list(state.users.values(), &state.me_id())
   }
 
   /// One page of a conversation without touching what the app shows. The latest page of a conversation the stream
@@ -3298,35 +3108,6 @@ impl Engine {
       reached_start,
       reached_end: true,
     })
-  }
-
-  /// Sends a message and waits for the server to take it. The app shows it like one typed there, and its text is
-  /// read for Google Chat's markers in the same way. `chips` are the mentions in `text`.
-  pub(crate) async fn send_now(
-    self: &Arc<Self>,
-    group: &GroupId,
-    topic_id: Option<&str>,
-    text: &str,
-    chips: &[Chip],
-    files: Vec<PathBuf>,
-  ) -> Result<()> {
-    if self.readonly {
-      return Err(anyhow!("Working runs in read-only mode"));
-    }
-    let attached = files.iter().map(|path| local_attachment(path)).collect();
-    let typed = markup::parse(text, chips);
-    let pending = self
-      .add_pending(group, topic_id, &typed, None, attached)
-      .ok_or_else(|| anyhow!("the account is not loaded yet"))?;
-    let result = async {
-      let uploads = self.upload_files(group, files).await?;
-      self.send_message(group, topic_id, &typed, None, uploads, &pending).await
-    }
-    .await;
-    if result.is_err() {
-      self.fail_pending(group, &pending);
-    }
-    result
   }
 
   // ---- Stream ----
@@ -4181,6 +3962,11 @@ impl Engine {
   /// An agent archives a thread, or moves it back to the inbox.
   pub(crate) async fn agent_archive(&self, thread: String, archive: bool) -> Result<(), String> {
     self.agent_mail_write(MailChange::Archive { thread, archive }).await
+  }
+
+  /// An agent moves a thread to Gmail's Trash, as `Command::TrashMail` does.
+  pub(crate) async fn agent_trash(&self, thread: String) -> Result<(), String> {
+    self.agent_mail_write(MailChange::Trash { thread }).await
   }
 
   /// An agent marks a thread read or unread.
@@ -5039,9 +4825,46 @@ impl Engine {
       .is_some_and(|error| is_signed_out(&error))
   }
 
+  /// `Command::SetPresence`: how the user shows from now on, kept for `presence_loop` to repeat. Away is Google
+  /// Chat's "Set as away": the account stops sharing that it is there.
+  pub(crate) async fn set_presence(&self, presence: Presence) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: presence was not changed."));
+    }
+    let before = self
+      .presence
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .replace(presence);
+    if before == Some(presence) {
+      return Ok(());
+    }
+    let shared = presence != Presence::Away;
+    let result = if before.is_none_or(|before| (before != Presence::Away) != shared) {
+      let request = proto::SetPresenceSharedRequest {
+        request_header: Some(request_header()),
+        presence_shared: Some(shared),
+      };
+      self
+        .http
+        .api::<_, proto::SetPresenceSharedResponse>("set_presence_shared", &request)
+        .await
+        .map(|_| ())
+    } else {
+      Ok(())
+    };
+    self.heartbeat(presence).await;
+    result
+  }
+
+  /// What `set_presence` last asked for; `None` before the app first said.
+  pub(crate) fn presence(&self) -> Option<Presence> {
+    *self.presence.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+  }
+
   /// The schedules sit behind two of the web app's page RPCs. Both speak the same shape:
   /// `[_, match time zone, time zone, [[_, days, start minute, end minute, enabled], ...]]`.
-  async fn load_dnd(&self) -> Result<()> {
+  pub(crate) async fn dnd_schedules(&self) -> Result<DndSchedules> {
     let answer = self.http.page_rpc("bqAG7c", &serde_json::json!([device_time_zone()])).await?;
     let settings = &answer[0];
     let flag = |value: &serde_json::Value| value.as_bool().unwrap_or(value.as_i64() == Some(1));
@@ -5061,15 +4884,18 @@ impl Engine {
         end: schedule[3].as_u64().unwrap_or(0) as u16,
         enabled: flag(&schedule[4]),
       });
-    self.emit(Event::Dnd(DndSchedules {
+    Ok(DndSchedules {
       match_time_zone: flag(&settings[1]),
       time_zone: settings[2].as_str().map_or_else(device_time_zone, str::to_string),
       schedules: schedules.collect(),
-    }));
-    Ok(())
+    })
   }
 
-  async fn save_dnd(&self, mut schedules: DndSchedules) -> Result<()> {
+  /// `Command::SaveDnd`: replaces the schedules and publishes them.
+  pub(crate) async fn save_dnd(&self, mut schedules: DndSchedules) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: the schedules were not saved."));
+    }
     if schedules.match_time_zone || schedules.time_zone.is_empty() {
       schedules.time_zone = device_time_zone();
     }
@@ -5171,28 +4997,36 @@ impl Engine {
     }
   }
 
-  /// Reads the user's own status. True when the session was refused.
+  /// Reads the user's own status and publishes it. True when the session was refused.
   async fn refresh_mine(&self) -> bool {
-    let request = proto::GetSelfUserStatusRequest {
-      request_header: Some(request_header()),
-      ..Default::default()
-    };
-    match self
-      .http
-      .api::<_, proto::GetSelfUserStatusResponse>("get_self_user_status", &request)
-      .await
-    {
-      Ok(answer) => {
-        if let Some(status) = answer.user_status {
-          self.emit(Event::Mine(mine_from(&status)));
-        }
+    match self.read_mine().await {
+      Ok(Some(status)) => {
+        self.emit(Event::Mine(status));
         false
       },
+      Ok(None) => false,
       Err(error) => is_signed_out(&error),
     }
   }
 
-  async fn set_dnd(&self, choice: DndFor) -> Result<()> {
+  /// The user's own status as Google Chat has it now; `None` when it answered none.
+  pub(crate) async fn read_mine(&self) -> Result<Option<MyStatus>> {
+    let request = proto::GetSelfUserStatusRequest {
+      request_header: Some(request_header()),
+      ..Default::default()
+    };
+    let answer = self
+      .http
+      .api::<_, proto::GetSelfUserStatusResponse>("get_self_user_status", &request)
+      .await?;
+    Ok(answer.user_status.as_ref().map(mine_from))
+  }
+
+  /// `Command::SetDnd`, then the user's status read again and published.
+  pub(crate) async fn set_dnd(&self, choice: DndFor) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: do not disturb was not changed."));
+    }
     // The web client writes this through a page RPC, not the protobuf endpoint.
     let usec = match choice {
       DndFor::Off => 0,
@@ -5203,7 +5037,11 @@ impl Engine {
     Ok(())
   }
 
-  async fn set_status(&self, emoji: String, text: String, until: Option<i64>) -> Result<()> {
+  /// `Command::SetStatus`, then the user's status read again and published.
+  pub(crate) async fn set_status(&self, emoji: String, text: String, until: Option<i64>) -> Result<()> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: the status was not changed."));
+    }
     let clearing = emoji.is_empty() && text.is_empty();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
     let remaining = until.map_or(7 * 24 * 3600 * 1_000_000, |at| (at - now).max(1_000_000));
@@ -5217,17 +5055,21 @@ impl Engine {
     Ok(())
   }
 
-  async fn create_chat(self: &Arc<Self>, user_ids: Vec<String>) -> Result<()> {
+  /// `Command::CreateChat`: the chat with these people, created when there is none; answers its id.
+  pub(crate) async fn create_chat(self: &Arc<Self>, user_ids: Vec<String>) -> Result<GroupId> {
+    if self.readonly {
+      return Err(refuse("Read-only mode: the chat was not created."));
+    }
     let me = self.me_id();
     let mut ids: Vec<String> = user_ids.into_iter().filter(|id| id != &me).collect();
     ids.sort();
     ids.dedup();
     if ids.is_empty() {
-      bail!("pick at least one person");
+      return Err(refuse("pick at least one person"));
     }
     if let Some(group) = self.existing_chat(&ids) {
-      self.emit(Event::OpenChat(group));
-      return Ok(());
+      self.emit(Event::OpenChat(group.clone()));
+      return Ok(group);
     }
     // Nothing holds the chat back from the screen while Google creates it.
     let starting = {
@@ -5306,9 +5148,9 @@ impl Engine {
       state.groups.insert(group.id.clone(), group.clone());
     }
     self.emit(Event::GroupUpsert(group));
-    self.emit(Event::OpenChat(group_id));
+    self.emit(Event::OpenChat(group_id.clone()));
     self.queue_world_refresh();
-    Ok(())
+    Ok(group_id)
   }
 
   fn existing_chat(&self, ids: &[String]) -> Option<GroupId> {
@@ -5569,6 +5411,43 @@ fn block_arguments(group: &GroupId, person: Option<&str>, blocked: bool) -> serd
 fn delete_arguments(group: &GroupId) -> serde_json::Value {
   serde_json::json!([page_group_id(group)])
 }
+
+/// What `Event::Error` says when blocking or unblocking did not happen.
+const fn blocked_failure(blocked: bool) -> &'static str {
+  if blocked {
+    "The conversation was not blocked."
+  } else {
+    "The conversation was not unblocked."
+  }
+}
+
+/// A change refused before anything went out, with the text to show.
+#[derive(Debug)]
+pub(crate) struct Refused(pub(crate) String);
+
+impl std::fmt::Display for Refused {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(&self.0)
+  }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse(text: &str) -> anyhow::Error {
+  anyhow!(Refused(text.to_string()))
+}
+
+/// The conversation a change names is no longer held. The app had nothing to show for it; an agent is told.
+#[derive(Debug)]
+pub(crate) struct Gone;
+
+impl std::fmt::Display for Gone {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str("This conversation is no longer there.")
+  }
+}
+
+impl std::error::Error for Gone {}
 
 #[cfg(test)]
 mod tests {

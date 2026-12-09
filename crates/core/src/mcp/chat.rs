@@ -29,7 +29,7 @@ use super::shared::{
   MAX_ANSWER, answer, clip, cursor, keep_end, local, loose_count, loose_flag, loose_text, now_line, parse, read_only,
   stamp, writes,
 };
-use crate::engine::{Engine, Page};
+use crate::engine::{Carried, Engine, Page};
 use crate::fuzzy::Fuzzy;
 use crate::model::{AttachmentKind, Chip, ChipKind, Group, GroupId, GroupKind, Message, Micros, Notify, User};
 
@@ -37,7 +37,8 @@ use crate::model::{AttachmentKind, Chip, ChipKind, Group, GroupId, GroupKind, Me
 pub(super) const INSTRUCTIONS: &str = "Google Chat: catch up with inbox. To answer someone the user did not name, \
 start with recent_activity. Find a chat with find_conversations, read it with read_conversation, and find a word or \
 topic across every chat with search_messages. Wherever a `conversation` is asked for, a name (\"Jordan Park\"), \
-part of one, or an id (dm/…, space/…) works. Reading changes nothing: messages stay unread.";
+part of one, or an id (dm/…, space/…) works. Reading changes nothing: messages stay unread. Each message \
+read_conversation shows ends with its #id, which the tools that act on one message take.";
 
 /// Every chat tool `call` runs, `send_message` included (it refuses while sending is off).
 const TOOLS: [&str; 6] = [
@@ -51,7 +52,7 @@ const TOOLS: [&str; 6] = [
 
 /// `call` runs a tool of this name.
 pub(super) fn owns(name: &str) -> bool {
-  TOOLS.contains(&name)
+  TOOLS.contains(&name) || super::chat_messages::owns(name)
 }
 
 const MINUTE: Micros = 60_000_000;
@@ -66,23 +67,82 @@ const SHOWN_EACH: usize = 6;
 /// One-line spaces `recent_activity` lists at most.
 const STAMPS: usize = 8;
 
-/// Conversations read with `read_conversation` since the last send. `send_message` writes only to one of them, so
-/// the model has the conversation in front of it when it writes the message.
+/// Conversations read with `read_conversation` since the last send, and the messages its reads showed.
+/// `send_message` writes only to one of those conversations, so the model has the conversation in front of it when it
+/// writes the message; the tools that act on one message find it among those shown when the engine does not hold it.
 #[derive(Default)]
-pub(super) struct Reads(Mutex<HashSet<GroupId>>);
+pub(super) struct Reads {
+  groups: Mutex<HashSet<GroupId>>,
+  /// The messages shown, per conversation, the conversation read last at the end.
+  seen: Mutex<Vec<(GroupId, Shown)>>,
+}
+
+/// The messages reads of one conversation showed, by id.
+type Shown = HashMap<String, Arc<Message>>;
+
+/// Conversations whose shown messages `Reads` keeps.
+const SEEN_GROUPS: usize = 16;
+/// Messages `Reads` keeps of one conversation; past it the older ones go.
+const SEEN_EACH: usize = 2000;
 
 impl Reads {
   fn mark(&self, group: &GroupId) {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(group.clone());
+    self.groups.lock().unwrap_or_else(PoisonError::into_inner).insert(group.clone());
   }
 
-  fn has(&self, group: &GroupId) -> bool {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(group)
+  pub(super) fn has(&self, group: &GroupId) -> bool {
+    self.groups.lock().unwrap_or_else(PoisonError::into_inner).contains(group)
   }
 
-  fn clear(&self) {
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+  pub(super) fn clear(&self) {
+    self.groups.lock().unwrap_or_else(PoisonError::into_inner).clear();
   }
+
+  /// Keeps the messages a read of `group` showed. One still being sent has no id yet and is left out.
+  fn saw<'a>(&self, group: &GroupId, messages: impl IntoIterator<Item = &'a Arc<Message>>) {
+    let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut held = match seen.iter().position(|(id, _)| id == group) {
+      Some(index) => seen.remove(index).1,
+      None => HashMap::new(),
+    };
+    if held.len() > SEEN_EACH {
+      held.clear();
+    }
+    let shown = messages.into_iter().filter(|message| !message.pending);
+    held.extend(shown.map(|message| (message.id.clone(), Arc::clone(message))));
+    seen.push((group.clone(), held));
+    if seen.len() > SEEN_GROUPS {
+      seen.remove(0);
+    }
+  }
+
+  /// A message of `group` a read showed: by its id, else the first message of the thread of that id.
+  pub(super) fn seen(&self, group: &GroupId, reference: &str) -> Option<Arc<Message>> {
+    let find = |held: &Shown| {
+      held
+        .get(reference)
+        .or_else(|| held.values().find(|message| !message.reply && message.topic() == reference))
+        .cloned()
+    };
+    let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = seen.iter().find(|(id, _)| id == group).and_then(|(_, held)| find(held));
+    drop(seen);
+    found
+  }
+
+  /// Drops a message that changed since a read showed it: acting on it again needs a new read.
+  pub(super) fn forget(&self, group: &GroupId, id: &str) {
+    let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, held)) = seen.iter_mut().find(|(seen, _)| seen == group) {
+      held.remove(id);
+    }
+  }
+}
+
+/// The message of `group` that `reference` (a message id, or a thread's) names: as the engine holds it, which is
+/// current, else as a read showed it.
+pub(super) fn find_message(engine: &Engine, reads: &Reads, group: &GroupId, reference: &str) -> Option<Arc<Message>> {
+  engine.message(group, reference).or_else(|| reads.seen(group, reference))
 }
 
 /// Tool descriptors. `send_message` is included only when `allow_send` is true.
@@ -154,10 +214,12 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
       "name": "read_conversation",
       "title": "Read a chat",
       "description": "Read the messages of one conversation, oldest first, ending at the latest message. \
-    Replies in a thread are indented under the message they answer, and each top-level message ends with #id \
-    (what send_message takes as `thread`). To go further back, pass the `before` value given at the end of the \
-    previous answer. To see what surrounds a search result, pass its `around` value. To read only one thread, pass \
-    its `thread`. To find a word or topic, call search_messages instead of paging back.",
+    Replies in a thread are indented under the message they answer. Each message ends with its #id, which the tools \
+    that act on one message take; a top-level message's #id is also its thread (what send_message takes as \
+    `thread`). Reactions show as {👍2 ❤️1}, with \"incl. you\" on the user's own. To go further back, pass the \
+    `before` value given at the end of the previous answer. To see what surrounds a search result, pass its `around` \
+    value. To read only one thread, pass its `thread`. To find a word or topic, call search_messages instead of \
+    paging back.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -201,14 +263,17 @@ pub(super) fn list(allow_send: bool) -> Vec<Value> {
 It is posted for real and the people there see it at once: send only what the user asked for. `conversation` \
 has to be an id or a full name; with anything less nothing is sent and the matching conversations are listed. \
 With `thread` the message is a reply inside that thread; without it, it goes to the main conversation. \
+With `quote` it quotes one message of the conversation in a reply, as \"Quote in reply\" does; to send a message \
+to another conversation, call forward_message. \
 Read the conversation with read_conversation first: a send to a conversation not read since the last send is refused.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "conversation": { "type": "string", "description": "The conversation's id (dm/… or space/…) or its full name." },
-          "text": { "type": "string", "description": "The message. Google Chat formatting works: *bold*, _italic_, `code`. To mention a member, write @ and their full name as read_conversation shows it (@Jordan Park); in a space or a group chat, @all mentions everyone there." },
+          "text": { "type": "string", "description": "The message. Google Chat formatting works: *bold*, _italic_, `code`, and three backticks on the lines around a code block. To mention a member, write @ and their full name as read_conversation shows it (@Jordan Park); in a space or a group chat, @all mentions everyone there." },
           "files": { "type": "array", "items": { "type": "string" }, "description": "Files to attach: absolute paths on this computer (~ works), such as ~/Documents/report.pdf." },
-          "thread": { "type": "string", "description": "Reply in a thread: the #id that ends a top-level message in read_conversation." }
+          "thread": { "type": "string", "description": "Reply in a thread: the #id of its top-level message, or of any message in it, in read_conversation." },
+          "quote": { "type": "string", "description": "Quote a message of this conversation in the reply: its #id in read_conversation." }
         },
         "required": ["conversation"],
         "additionalProperties": false
@@ -216,8 +281,13 @@ Read the conversation with read_conversation first: a send to a conversation not
       "annotations": writes(false, false),
     }));
   }
+  tools.extend(super::chat_messages::list(allow_send));
   tools
 }
+
+/// The answer of a chat write tool while sending is off.
+pub(super) const SENDING_OFF: &str =
+  "Sending is turned off. The user can allow it in Working: Settings, Agents, \"Let agents send messages\".";
 
 /// Runs a tool. `None` when there is no tool of that name.
 pub(super) async fn call(
@@ -234,10 +304,12 @@ pub(super) async fn call(
     "read_conversation" => read_conversation(engine, reads, arguments).await,
     "search_messages" => search_messages(engine, arguments).await,
     "send_message" if allow_send => send_message(engine, reads, arguments).await,
-    "send_message" => Err(
-      "Sending is turned off. The user can allow it in Working: Settings, Agents, \"Let agents send messages\".".into(),
-    ),
-    _ => return None,
+    "send_message" => Err(SENDING_OFF.into()),
+    _ => {
+      return super::chat_messages::call(engine, reads, allow_send, name, arguments)
+        .await
+        .map(answer);
+    },
   };
   Some(answer(outcome))
 }
@@ -320,6 +392,8 @@ struct SendArgs {
   files: Vec<String>,
   #[serde(default, deserialize_with = "loose_text")]
   thread: Option<String>,
+  #[serde(default, deserialize_with = "loose_text")]
+  quote: Option<String>,
 }
 
 // ---- Words for things ----
@@ -349,16 +423,16 @@ const fn kind_text(kind: GroupKind) -> &'static str {
 }
 
 /// A conversation as answers name it: `Jordan Park (direct message, dm/abc)`.
-fn label(group: &Group) -> String {
+pub(super) fn label(group: &Group) -> String {
   format!("{} ({}, {})", group.name, kind_text(group.kind), id_text(&group.id))
 }
 
-fn offline(error: anyhow::Error) -> String {
+pub(super) fn offline(error: anyhow::Error) -> String {
   format!("Google Chat did not answer: {error:#}. Try again in a moment.")
 }
 
 /// Every conversation, most recently active first, with the text it is found by.
-fn directory(engine: &Engine) -> Vec<(Group, String)> {
+pub(super) fn directory(engine: &Engine) -> Vec<(Group, String)> {
   let mut all = engine.directory();
   all.sort_by_key(|(group, _)| Reverse(group.sort_time));
   all
@@ -367,7 +441,7 @@ fn directory(engine: &Engine) -> Vec<(Group, String)> {
 /// Finds the conversation a model means by an id, a name, or part of a name. A match is taken only when it
 /// stands alone (among equally good ones, a one-to-one chat with a person wins); otherwise the answer lists
 /// what matched. `exact` takes ids and full names only, for anything that writes.
-fn resolve(directory: &[(Group, String)], reference: &str, exact: bool) -> Result<Group, String> {
+pub(super) fn resolve(directory: &[(Group, String)], reference: &str, exact: bool) -> Result<Group, String> {
   let reference = reference.trim();
   if reference.is_empty() {
     return Err("`conversation` is empty. Pass the name or id of a conversation.".into());
@@ -480,16 +554,28 @@ fn line(message: &Message, me: &str) -> String {
   if message.edited {
     out.push_str(" (edited)");
   }
+  if message.starred {
+    out.push_str(" (starred)");
+  }
   if !message.reactions.is_empty() {
     let reactions: Vec<String> = message
       .reactions
       .iter()
-      .map(|reaction| format!("{}{}", reaction.emoji, reaction.count))
+      .map(|reaction| {
+        let mine = if reaction.mine { " incl. you" } else { "" };
+        format!("{}{}{mine}", reaction.emoji, reaction.count)
+      })
       .collect();
-    let _ = write!(out, " {{{}}}", reactions.join(" "));
+    let _ = write!(out, " {{{}}}", reactions.join(", "));
   }
-  if !message.is_thread_reply() && !message.pending {
-    let _ = write!(out, " #{}", message.topic());
+  // A top-level message is named by its thread, which also names the message itself to the message tools.
+  if !message.pending {
+    let id = if message.is_thread_reply() {
+      &message.id
+    } else {
+      message.topic()
+    };
+    let _ = write!(out, " #{id}");
   }
   out
 }
@@ -980,7 +1066,7 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
     if args.before.is_some() || args.around.is_some() {
       return Err("`thread` reads one whole thread: leave out `before` and `around`.".into());
     }
-    let answer = read_thread(engine, &group, thread, &me).await?;
+    let answer = read_thread(engine, reads, &group, thread, &me).await?;
     reads.mark(&group.id);
     return Ok(answer);
   }
@@ -1027,6 +1113,7 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
 
   reads.mark(&group.id);
   let messages: Vec<&Arc<Message>> = topics.iter().flat_map(|(_, messages)| messages).collect();
+  reads.saw(&group.id, messages.iter().copied());
   if messages.is_empty() {
     return Ok(format!(
       "{}: no messages{}.",
@@ -1063,13 +1150,22 @@ async fn read_conversation(engine: &Arc<Engine>, reads: &Reads, arguments: Value
   Ok(keep_end(out))
 }
 
-/// One thread of a conversation, found among its latest pages.
-async fn read_thread(engine: &Arc<Engine>, group: &Group, thread: &str, me: &str) -> Result<String, String> {
-  let in_thread = |messages: &Vec<Arc<Message>>| messages.first().is_some_and(|first| first.topic() == thread);
+/// One thread of a conversation, found among its latest pages: by its id, or the id of a message in it.
+async fn read_thread(
+  engine: &Arc<Engine>,
+  reads: &Reads,
+  group: &Group,
+  thread: &str,
+  me: &str,
+) -> Result<String, String> {
+  let in_thread = |messages: &Vec<Arc<Message>>| {
+    messages.first().is_some_and(|first| first.topic() == thread) || messages.iter().any(|message| message.id == thread)
+  };
   let mut page = engine.topics(&group.id, Page::Latest).await.map_err(offline)?;
   // The thread is usually recent: look a few pages back at most.
   for _ in 0..4 {
     if let Some((_, messages)) = page.topics.iter().find(|(_, messages)| in_thread(messages)) {
+      reads.saw(&group.id, messages);
       return Ok(format!(
         "{}, thread #{thread}. {} messages, oldest first. {}\n{}",
         label(group),
@@ -1185,11 +1281,32 @@ async fn send_message(engine: &Arc<Engine>, reads: &Reads, arguments: Value) -> 
       label(&group)
     ));
   }
-  let thread = args
+  // A thread named by any of its messages is that message's thread.
+  let thread: Option<String> = args
     .thread
     .as_deref()
     .map(|thread| thread.trim_start_matches('#'))
-    .filter(|thread| !thread.is_empty());
+    .filter(|thread| !thread.is_empty())
+    .map(|thread| {
+      find_message(engine, reads, &group.id, thread)
+        .map_or_else(|| thread.to_string(), |message| message.topic().to_string())
+    });
+  let carried = match args.quote.as_deref().map(|quote| quote.trim_start_matches('#')) {
+    Some(quote) => {
+      let Some(message) =
+        find_message(engine, reads, &group.id, quote).filter(|message| !message.pending && !message.system)
+      else {
+        return Err(format!(
+          "Nothing was sent: no message #{quote} of {} was read to quote. Pass as `quote` a #id that \
+read_conversation shows for this conversation.",
+          label(&group)
+        ));
+      };
+      Some(Carried::reply(message, group.id.clone()))
+    },
+    None => None,
+  };
+  let quoting = carried.is_some();
   let attached = match files.len() {
     0 => String::new(),
     1 => " with 1 file".to_string(),
@@ -1205,16 +1322,18 @@ async fn send_message(engine: &Arc<Engine>, reads: &Reads, arguments: Value) -> 
     Vec::new()
   };
   let mentions = mentions(text, group.kind, &members);
+  let in_thread = thread.is_some();
   engine
-    .send_now(&group.id, thread, text, &mentions, files)
+    .send(group.id.clone(), thread, text, &mentions, carried, files)
     .await
     .map_err(|error| format!("Nothing was sent: {error:#}."))?;
   reads.clear();
   Ok(format!(
-    "Sent to {}{}{attached}.",
+    "Sent to {}{}{}{attached}.",
     label(&group),
-    if thread.is_some() {
-      ", in that thread"
+    if in_thread { ", in that thread" } else { "" },
+    if quoting {
+      ", quoting that message"
     } else {
       ""
     }
@@ -1224,7 +1343,7 @@ async fn send_message(engine: &Arc<Engine>, reads: &Reads, arguments: Value) -> 
 /// The mentions of a message written as plain text: each `@` that starts a word and is followed by the full name
 /// of a member (the longest that fits, in any case) or, in a conversation that has it (a space or a group chat), by
 /// `all`. A name two members share mentions neither. Without these the message says "@all" and mentions no one.
-fn mentions(text: &str, kind: GroupKind, members: &[User]) -> Vec<Chip> {
+pub(super) fn mentions(text: &str, kind: GroupKind, members: &[User]) -> Vec<Chip> {
   let everyone = matches!(kind, GroupKind::Space | GroupKind::GroupDm);
   let word = |next: char| next.is_alphanumeric() || next == '_';
   // What follows the `@` at `at` when it starts with `name` as whole words: where the name ends.
@@ -1268,7 +1387,8 @@ fn mentions(text: &str, kind: GroupKind, members: &[User]) -> Vec<Chip> {
 #[cfg(test)]
 mod tests {
   use super::{
-    InboxArgs, MINUTE, ago, id_text, involvement, keep_newest, keep_oldest, list, mentions, parse, parse_id,
+    InboxArgs, MINUTE, Reads, SendArgs, ago, id_text, involvement, keep_newest, keep_oldest, line, list, mentions,
+    parse, parse_id,
   };
   use crate::model::{
     ChipKind, Group, GroupId, GroupKind, Message, Micros, Notify, Placement, Reaction, Span, SpanKind, User,
@@ -1525,5 +1645,57 @@ mod tests {
     let args: InboxArgs = parse(json!({ "limit": "3", "include_quiet": "true" })).unwrap();
     assert_eq!(args.limit, Some(3));
     assert!(args.include_quiet);
+  }
+
+  #[test]
+  fn each_message_shows_the_id_the_message_tools_take() {
+    let first = said("t1", "t1", "jp", 10);
+    let mut reply = said("r1", "t1", ME, 5);
+    reply.starred = true;
+    reply.reactions = vec![
+      Reaction {
+        emoji: "👍".into(), count: 2, mine: true
+      },
+      Reaction {
+        emoji: "❤️".into(),
+        count: 1,
+        mine: false,
+      },
+    ];
+    assert!(line(&first, ME).ends_with(" #t1"), "a top-level message is named by its thread");
+    let shown = line(&reply, ME);
+    assert!(shown.ends_with("(starred) {👍2 incl. you, ❤️1} #r1"), "{shown}");
+    let mut sending = said("working%1", "", ME, 0);
+    sending.pending = true;
+    assert!(!line(&sending, ME).contains('#'), "a message being sent has no id yet");
+  }
+
+  #[test]
+  fn reads_keep_the_messages_shown_until_they_change() {
+    let reads = Reads::default();
+    let space = GroupId::Space("s".into());
+    let mut first = said("t1", "t1", "jp", 10);
+    // A space moved over from the older threading names a thread apart from its first message.
+    first.topic_id = "topic".into();
+    let mut sending = said("working%1", "", ME, 0);
+    sending.pending = true;
+    let shown = [Arc::new(first), Arc::new(said("r1", "topic", ME, 5)), Arc::new(sending)];
+    reads.saw(&space, &shown);
+    assert_eq!(reads.seen(&space, "r1").map(|message| message.id.clone()), Some("r1".into()));
+    assert_eq!(reads.seen(&space, "topic").map(|message| message.id.clone()), Some("t1".into()));
+    assert!(reads.seen(&space, "working%1").is_none());
+    assert!(reads.seen(&GroupId::Dm("s".into()), "r1").is_none(), "another conversation's");
+    reads.forget(&space, "r1");
+    assert!(reads.seen(&space, "r1").is_none());
+    // Sending forgets which conversations were read, not the messages they showed.
+    reads.clear();
+    assert!(reads.seen(&space, "t1").is_some());
+  }
+
+  #[test]
+  fn send_takes_a_quote() {
+    let args: SendArgs = parse(json!({ "conversation": "dm/a", "text": "yes", "quote": "#m1" })).unwrap();
+    assert_eq!(args.quote.as_deref(), Some("#m1"));
+    assert!(parse::<SendArgs>(json!({ "conversation": "dm/a", "forward": "m1" })).is_err());
   }
 }
