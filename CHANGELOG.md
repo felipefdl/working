@@ -2,6 +2,14 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.24.0 - 2026-12-09
+
+- **Agents can do what you do in the app.** With sending allowed, an agent connected to Working can now edit and delete your messages, react, star, forward, quote in a reply, press card buttons, mark a conversation read or unread, and start a Meet in a conversation. It can pin, mute, hide, block, leave, and move conversations, manage sidebar sections, start chats and spaces, add and remove members, change roles and space details, and set your presence, status, and Do Not Disturb.
+- **More for agents in Mail and Calendar.** An agent allowed to change mail can move threads to the Trash. One allowed to change the calendar can set everything the event editor has: out of office and focus time, repeating, busy or free, visibility, color, and the notification.
+- A code block followed by more text is now sent the way Google Chat itself sends it.
+- On macOS, Copy, Cut, Paste, and Select All now work inside an email.
+- Menus, popovers, and tooltips can reach past the edge of the window.
+
 ## 0.23.0 - 2026-12-06
 
 - **Mark as unread from a message.** The More menu of a message has Mark as unread: the conversation is unread from that message on, and the New line moves above it. It stays unread while you keep the conversation open, also when new messages arrive, until you write in it, leave and come back, or mark it as read.
