@@ -2,6 +2,11 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.26.0 - 2026-12-10
+
+- **Working reaches Google the way your browser does.** Chat, Mail, and Calendar now connect as the same browser the app's own sign-in and Meet windows are: Safari on macOS and Linux, Edge on Windows. Before, they connected as a different browser than those windows. You stay signed in.
+- When Gmail or Calendar cannot open, Working now says so for that one, and keeps you signed in to the rest.
+
 ## 0.25.0 - 2026-12-09
 
 - **One search field in Mail.** While Mail is open, the search field at the top of the window searches your mail. Mail's own search field is gone, and Find goes to the one at the top.
