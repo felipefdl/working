@@ -9,7 +9,10 @@
 //! The call's chat is Meet's too: the script reads the messages out of Meet's chat panel and writes into its
 //! field, and the panel beside the tiles here draws them.
 //!
-//! Closing the window drops the webview, which leaves the call.
+//! Closing the window, by any way, first sends the page to a blank one (`CallView::close`): Meet hears its page go,
+//! as when a browser tab closes, and leaves the meeting at once, releasing the microphone and the camera. The
+//! window goes a moment later. Dropping the webview alone ends the page without telling it, and the others keep
+//! seeing the user in the meeting until Google gives up on the connection.
 
 use std::borrow::Cow;
 
@@ -44,6 +47,10 @@ use crate::webview;
 /// browser there.
 #[cfg(not(target_os = "windows"))]
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
+
+/// How long a closing call window stays after its page was sent away, for the blank page to come in and the old
+/// one to tell Meet it left.
+const UNLOAD: std::time::Duration = std::time::Duration::from_millis(300);
 
 const TOP_BAR_HEIGHT: f32 = 44.0;
 const CONTROLS_HEIGHT: f32 = 68.0;
@@ -270,6 +277,8 @@ struct CallView {
   /// Redraws the bar when the main window closes or opens again, for the button that opens it.
   #[cfg(target_os = "macos")]
   _main: Subscription,
+  /// The page is on its way out and the window goes when this ends: see `close`.
+  closing: Option<Task<()>>,
 }
 
 impl CallView {
@@ -430,11 +439,17 @@ impl CallView {
     });
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
+    // The window's own close button: the page leaves first, and `close` takes the window away.
+    let view = cx.weak_entity();
+    window.on_window_should_close(cx, move |window, cx| {
+      view.update(cx, |this, cx| this.close(window, cx)).is_err()
+    });
     Self {
       focus,
       hint: None,
       people: Vec::new(),
       _images: cx.observe(&cx.global::<Images>().tick().clone(), |_, _, cx| cx.notify()),
+      closing: None,
       web: None,
       url: url.to_string(),
       code: code.into(),
@@ -1067,11 +1082,34 @@ impl CallView {
 
   fn on_report(&mut self, state: CallState, window: &mut Window, cx: &mut Context<Self>) {
     if state.phase == Phase::Ended {
-      window.remove_window();
+      self.close(window, cx);
       return;
     }
     self.state = state;
     cx.notify();
+  }
+
+  /// Closes the window, after the page has left: it is sent to a blank page first, so Meet's own handlers of a
+  /// page going away run and the meeting hears the user leave. The window goes `UNLOAD` later, by when the blank
+  /// page is in. Every way to close the window ends here, the window's own close button included
+  /// (`on_window_should_close`).
+  fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.closing.is_some() {
+      return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+      self.share = None;
+    }
+    if self.web.is_none() {
+      window.remove_window();
+      return;
+    }
+    self.with_web(|web| web.load_url("about:blank"), cx);
+    self.closing = Some(cx.spawn_in(window, async move |_, cx| {
+      cx.background_executor().timer(UNLOAD).await;
+      let _ = cx.update(|window, _| window.remove_window());
+    }));
   }
 
   /// Calls one of the functions `call.js` exposes as `window.__working`.
@@ -1532,19 +1570,22 @@ pub fn open(url: &str, cx: &mut App) {
   .detach();
 }
 
-/// Asks before closing `window` when it is a call window in a call, and closes it on Leave. Says whether it asked:
-/// any other window is the caller's to close.
+/// Closes `window` when it is a call window, asking first in a call, and says whether it was one: any other window
+/// is the caller's to close.
 #[cfg(target_os = "macos")]
-pub fn ask_to_leave(window: AnyWindowHandle, cx: &mut App) -> bool {
-  let in_call = cx.try_global::<Calls>().is_some_and(|calls| {
-    calls.0.iter().any(|(handle, view)| {
-      *handle == window && view.upgrade().is_some_and(|view| view.read(cx).state.phase == Phase::Call)
-    })
-  });
-  if !in_call {
+pub fn close_window(window: AnyWindowHandle, cx: &mut App) -> bool {
+  let call = cx
+    .try_global::<Calls>()
+    .and_then(|calls| calls.0.iter().find(|(handle, _)| *handle == window))
+    .and_then(|(_, view)| view.upgrade());
+  let Some(call) = call else {
     return false;
-  }
+  };
   let _ = window.update(cx, |_, window, cx| {
+    if call.read(cx).state.phase != Phase::Call {
+      call.update(cx, |this, cx| this.close(window, cx));
+      return;
+    }
     let answer = window.prompt(
       PromptLevel::Warning,
       "Leave the call?",
@@ -1555,7 +1596,7 @@ pub fn ask_to_leave(window: AnyWindowHandle, cx: &mut App) -> bool {
     window
       .spawn(cx, async move |cx| {
         if answer.await == Ok(0) {
-          let _ = cx.update(|window, _| window.remove_window());
+          let _ = cx.update(|window, cx| call.update(cx, |this, cx| this.close(window, cx)));
         }
       })
       .detach();

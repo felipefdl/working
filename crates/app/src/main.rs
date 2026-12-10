@@ -319,7 +319,7 @@ fn main() {
       cx.on_action(|_: &CloseWindow, cx| {
         cx.defer(|cx| {
           if let Some(window) = cx.active_window()
-            && !call::ask_to_leave(window, cx)
+            && !call::close_window(window, cx)
           {
             let _ = window.update(cx, |_, window, _| window.remove_window());
           }
