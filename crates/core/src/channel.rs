@@ -16,11 +16,15 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use http_body_util::BodyExt as _;
 use prost::Message;
 
+use crate::browser::{self, Kind};
 use crate::http::Http;
 use crate::proto;
 
+/// The page the stream belongs to.
+const PAGE: Kind = Kind::Fetch("https://chat.google.com");
 const EVENTS_URL: &str = "https://chat.google.com/webchannel/events_encoded";
 const REGISTER_URL: &str = "https://chat.google.com/webchannel/register";
 /// The server sends a keep-alive every 15 to 30 s; two missed in a row means the stream is dead.
@@ -85,9 +89,7 @@ impl Channel {
   }
 
   async fn open(&self, http: &Http, sink: &tokio::sync::mpsc::UnboundedSender<ChannelEvent>) -> Result<()> {
-    let register = http
-      .stream_client()
-      .post(REGISTER_URL)
+    let register = browser::post(http.stream_client(), PAGE, REGISTER_URL)
       .header("content-type", "application/x-protobuf")
       .send()
       .await?;
@@ -99,7 +101,7 @@ impl Channel {
 
   /// One streaming request: reads arrays until the server ends the response.
   async fn poll(&self, http: &Http, sink: &tokio::sync::mpsc::UnboundedSender<ChannelEvent>, init: bool) -> Result<()> {
-    let request = http.stream_client().get(EVENTS_URL);
+    let request = browser::get(http.stream_client(), PAGE, EVENTS_URL);
     let request = if init {
       request.query(&[
         ("VER", "8"),
@@ -145,10 +147,14 @@ impl Channel {
 
     let mut parser = ChunkParser::default();
     loop {
-      let chunk = tokio::time::timeout(SILENCE_LIMIT, response.chunk())
+      let frame = tokio::time::timeout(SILENCE_LIMIT, response.frame())
         .await
-        .map_err(|_| anyhow!("stream went silent"))??;
-      let Some(chunk) = chunk else { return Ok(()) };
+        .map_err(|_| anyhow!("stream went silent"))?;
+      let Some(frame) = frame else { return Ok(()) };
+      // Trailers carry no arrays.
+      let Ok(chunk) = frame?.into_data() else {
+        continue;
+      };
       parser.push(&chunk);
       while let Some(payload) = parser.next() {
         self.handle_payload(&payload, sink)?;
@@ -210,9 +216,7 @@ impl Channel {
     let rid = self.request_id.fetch_add(1, Ordering::Relaxed).to_string();
     let data = format!(r#"{{"data": "{}"}}"#, BASE64.encode(request.encode_to_vec()));
     let body = format!("count=1&ofs={ofs}&req0___data__={}", urlencoding::encode(&data));
-    let response = http
-      .stream_client()
-      .post(EVENTS_URL)
+    let response = browser::post(http.stream_client(), PAGE, EVENTS_URL)
       .query(&[
         ("VER", "8"),
         ("RID", rid.as_str()),

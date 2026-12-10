@@ -150,7 +150,7 @@ While a change is still in progress, verify the packages it touches with `just t
 
 Clippy and the tests build for the host only. Code behind `#[cfg(target_os = "...")]` compiles on that OS alone, so a change to it also needs a clippy and nextest run on that OS: `just task <package>` on macOS and Linux, and on Windows the same two commands through cargo (`cargo clippy -p <package> --all-targets -- -D warnings`, `cargo nextest run -p <package>`).
 
-`.github/workflows/ci.yml` does this on every push to `main` and every pull request: the full gate on macOS, and clippy plus the tests on Linux and Windows.
+`.github/workflows/ci.yml` does this on every push to `main` and every pull request: the full gate on macOS, clippy plus the tests on Linux and Windows x64, and a build of the app on Windows Arm64, the release target no other job compiles.
 
 On macOS, the first execution of every freshly linked test binary is scanned by XProtect, which costs more than the compile itself on a large test suite and does not appear in cargo timings. Adding the terminal application under System Settings, Privacy and Security, Developer Tools exempts the binaries it spawns. That is a local machine trade-off between build speed and an operating system security feature, so it stays a per-developer choice and never a gate requirement. See the [cargo-nextest macOS notes](https://nexte.st/docs/installation/macos/).
 

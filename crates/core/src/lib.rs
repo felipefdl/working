@@ -3,6 +3,7 @@
 //! The core owns a Tokio runtime on its own threads. A UI on any executor sends [`Command`]s and awaits
 //! [`Event`]s; nothing here touches the UI thread.
 
+mod browser;
 mod cache;
 mod calendar;
 mod channel;
@@ -25,6 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use browser::user_agent;
 pub use calendar::{EVENT_COLORS, boundary_date, local_instant, local_midnight, local_time};
 pub use engine::device_time_zone;
 pub use http::SessionCookie;

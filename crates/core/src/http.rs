@@ -8,24 +8,27 @@
 )]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use prost::Message;
-use reqwest::cookie::{CookieStore, Jar};
-use reqwest::header::HeaderValue;
+use regex::Regex;
 use serde::Deserialize;
+use wreq::cookie::{CookieStore, Cookies, Jar};
+use wreq::header::{self, HeaderValue};
+use wreq::redirect::Policy;
+use wreq::{Method, StatusCode, Uri, Version};
 
+use crate::browser::{self, Kind};
 use crate::proto;
 
 const ORIGIN: &str = "https://chat.google.com";
 const API_BASE: &str = "https://chat.google.com/u/0/api";
 /// Public web client key the Chat web app sends with every API call.
 const API_KEY: &str = "AIzaSyD7InnYR3VKdb4j2rMUEbTCIr2VyEazl6k";
-pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
 /// One cookie of the signed-in Google session.
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -49,7 +52,7 @@ pub fn read_cookies(path: &std::path::Path) -> Result<Vec<SessionCookie>> {
 
 /// Puts the chat cookies of the file at `path` into `jar`, replacing same-named ones.
 fn load_cookies(jar: &Jar, path: &std::path::Path) -> Result<()> {
-  let url = ORIGIN.parse::<reqwest::Url>()?;
+  let url = ORIGIN.parse::<Uri>()?;
   for cookie in &read_cookies(path)? {
     let domain = cookie.domain.trim_start_matches('.');
     // The file also holds cookies of other Google hosts, kept for Meet calls; the chat API never sends those.
@@ -65,7 +68,7 @@ fn load_cookies(jar: &Jar, path: &std::path::Path) -> Result<()> {
         cookie.name, cookie.value, domain, cookie.path
       )
     };
-    jar.add_cookie_str(&line, &url);
+    jar.add(line.as_str(), &url);
   }
   Ok(())
 }
@@ -86,7 +89,7 @@ impl SessionJar {
 }
 
 impl CookieStore for SessionJar {
-  fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &reqwest::Url) {
+  fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Uri) {
     let headers: Vec<&HeaderValue> = cookie_headers.collect();
     {
       let mut refreshed = self.refreshed();
@@ -99,8 +102,8 @@ impl CookieStore for SessionJar {
     self.jar.set_cookies(&mut headers.into_iter(), url);
   }
 
-  fn cookies(&self, url: &reqwest::Url) -> Option<HeaderValue> {
-    self.jar.cookies(url)
+  fn cookies(&self, url: &Uri, version: Version) -> Cookies {
+    self.jar.cookies(url, version)
   }
 }
 
@@ -113,7 +116,7 @@ pub(crate) fn same_cookie(a: &SessionCookie, b: &SessionCookie) -> bool {
 /// for every `google.com` host, written as the file writes them. A header that takes a cookie away, or sets one
 /// for any other host, reads as none, and so does one for `google.com` that a host outside it sent: the file
 /// keeps what this reads, whatever the requests' own jar refuses.
-fn set_cookie(header: &str, url: &reqwest::Url) -> Option<SessionCookie> {
+fn set_cookie(header: &str, url: &Uri) -> Option<SessionCookie> {
   let mut parts = header.split(';').map(str::trim);
   let (name, value) = parts.next()?.split_once('=')?;
   let mut domain = None;
@@ -134,7 +137,7 @@ fn set_cookie(header: &str, url: &reqwest::Url) -> Option<SessionCookie> {
   }
   let domain = match domain.as_deref() {
     Some("google.com") if is_google(url) => ".google.com",
-    None if url.host_str() == Some("chat.google.com") => "chat.google.com",
+    None if url.host() == Some("chat.google.com") => "chat.google.com",
     _ => return None,
   };
   Some(SessionCookie {
@@ -147,10 +150,10 @@ fn set_cookie(header: &str, url: &reqwest::Url) -> Option<SessionCookie> {
 
 /// Whether `url` is an HTTPS address of `google.com` or a host under it: the only ones that set a cookie for
 /// every `google.com` host.
-fn is_google(url: &reqwest::Url) -> bool {
-  url.scheme() == "https"
+fn is_google(url: &Uri) -> bool {
+  url.scheme_str() == Some("https")
     && url
-      .host_str()
+      .host()
       .is_some_and(|host| host == "google.com" || host.ends_with(".google.com"))
 }
 
@@ -171,12 +174,264 @@ impl std::fmt::Display for SignedOut {
 impl std::error::Error for SignedOut {}
 
 /// Whether `url` is Google's sign-in page, where a service sends a session it does not take.
-pub(crate) fn asks_sign_in(url: &reqwest::Url) -> bool {
+pub(crate) fn asks_sign_in(url: &Uri) -> bool {
   let path = url.path();
-  url.host_str() == Some("accounts.google.com")
+  url.host() == Some("accounts.google.com")
     && ["/ServiceLogin", "/InteractiveLogin", "/signin", "/v3/signin"]
       .iter()
       .any(|page| path.starts_with(page))
+}
+
+const ACCOUNTS: &str = "https://accounts.google.com";
+/// The redirects followed back to the service after the hand-back form, as many as a browser follows.
+const HAND_BACK_REDIRECTS: usize = 10;
+
+/// Where opening a service's page ended.
+pub(crate) enum Landing {
+  /// The page the load ended on, and its text: the service's own, a sign-in page, or any other.
+  Page { landed: Uri, text: String },
+  /// Google answered with a page that hands the session back to the service, and the hand-back did not end on a
+  /// page: the page was not one this reads, or its redirects went where a browser would post the session's form
+  /// again or did not end. The session was not refused: the service did not open.
+  NotOpened,
+}
+
+/// Loads a service's page (`page`, on the host `service`) as the user opening it in a tab.
+///
+/// A session that goes back to the service through Google's accounts comes to Safari as a page whose script posts a
+/// form to the service's `/accounts/SetOSID`, rather than as a redirect there. That page is passed as Safari passes it,
+/// once: its form is posted, and the redirects back are followed here, each a new `GET` of the tab without the form's
+/// `origin` and body headers, its `sec-fetch-site` the whole chain's. Any other page, a sign-in included, is the load's
+/// answer as it came. The caller bounds the whole load in time.
+pub(crate) async fn open_page(client: &wreq::Client, page: &str, service: &str) -> wreq::Result<Landing> {
+  let response = browser::get(client, Kind::Page, page).send().await?;
+  let landed = response.uri().clone();
+  let text = response.text().await?;
+  let form = match hand_back(&landed, &text, service) {
+    HandBack::None => return Ok(Landing::Page { landed, text }),
+    HandBack::NotUnderstood => {
+      let lower = text.to_ascii_lowercase();
+      tracing::warn!(
+        "{service}: Google's page that hands the session back could not be read ({} forms, {} fields)",
+        lower.matches("<form").count(),
+        lower.matches("<input").count(),
+      );
+      return Ok(Landing::NotOpened);
+    },
+    HandBack::Post(form) => form,
+  };
+  let body = url::form_urlencoded::Serializer::new(String::new())
+    .extend_pairs(&form.fields)
+    .finish();
+  let referrer = format!("{ACCOUNTS}/");
+  let mut response = browser::post(client, Kind::Form(ACCOUNTS), &form.action)
+    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    .header(header::ORIGIN, ACCOUNTS)
+    .header(header::REFERER, &referrer)
+    .redirect(Policy::none())
+    .body(body)
+    .send()
+    .await?;
+  let mut site = browser::site(ACCOUNTS, &form.action);
+  let mut redirects = 0;
+  loop {
+    let status = response.status();
+    if !status.is_redirection() {
+      let landed = response.uri().clone();
+      return Ok(Landing::Page { landed, text: response.text().await? });
+    }
+    if redirects == HAND_BACK_REDIRECTS {
+      tracing::warn!("{service}: the hand-back's redirects did not end");
+      return Ok(Landing::NotOpened);
+    }
+    redirects += 1;
+    // Only a redirect that turns the post into a `GET` is followed: a 307 or 308 would post the session's form again,
+    // wherever it points.
+    let next = [StatusCode::MOVED_PERMANENTLY, StatusCode::FOUND, StatusCode::SEE_OTHER]
+      .contains(&status)
+      .then(|| redirect_target(&response))
+      .flatten();
+    let Some(next) = next else {
+      tracing::warn!("{service}: the hand-back's redirect ({status}) was not followed");
+      return Ok(Landing::NotOpened);
+    };
+    site = site.max(browser::site(ACCOUNTS, &next));
+    response = browser::redirected(client, Kind::Form(ACCOUNTS), site, &next)
+      .header(header::REFERER, &referrer)
+      .redirect(Policy::none())
+      .send()
+      .await?;
+  }
+}
+
+/// Where a redirect answer sends the tab, when it is an HTTPS address.
+fn redirect_target(response: &wreq::Response) -> Option<String> {
+  let location = response.headers().get(header::LOCATION)?.to_str().ok()?;
+  let next = url::Url::parse(&response.uri().to_string()).ok()?.join(location).ok()?;
+  (next.scheme() == "https").then(|| next.into())
+}
+
+/// What Google's answer to a service's page load asks of the browser.
+#[derive(Debug, PartialEq, Eq)]
+enum HandBack {
+  /// Nothing: the answer is the load's (the service's page, a sign-in page, or any other).
+  None,
+  /// Post this form, which hands the session back to the service.
+  Post(SetOsidForm),
+  /// The answer is a page of Google's accounts that hands the session back, but not as `set_osid_form` reads it.
+  NotUnderstood,
+}
+
+/// What the page `page`, where a load of the service at the host `service` landed (`landed`), asks of the browser.
+#[expect(clippy::expect_used, reason = "a fixed pattern")]
+fn hand_back(landed: &Uri, page: &str, service: &str) -> HandBack {
+  static HANDS_BACK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)<form\b[^>]*/accounts/setosid|\bname\s*=\s*["']?osidt\b"#).expect("valid"));
+  if landed.host() != ACCOUNTS.strip_prefix("https://") {
+    return HandBack::None;
+  }
+  if let Some(form) = set_osid_form(page, service) {
+    return HandBack::Post(form);
+  }
+  if HANDS_BACK.is_match(page) {
+    HandBack::NotUnderstood
+  } else {
+    HandBack::None
+  }
+}
+
+/// The form of Google's page that hands a session back to a service.
+#[derive(PartialEq, Eq)]
+struct SetOsidForm {
+  /// `https://<service>/accounts/SetOSID`, as the form names it.
+  action: String,
+  /// The fields the form posts, in its order. Session material: never logged.
+  fields: Vec<(String, String)>,
+}
+
+/// The action and the fields' names: the values are session material.
+impl std::fmt::Debug for SetOsidForm {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let names: Vec<&str> = self.fields.iter().map(|(name, _)| name.as_str()).collect();
+    formatter
+      .debug_struct("SetOsidForm")
+      .field("action", &self.action)
+      .field("fields", &names)
+      .finish_non_exhaustive()
+  }
+}
+
+/// The page's form when the page is exactly the one that hands the session back to `service`: one form, posted to
+/// `https://<service>/accounts/SetOSID`, carrying an `osidt` field. `None` for any other page. The fields are the
+/// ones a script's `submit()` sends: no button, no disabled field.
+#[expect(clippy::expect_used, reason = "fixed patterns")]
+fn set_osid_form(page: &str, service: &str) -> Option<SetOsidForm> {
+  static FORM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<form\b([^>]*)>(.*?)</form>").expect("valid"));
+  static INPUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<input\b([^>]*)>").expect("valid"));
+  let mut forms = FORM.captures_iter(page);
+  let form = forms.next()?;
+  if forms.next().is_some() || page.to_ascii_lowercase().matches("<form").count() != 1 {
+    return None;
+  }
+  let form_attributes = attributes(form.get(1)?.as_str());
+  if !form_attributes.get("method")?.eq_ignore_ascii_case("post") {
+    return None;
+  }
+  let action = form_attributes.get("action")?.clone();
+  let target = action.parse::<Uri>().ok()?;
+  if target.scheme_str() != Some("https") || target.host() != Some(service) || target.path() != "/accounts/SetOSID" {
+    return None;
+  }
+  let mut fields = Vec::new();
+  for input in INPUT.captures_iter(form.get(2)?.as_str()) {
+    let input = attributes(input.get(1)?.as_str());
+    let kind = input.get("type").map_or("text", String::as_str);
+    // A script's `submit()` sends no button.
+    if input.contains_key("disabled")
+      || ["submit", "button", "image", "reset"]
+        .iter()
+        .any(|button| kind.eq_ignore_ascii_case(button))
+    {
+      continue;
+    }
+    let Some(name) = input.get("name") else {
+      continue;
+    };
+    fields.push((name.clone(), input.get("value").cloned().unwrap_or_default()));
+  }
+  fields
+    .iter()
+    .any(|(name, _)| name == "osidt")
+    .then_some(SetOsidForm { action, fields })
+}
+
+/// A tag's attributes by lowercase name, as HTML reads them: double-quoted, single-quoted, unquoted, or bare (an
+/// empty value), the first of a repeated name kept, values with character references decoded.
+#[expect(clippy::expect_used, reason = "a fixed pattern")]
+fn attributes(tag: &str) -> std::collections::HashMap<String, String> {
+  static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|\s)([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#).expect("valid")
+  });
+  let mut found = std::collections::HashMap::new();
+  for attribute in ATTRIBUTE.captures_iter(tag) {
+    let Some(name) = attribute.get(1) else {
+      continue;
+    };
+    let value = attribute
+      .get(2)
+      .or_else(|| attribute.get(3))
+      .or_else(|| attribute.get(4))
+      .map_or_else(String::new, |value| unescape(value.as_str()));
+    found.entry(name.as_str().to_ascii_lowercase()).or_insert(value);
+  }
+  found
+}
+
+/// `text` with HTML's character references (`&amp;`, `&#61;`, `&#x3d;`, and the like) decoded; an unknown one stays.
+fn unescape(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  let mut rest = text;
+  while let Some(start) = rest.find('&') {
+    out.push_str(&rest[..start]);
+    rest = &rest[start..];
+    let decoded = rest.find(';').and_then(|end| {
+      let character = match &rest[1..end] {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        reference => numeric_reference(reference),
+      }?;
+      Some((character, end))
+    });
+    if let Some((character, end)) = decoded {
+      out.push(character);
+      rest = &rest[end + 1..];
+    } else {
+      out.push('&');
+      rest = &rest[1..];
+    }
+  }
+  out.push_str(rest);
+  out
+}
+
+/// The character of a numeric reference (`#61`, `#x3d`) without its `&` and `;`. One that names no character (zero, a
+/// surrogate, or past U+10FFFF) reads as U+FFFD, as HTML reads it.
+fn numeric_reference(reference: &str) -> Option<char> {
+  let number = reference.strip_prefix('#')?;
+  let (digits, radix) = number.strip_prefix(['x', 'X']).map_or((number, 10), |hex| (hex, 16));
+  if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+    return None;
+  }
+  Some(
+    u32::from_str_radix(digits, radix)
+      .ok()
+      .filter(|&code| code != 0)
+      .and_then(char::from_u32)
+      .unwrap_or(char::REPLACEMENT_CHARACTER),
+  )
 }
 
 /// Adds a line to `session.log`, beside the session file at `cookie_path`: when `who` refused the session, and how
@@ -270,9 +525,9 @@ pub(crate) fn drive_download_url(url: &str) -> Option<String> {
 
 pub struct Http {
   /// Short requests: API calls and downloads.
-  client: reqwest::Client,
+  client: wreq::Client,
   /// Long-lived streaming requests, without an overall timeout.
-  stream_client: reqwest::Client,
+  stream_client: wreq::Client,
   /// The session cookies, shared with both clients, and the file they come from. A Meet call rotates the
   /// session's cookies and saves the new ones to that file; they are read again when the old ones stop working.
   jar: Arc<SessionJar>,
@@ -295,8 +550,7 @@ impl Http {
 
     // No default Origin or Referer: with them, attachment URLs answer 204 instead of redirecting to the file.
     let builder = || {
-      reqwest::Client::builder()
-        .user_agent(USER_AGENT)
+      browser::client()
         .cookie_provider(jar.clone())
         .connect_timeout(Duration::from_secs(15))
         .pool_idle_timeout(Duration::from_secs(120))
@@ -334,7 +588,7 @@ impl Http {
     }
   }
 
-  pub const fn stream_client(&self) -> &reqwest::Client {
+  pub const fn stream_client(&self) -> &wreq::Client {
     &self.stream_client
   }
 
@@ -415,19 +669,22 @@ impl Http {
 
   async fn read_bootstrap(&self) -> Result<String> {
     let hs = r#"["h_hs",null,null,[1,0],null,null,"gmail.pinto-server_20230730.06_p0",1,null,[15,38,36,35,26,30,41,18,24,11,21,14,6],null,null,"3Mu86PSulM4.en..es5",0,null,null,[0]]"#;
-    let response = self
-      .client
-      .get("https://chat.google.com/u/0/mole/world")
-      .query(&[
-        ("origin", "https://mail.google.com"),
-        ("shell", "9"),
-        ("hl", "en"),
-        ("wfi", "gtn-roster-iframe-id"),
-        ("hs", hs),
-      ])
-      .header("referer", "https://mail.google.com/")
-      .send()
-      .await?;
+    // The page Gmail loads in its Chat frame.
+    let response = browser::get(
+      &self.client,
+      Kind::Frame("https://mail.google.com"),
+      "https://chat.google.com/u/0/mole/world",
+    )
+    .query(&[
+      ("origin", "https://mail.google.com"),
+      ("shell", "9"),
+      ("hl", "en"),
+      ("wfi", "gtn-roster-iframe-id"),
+      ("hs", hs),
+    ])
+    .header("referer", "https://mail.google.com/")
+    .send()
+    .await?;
     let status = response.status();
     let body = response.text().await?;
     if !status.is_success() {
@@ -477,16 +734,18 @@ impl Http {
     };
     let request = serde_json::json!([[[rpc, arguments.to_string(), null, "generic"]]]).to_string();
     let body = format!("f.req={}&at={}", urlencoding::encode(&request), urlencoding::encode(&token));
-    let response = self
-      .client
-      .post("https://chat.google.com/u/0/_/DynamiteWebUi/data/batchexecute")
-      .query(&[("rpcids", rpc), ("hl", "en"), ("rt", "c")])
-      .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
-      .header("x-same-domain", "1")
-      .header("referer", "https://chat.google.com/")
-      .body(body)
-      .send()
-      .await?;
+    let response = browser::post(
+      &self.client,
+      Kind::Fetch(ORIGIN),
+      "https://chat.google.com/u/0/_/DynamiteWebUi/data/batchexecute",
+    )
+    .query(&[("rpcids", rpc), ("hl", "en"), ("rt", "c")])
+    .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+    .header("x-same-domain", "1")
+    .header("referer", "https://chat.google.com/")
+    .body(body)
+    .send()
+    .await?;
     let status = response.status();
     let text = response.text().await?;
     if !status.is_success() {
@@ -546,9 +805,7 @@ impl Http {
   async fn api_once<Resp: Message + Default>(&self, endpoint: &str, body: prost::bytes::Bytes) -> Result<Resp> {
     let (token, generation) = self.token().await?;
     let counter = self.request_id.fetch_add(1, Ordering::Relaxed).to_string();
-    let response = self
-      .client
-      .post(format!("{API_BASE}/{endpoint}"))
+    let response = browser::post(&self.client, Kind::Fetch(ORIGIN), &format!("{API_BASE}/{endpoint}"))
       .query(&[("c", counter.as_str()), ("rt", "b"), ("alt", "proto"), ("key", API_KEY)])
       .header("content-type", "application/x-protobuf")
       .header("x-framework-xsrf-token", token)
@@ -562,7 +819,7 @@ impl Http {
       .get("x-goog-safety-encoding")
       .is_some_and(|value| value == "base64");
     let bytes = response.bytes().await?;
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
       return Err(StaleToken(generation).into());
     }
     if !status.is_success() {
@@ -594,9 +851,7 @@ impl Http {
   async fn api_json_once(&self, endpoint: &str, request: &serde_json::Value) -> Result<serde_json::Value> {
     let (token, generation) = self.token().await?;
     let counter = self.request_id.fetch_add(1, Ordering::Relaxed).to_string();
-    let response = self
-      .client
-      .post(format!("{API_BASE}/{endpoint}"))
+    let response = browser::post(&self.client, Kind::Fetch(ORIGIN), &format!("{API_BASE}/{endpoint}"))
       .query(&[("c", counter.as_str())])
       .header("content-type", "application/json")
       .header("x-framework-xsrf-token", token)
@@ -606,7 +861,7 @@ impl Http {
       .await?;
     let status = response.status();
     let text = response.text().await?;
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
       return Err(StaleToken(generation).into());
     }
     if !status.is_success() {
@@ -618,9 +873,9 @@ impl Http {
     serde_json::from_str(json).with_context(|| format!("{endpoint} answer is not JSON"))
   }
 
-  /// Plain authenticated GET, following redirects.
+  /// Plain authenticated GET of an image or file the Chat page shows, following redirects.
   pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
-    let response = self.client.get(url).send().await?;
+    let response = browser::get(&self.client, Kind::Image(ORIGIN), url).send().await?;
     let status = response.status();
     if !status.is_success() {
       bail!("GET answered {status}");
@@ -633,14 +888,14 @@ impl Http {
   /// answer that is a page is never the file: it asks to sign in, to request access, or to confirm a file too large
   /// for its virus scan.
   pub async fn get_drive_file(&self, url: &str) -> Result<Vec<u8>> {
-    let response = self.client.get(url).send().await?;
+    let response = browser::get(&self.client, Kind::Download(ORIGIN), url).send().await?;
     let status = response.status();
     if !status.is_success() {
       bail!("Drive answered {status}");
     }
     let page = response
       .headers()
-      .get(reqwest::header::CONTENT_TYPE)
+      .get(wreq::header::CONTENT_TYPE)
       .and_then(|value| value.to_str().ok())
       .is_some_and(|kind| kind.starts_with("text/html"));
     if page {
@@ -653,18 +908,13 @@ impl Http {
   /// the message carries as its attachment.
   pub async fn upload(&self, group: &str, name: &str, mime: &str, bytes: Vec<u8>) -> Result<proto::UploadMetadata> {
     // Two steps, as the web app does: ask where the bytes go, then put them there.
-    let start = self
-      .client
-      .post("https://chat.google.com/uploads")
+    let start = browser::post(&self.client, Kind::Fetch(ORIGIN), "https://chat.google.com/uploads")
       .query(&[("group_id", group), ("key", API_KEY)])
       .header("x-goog-upload-protocol", "resumable")
       .header("x-goog-upload-command", "start")
       .header("x-goog-upload-content-length", bytes.len())
       .header("x-goog-upload-content-type", mime)
-      .header(
-        "x-goog-upload-file-name",
-        reqwest::header::HeaderValue::from_bytes(name.as_bytes())?,
-      )
+      .header("x-goog-upload-file-name", HeaderValue::from_bytes(name.as_bytes())?)
       .send()
       .await?;
     if !start.status().is_success() {
@@ -675,9 +925,7 @@ impl Http {
       .ok_or_else(|| anyhow!("the upload was not given a destination"))?
       .to_string();
     // No overall timeout: a large file takes as long as the connection needs.
-    let sent = self
-      .stream_client
-      .put(target)
+    let sent = browser::request(&self.stream_client, Method::PUT, Kind::Fetch(ORIGIN), &target)
       .header("x-goog-upload-protocol", "resumable")
       .header("x-goog-upload-command", "upload, finalize")
       .header("x-goog-upload-offset", "0")
@@ -755,10 +1003,133 @@ pub fn request_header() -> proto::RequestHeader {
 
 #[cfg(test)]
 mod tests {
-  use reqwest::cookie::CookieStore;
-  use reqwest::header::HeaderValue;
+  use wreq::Version;
+  use wreq::cookie::{CookieStore, Cookies};
+  use wreq::header::HeaderValue;
 
-  use super::{SessionJar, asks_sign_in, set_cookie};
+  use super::{HandBack, SessionJar, SetOsidForm, asks_sign_in, attributes, hand_back, set_cookie, unescape};
+
+  /// The `Cookie` header the jar sends to `url` over HTTP/1.1, when it sends one.
+  fn sent(jar: &dyn CookieStore, url: &str) -> Option<String> {
+    match jar.cookies(&url.parse().expect("url"), Version::HTTP_11) {
+      Cookies::Compressed(value) => Some(value.to_str().expect("text").to_string()),
+      _ => None,
+    }
+  }
+
+  /// Google's hand-back page with the shape Safari gets (its tags, attributes, and fields, as read live), with
+  /// made-up values.
+  const HAND_BACK: &str = r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redirecting</title>
+<script nonce="made-up">var started = Date.now();</script></head><body>
+<form jsname="made-up" action="https://mail.google.com/accounts/SetOSID?authuser=0&amp;service=mail" method="POST" id="hiddenpost">
+<input type="hidden" name="authuser" value="0">
+<input type="hidden" name="continue" value="https://mail.google.com/mail/u/0/?a=1&amp;b=2">
+<input type="hidden" name="osidt" value="made-up&#61;token&#x2B;1">
+<noscript><input type="submit" name="nojssubmit" id="nojssubmit" value="Continue"></noscript>
+</form><script nonce="made-up">document.getElementById('hiddenpost').submit();</script></body></html>"#;
+
+  /// The page's form, as `hand_back` reads it at an address of Google's accounts.
+  fn at_accounts(page: &str, service: &str) -> HandBack {
+    let landed = "https://accounts.google.com/ServiceLogin?service=mail&passive=1209600&osid=1"
+      .parse()
+      .expect("url");
+    hand_back(&landed, page, service)
+  }
+
+  fn mail_form(osidt: &str) -> SetOsidForm {
+    SetOsidForm {
+      action: "https://mail.google.com/accounts/SetOSID?authuser=0&service=mail".into(),
+      fields: vec![
+        ("authuser".into(), "0".into()),
+        ("continue".into(), "https://mail.google.com/mail/u/0/?a=1&b=2".into()),
+        ("osidt".into(), osidt.into()),
+      ],
+    }
+  }
+
+  #[test]
+  fn the_hand_back_form_is_posted_for_its_own_service() {
+    assert_eq!(
+      at_accounts(HAND_BACK, "mail.google.com"),
+      HandBack::Post(mail_form("made-up=token+1"))
+    );
+    // As HTML reads them: single quotes, the first of a repeated attribute, no disabled field.
+    let quoted = HAND_BACK
+      .replace(r#"method="POST""#, r#"method='POST' action="https://elsewhere.example.com/""#)
+      .replace(
+        r#"name="osidt" value="made-up&#61;token&#x2B;1""#,
+        "name='osidt' value='made-up'",
+      )
+      .replace("</form>", r#"<input type="hidden" name="extra" value="1" disabled></form>"#);
+    assert_eq!(at_accounts(&quoted, "mail.google.com"), HandBack::Post(mail_form("made-up")));
+  }
+
+  #[test]
+  fn a_hand_back_this_cannot_take_is_not_posted_and_not_a_refusal() {
+    let not_taken = [
+      // Another service's form is never posted for this one.
+      HAND_BACK.to_string(),
+      HAND_BACK.replace("https://mail.google.com/accounts", "https://mail.example.com/accounts"),
+      HAND_BACK.replace("https://mail.google.com/accounts", "http://mail.google.com/accounts"),
+      HAND_BACK.replace("POST", "GET"),
+      HAND_BACK.replace(r#"name="osidt""#, r#"name="other""#),
+      HAND_BACK.replace("</body>", r#"<form method="POST" action="/x"></form></body>"#),
+    ];
+    for (index, page) in not_taken.iter().enumerate() {
+      let service = if index == 0 {
+        "calendar.google.com"
+      } else {
+        "mail.google.com"
+      };
+      assert_eq!(at_accounts(page, service), HandBack::NotUnderstood, "page {index}");
+    }
+    let other_path = HAND_BACK.replace("/accounts/SetOSID", "/accounts/Other");
+    assert_eq!(at_accounts(&other_path, "mail.google.com"), HandBack::NotUnderstood);
+  }
+
+  #[test]
+  fn any_other_page_is_the_loads_answer() {
+    // A sign-in page: the caller's `asks_sign_in` refuses the session.
+    let sign_in = r#"<form method="POST" action="https://accounts.google.com/v3/signin/identifier">
+<input type="email" name="identifier" value=""></form>"#;
+    assert_eq!(at_accounts(sign_in, "mail.google.com"), HandBack::None);
+    assert_eq!(
+      at_accounts("<p>This service is not available.</p>", "mail.google.com"),
+      HandBack::None
+    );
+    // The service's own page is the answer, whatever it holds.
+    let service = "https://mail.google.com/mail/u/0/".parse().expect("url");
+    assert_eq!(hand_back(&service, HAND_BACK, "mail.google.com"), HandBack::None);
+  }
+
+  #[test]
+  fn the_form_shows_no_value_when_printed() {
+    let printed = format!("{:?}", mail_form("made-up-secret"));
+    assert!(printed.contains("osidt"));
+    assert!(!printed.contains("made-up-secret"));
+    assert!(!printed.contains("mail/u/0"));
+  }
+
+  #[test]
+  fn attributes_read_as_html_reads_them() {
+    let read = attributes(r#" Name="a" value='b&amp;c' NAME="later" checked id=plain data-x="1""#);
+    assert_eq!(read["name"], "a");
+    assert_eq!(read["value"], "b&c");
+    assert_eq!(read["checked"], "");
+    assert_eq!(read["id"], "plain");
+    // A name inside another attribute's value is not an attribute.
+    assert!(!attributes(r#" title="x action=y""#).contains_key("action"));
+    assert!(!read.contains_key("x"));
+  }
+
+  #[test]
+  fn character_references_decode() {
+    assert_eq!(unescape("a&amp;b&lt;&gt;&quot;&apos;&#61;&#x3D;&#X3d;"), "a&b<>\"'===");
+    // Unknown or unfinished references stay as written.
+    assert_eq!(unescape("&nbsp;&bogus &#xZZ; &# ; &"), "&nbsp;&bogus &#xZZ; &# ; &");
+    // A reference to no character reads as U+FFFD, never as NUL.
+    assert_eq!(unescape("&#0;&#x0;&#xD800;&#1114112;&#99999999999;"), "\u{FFFD}".repeat(5));
+  }
 
   #[test]
   fn only_the_sign_in_page_asks_to_sign_in() {
@@ -826,7 +1197,7 @@ mod tests {
     let header = HeaderValue::from_static("SID=x; path=/; domain=.google.com");
     jar.set_cookies(&mut std::iter::once(&header), &url);
     assert!(jar.refreshed().is_empty());
-    assert!(jar.cookies(&"https://chat.google.com/".parse().expect("url")).is_none());
+    assert!(sent(&jar, "https://chat.google.com/").is_none());
   }
 
   #[test]
@@ -841,7 +1212,6 @@ mod tests {
     assert_eq!(refreshed[0].value, "two");
     drop(refreshed);
     // The requests send it too.
-    let sent = jar.cookies(&url).expect("cookie header");
-    assert_eq!(sent.to_str().expect("text"), "SIDCC=two");
+    assert_eq!(sent(&jar, "https://chat.google.com/u/0/").as_deref(), Some("SIDCC=two"));
   }
 }

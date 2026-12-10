@@ -7,7 +7,8 @@
 # The installer and the exe are not Authenticode-signed: the project has no Windows code-signing certificate.
 #
 # Release builds check for updates only when WORKING_UPDATES=1 is set for the build, as the release workflow does.
-# Needs the MSVC Rust toolchain, clang on the PATH (ring builds C with it on arm64), and cargo-packager 0.11.8:
+# Needs the MSVC Rust toolchain, CMake, LLVM on the PATH (ring builds C with clang on arm64; BoringSSL's bindings
+# come from libclang), NASM on the PATH on x64 (BoringSSL's assembly), and cargo-packager 0.11.8:
 #   cargo install cargo-packager --version 0.11.8 --locked
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -18,6 +19,12 @@ $version = ($meta.packages | Where-Object name -eq 'working').version
 $release = Join-Path $meta.target_directory 'release'
 $dist = Join-Path $root 'target\dist'
 $icon = Join-Path $root 'crates\app\assets\working.ico'
+
+# BoringSSL (wreq) cannot assemble its Arm64 code with MSVC: on Arm64 it builds without assembly, through this
+# toolchain file, which btls-sys and the cmake crate read from the target's variable.
+if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+  $env:CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = (Join-Path $root 'scripts\boringssl-windows-arm64.cmake').Replace('\', '/')
+}
 
 cargo build --release --locked -p working
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

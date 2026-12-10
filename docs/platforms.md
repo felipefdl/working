@@ -87,17 +87,17 @@ On Windows, the web views keep their data in `%LOCALAPPDATA%\dev.felipefdl.worki
 
 ## Build prerequisites
 
-Every system needs Rust 1.100.0 or newer and `protoc` (the Protocol Buffers compiler).
+Every system needs Rust 1.100.0 or newer, `protoc` (the Protocol Buffers compiler), and CMake and libclang, which build BoringSSL, the TLS library of the engine's HTTP client (`wreq`).
 
-- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon), and `brew install protobuf`. With an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
+- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake`. With an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
 - **Linux:** [just](https://github.com/casey/just) and the development packages. On Debian and Ubuntu:
 
   ```bash
   sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libxkbcommon-x11-dev libx11-xcb-dev \
     libxcb1-dev libwayland-dev libfontconfig-dev libasound2-dev libvulkan-dev libdbus-1-dev protobuf-compiler \
-    clang pkg-config
+    clang libclang-dev cmake pkg-config
   ```
 
   `./scripts/package-linux.sh` builds the AppImage into `target/dist`.
 
-- **Windows:** the MSVC Rust toolchain with the Visual Studio Build Tools (C++ and the Windows SDK), `protoc` on the `PATH`, and on Arm64 clang on the `PATH` too. The `just` recipes are for macOS and Linux; on Windows, run the app with `cargo run --release -p working` (set `WORKING_DEMO=1` for the demo) and build the installer with `pwsh scripts/package-windows.ps1`, which needs `cargo install cargo-packager --version 0.11.8 --locked`.
+- **Windows:** the MSVC Rust toolchain with the Visual Studio Build Tools (C++, the Windows SDK, and CMake), LLVM (clang and libclang) and `protoc` on the `PATH`. On x64, BoringSSL builds its assembly with [NASM](https://www.nasm.us/), which must be on the `PATH` too (`winget install NASM.NASM`, then add `C:\Program Files\NASM`). On Arm64, MSVC cannot assemble BoringSSL's code, so it builds without assembly: `scripts/package-windows.ps1` sets `CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc` to `scripts/boringssl-windows-arm64.cmake`; set it the same way before a `cargo` command of your own. The `just` recipes are for macOS and Linux; on Windows, run the app with `cargo run --release -p working` (set `WORKING_DEMO=1` for the demo) and build the installer with `pwsh scripts/package-windows.ps1`, which needs `cargo install cargo-packager --version 0.11.8 --locked`.
