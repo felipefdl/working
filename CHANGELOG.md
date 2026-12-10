@@ -2,6 +2,20 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.25.0 - 2026-12-09
+
+- **One search field in Mail.** While Mail is open, the search field at the top of the window searches your mail. Mail's own search field is gone, and Find goes to the one at the top.
+- **The event card opens beside its event.** In Calendar, the card of an event you click now sits next to the event instead of covering it, and stays inside the window.
+- **Closing a call leaves the meeting at once.** Closing a call window now tells Meet you left. Before, the others could keep seeing you in the meeting for a while.
+- Times of day read the same way everywhere, such as 11 AM – 12 PM.
+- In the Messages layout, New chat sits apart from the buttons that open Mentions, Starred, Calendar, Meet, and Mail, and the Unread filter shows a dot when something is unread.
+- The pictures of who read a message sit beside the message instead of over its corner.
+- Your own messages have a blue tint in the Working Dark and Working Light themes.
+- Initials on a colored picture are white in every theme, so they read on light themes too.
+- Menus, dialogs, and panels fade in.
+- In Settings, the layout and message style previews mark your choice with their border alone, and each section keeps its own scroll position.
+- In Mail, Move to Trash is set apart from Mark as unread and Archive.
+
 ## 0.24.0 - 2026-12-09
 
 - **Agents can do what you do in the app.** With sending allowed, an agent connected to Working can now edit and delete your messages, react, star, forward, quote in a reply, press card buttons, mark a conversation read or unread, and start a Meet in a conversation. It can pin, mute, hide, block, leave, and move conversations, manage sidebar sections, start chats and spaces, add and remove members, change roles and space details, and set your presence, status, and Do Not Disturb.
