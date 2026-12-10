@@ -40,7 +40,10 @@ const LANGUAGES: &str = "en-US,en;q=0.9";
 enum Family {
   #[cfg_attr(
     all(target_os = "windows", not(test)),
-    expect(dead_code, reason = "Windows presents Edge; only the tests build Safari's identity there")
+    expect(
+      dead_code,
+      reason = "Windows presents Edge; only the tests build Safari's identity there"
+    )
   )]
   Safari,
   Chromium,
