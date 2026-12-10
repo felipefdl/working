@@ -45,8 +45,6 @@ allow = [
   "0BSD",
   "BSL-1.0",
   "MPL-2.0",
-  # Mozilla's root certificate list, which wreq bundles through webpki-root-certs: a permissive data license.
-  "CDLA-Permissive-2.0",
 ]
 unused-allowed-license = "deny"
 

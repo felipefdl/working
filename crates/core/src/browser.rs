@@ -11,6 +11,7 @@ use wreq::header::{
   ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
   OrigHeaderMap, REFERER, USER_AGENT,
 };
+use wreq::tls::trust::CertStore;
 use wreq::{Client, ClientBuilder, IntoEmulation as _, Method, RequestBuilder};
 use wreq_util::{Platform, Profile};
 
@@ -94,9 +95,7 @@ pub fn user_agent() -> &'static str {
 
 /// A client with the browser's TLS and HTTP/2 handshakes, following redirects as a browser does.
 pub(crate) fn client() -> ClientBuilder {
-  Client::builder()
-    .emulation(IDENTITY.emulation.clone())
-    .redirect(wreq::redirect::Policy::default())
+  builder(IDENTITY.emulation.clone())
 }
 
 /// `client`, with HTTP/2 pings every `interval` that fail the connection after `timeout`, while idle too.
@@ -107,10 +106,36 @@ pub(crate) fn pinging_client(interval: Duration, timeout: Duration) -> ClientBui
     http2.keep_alive_timeout = timeout;
     http2.keep_alive_while_idle = true;
   }
-  Client::builder()
-    .emulation(emulation)
-    .redirect(wreq::redirect::Policy::default())
+  builder(emulation)
 }
+
+fn builder(emulation: wreq::Emulation) -> ClientBuilder {
+  let builder = Client::builder()
+    .emulation(emulation)
+    .redirect(wreq::redirect::Policy::default());
+  match ROOTS.as_ref() {
+    Some(roots) => builder.tls_cert_store(roots.clone()),
+    None => builder,
+  }
+}
+
+/// The certificates the operating system trusts, read once: the browser's own trust, and the webviews'. A company
+/// root installed in the system (a proxy that inspects TLS) is trusted here as it is there. `None` when the system
+/// gave none that could be read: the client is then left with the TLS library's own default paths, which hold
+/// nothing on macOS and Windows, so connections fail on the certificate, and the log says why.
+static ROOTS: LazyLock<Option<CertStore>> = LazyLock::new(|| {
+  let found = rustls_native_certs::load_native_certs();
+  for error in &found.errors {
+    tracing::warn!("reading the system's trusted certificates: {error}");
+  }
+  if found.certs.is_empty() {
+    tracing::error!("the system gave no trusted certificates: no connection can be verified");
+    return None;
+  }
+  CertStore::from_der_certs(found.certs.iter())
+    .inspect_err(|error| tracing::error!("the system's trusted certificates could not be used: {error}"))
+    .ok()
+});
 
 /// A request of `kind` to `url`, with the headers the browser sends for it. Headers the caller adds after replace
 /// the kind's (`accept`, say) or join them; all of them go out in the browser's order.
