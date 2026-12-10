@@ -8,7 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::{self, Settings};
-use crate::theme::{self, BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, THEMES, rgb};
+use crate::theme::{
+  self, BORDER, FONT_LG, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, THEMES,
+  rgb,
+};
 
 pub enum ThemePickerEvent {
   Close,
@@ -141,7 +144,7 @@ impl Render for ThemePicker {
             .px_3()
             .pt_2()
             .pb_1()
-            .text_size(px(11.))
+            .text_size(FONT_XS)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
             .child(if item.dark { "Dark" } else { "Light" }),
@@ -157,14 +160,14 @@ impl Render for ThemePicker {
           .gap_3()
           .items_center()
           .justify_between()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(selected, |d| d.bg(rgb(ROW_SELECTED)))
           .when(!selected, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
           .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
-          .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(item.name))
+          .child(div().text_size(FONT_LG).text_color(rgb(TEXT)).child(item.name))
           .when(self.saved.contains(&ix), |row| {
-            row.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("Current"))
+            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child("Current"))
           }),
       );
     }
@@ -180,7 +183,7 @@ impl Render for ThemePicker {
       );
     }
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -195,7 +198,7 @@ impl Render for ThemePicker {
         v_flex()
           .w(px(420.))
           .max_h(px(560.))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -216,7 +219,8 @@ impl Render for ThemePicker {
           )
           .child(list)
           .focus_trap("theme-picker", &self.focus),
-      )
+      );
+    crate::ui::appear("theme-picker-in", surface)
   }
 }
 

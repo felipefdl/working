@@ -13,7 +13,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::store::{InfoWrite, Store};
-use crate::theme::{ACCENT, BORDER, FIELD, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, rgb};
+use crate::theme::{
+  ACCENT, BORDER, FIELD, FONT_MD, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED,
+  TEXT, WHITE, rgb,
+};
 use crate::ui::{Icon, avatar, icon};
 
 actions!(working, [OpenNewChat]);
@@ -265,7 +268,7 @@ impl Render for NewChat {
           .rounded_full()
           .bg(rgb(FIELD))
           .child(avatar(&images, cx, user.avatar_url.as_deref(), None, &user.name, 20.))
-          .child(div().text_size(px(12.)).child(user.name.clone()))
+          .child(div().text_size(FONT_SM).child(user.name.clone()))
           .child(
             div()
               .id(("chip-x", ix))
@@ -302,7 +305,7 @@ impl Render for NewChat {
           .px_3()
           .gap_3()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(picked, |d| d.bg(rgb(ROW_SELECTED)))
           .when(!picked, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -322,7 +325,7 @@ impl Render for NewChat {
               .min_w_0()
               .child(
                 div()
-                  .text_size(px(13.))
+                  .text_size(FONT_MD)
                   .text_color(rgb(TEXT))
                   .truncate()
                   .child(user.name.clone()),
@@ -330,7 +333,7 @@ impl Render for NewChat {
               .when(!user.email.is_empty(), |d| {
                 d.child(
                   div()
-                    .text_size(px(11.))
+                    .text_size(FONT_XS)
                     .text_color(rgb(MUTED))
                     .truncate()
                     .child(user.email.clone()),
@@ -340,7 +343,7 @@ impl Render for NewChat {
       );
     }
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -360,7 +363,7 @@ impl Render for NewChat {
         v_flex()
           .w(px(WIDTH))
           .h(px(HEIGHT))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -399,8 +402,8 @@ impl Render for NewChat {
                   .px_3()
                   .flex()
                   .items_center()
-                  .rounded(px(8.))
-                  .text_size(px(13.))
+                  .rounded(RADIUS_MD)
+                  .text_size(FONT_MD)
                   .when(can_start, |d| {
                     d.bg(rgb(ACCENT))
                       .text_color(rgb(WHITE))
@@ -412,6 +415,7 @@ impl Render for NewChat {
               ),
           )
           .focus_trap("new-chat", &self.focus),
-      )
+      );
+    crate::ui::appear("new-chat-in", surface)
   }
 }

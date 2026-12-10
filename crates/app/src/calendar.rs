@@ -1,7 +1,9 @@
 //! Google Calendar in the content panel: a toolbar, a side panel with a small month and the calendars, and the view
 //! picked (Day, Week, Month, Year, Schedule, or 4 days). The views themselves are in `calendar_grid.rs`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +25,8 @@ use crate::menu::{self, MenuItem};
 use crate::settings::Settings;
 use crate::store::{Store, View};
 use crate::theme::{
-  ACCENT, BG, BORDER, MUTED, PANEL, RED, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
+  ACCENT, BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, PANEL, RADIUS_MD, RADIUS_XS, RED, ROW_HOVER,
+  ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
 };
 use crate::ui::{Icon, icon};
 
@@ -55,6 +58,36 @@ pub struct Look {
   pub past: bool,
 }
 
+/// The piece of an event the card is about and where it was drawn last, so the card opens beside it and follows it
+/// (a resized window). Shared with the card, which reads `bounds`; the piece's element writes them as it is drawn.
+#[derive(Default)]
+pub struct CardSpot {
+  calendar_id: String,
+  id: String,
+  /// The day of the piece: a chip's first day, a block's day, a Schedule line's day. `None` for a card opened before
+  /// its event was drawn (a reminder's), until the first piece of the event draws.
+  day: Option<Date>,
+  /// Where the piece was drawn last; `None` until it is.
+  pub bounds: Option<Bounds<Pixels>>,
+}
+
+impl CardSpot {
+  /// The piece of `event` on `day` is the one the card is about, or may become it.
+  pub(crate) fn is(&self, event: &CalendarEvent, day: Date) -> bool {
+    self.id == event.id && self.calendar_id == event.calendar_id && self.day.is_none_or(|held| held == day)
+  }
+
+  /// The piece of `day` was drawn at `bounds`. Answers whether the card has to move.
+  pub(crate) fn drawn(&mut self, day: Date, bounds: Bounds<Pixels>) -> bool {
+    let held = *self.day.get_or_insert(day);
+    if held != day || self.bounds == Some(bounds) {
+      return false;
+    }
+    self.bounds = Some(bounds);
+    true
+  }
+}
+
 pub struct CalendarView {
   pub(crate) store: Entity<Store>,
   pub(crate) focus: FocusHandle,
@@ -71,6 +104,8 @@ pub struct CalendarView {
   /// Bring the hours around now into view on the next draw.
   pub(crate) scroll_to_now: bool,
   card: Option<(Entity<EventCard>, Subscription)>,
+  /// Which piece of an event the open card is about, and where it is.
+  pub(crate) card_spot: Rc<RefCell<CardSpot>>,
   editor: Option<(Entity<EventEditor>, Subscription)>,
   /// Why the last deletion or answer failed, until the next write.
   failure: Option<String>,
@@ -130,6 +165,7 @@ impl CalendarView {
       hours: ScrollHandle::new(),
       scroll_to_now: true,
       card: None,
+      card_spot: Rc::default(),
       editor: None,
       failure: None,
       active: false,
@@ -158,7 +194,7 @@ impl CalendarView {
     // A clicked reminder: its day, with its card.
     if let Some(event) = self.store.update(cx, |store, _| store.take_reveal()) {
       self.go_to(crate::util::local(event.start).date(), cx);
-      self.open_card(&event, point(px(360.), px(160.)), window, cx);
+      self.open_card(&event, None, window, cx);
     }
     self.refresh_events(cx);
     let written = self.store.update(cx, |store, _| store.take_calendar_write());
@@ -214,9 +250,14 @@ impl CalendarView {
     self.focus.clone()
   }
 
-  /// The event card and the editor, which the window root draws over everything.
+  /// The event card and the editor, which the window root draws over everything. The card fades in from a frame
+  /// without one: the fade sits around it, not inside, so a card that takes another event's place (a reminder clicked
+  /// while one is open) shows at once instead of fading again.
   pub fn overlays(&self) -> Vec<AnyElement> {
-    let card = self.card.as_ref().map(|(card, _)| card.clone().into_any_element());
+    let card = self.card.as_ref().map(|(card, _)| {
+      let layer = div().absolute().top_0().left_0().size_full().child(card.clone());
+      crate::ui::appear("event-card-in", layer).into_any_element()
+    });
     let editor = self.editor.as_ref().map(|(editor, _)| editor.clone().into_any_element());
     card.into_iter().chain(editor).collect()
   }
@@ -317,11 +358,17 @@ impl CalendarView {
     }
   }
 
-  /// Opens the card of an event at the pointer.
+  /// The card is open on `event` and its piece of `day` is the one the card stays beside, or may become it.
+  pub(crate) fn card_follows(&self, event: &CalendarEvent, day: Date) -> bool {
+    self.card.is_some() && self.card_spot.borrow().is(event, day)
+  }
+
+  /// Opens the card of an event beside its piece `drawn`: the piece's day and where it was drawn. Without one (a
+  /// reminder's event, not drawn yet), the card waits in the middle of the window until a piece of the event draws.
   pub(crate) fn open_card(
     &mut self,
     event: &CalendarEvent,
-    at: Point<Pixels>,
+    drawn: Option<(Date, Bounds<Pixels>)>,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
@@ -333,8 +380,14 @@ impl CalendarView {
       .iter()
       .find(|calendar| calendar.id == event.calendar_id)
       .cloned();
-    let (store, color, event) = (self.store.clone(), self.color_of(event), event.clone());
-    let card = cx.new(|cx| EventCard::new(store, event, calendar, color, at, window, cx));
+    *self.card_spot.borrow_mut() = CardSpot {
+      calendar_id: event.calendar_id.clone(),
+      id: event.id.clone(),
+      day: drawn.map(|(day, _)| day),
+      bounds: drawn.map(|(_, bounds)| bounds),
+    };
+    let (store, color, event, spot) = (self.store.clone(), self.color_of(event), event.clone(), self.card_spot.clone());
+    let card = cx.new(|cx| EventCard::new(store, event, calendar, color, spot, window, cx));
     let sub = cx.subscribe_in(&card, window, |this, card, event: &CardEvent, window, cx| match event {
       CardEvent::Close => {
         this.card = None;
@@ -462,7 +515,7 @@ impl CalendarView {
       div()
         .max_w(px(280.))
         .truncate()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(tone))
         .child(text)
     };
@@ -519,7 +572,7 @@ impl CalendarView {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(20.))
+          .text_size(FONT_TITLE)
           .text_color(rgb(TEXT))
           .child(title(self.mode, self.anchor)),
       )
@@ -536,7 +589,7 @@ impl CalendarView {
           .items_center()
           .rounded_full()
           .bg(rgb(ACCENT))
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(BG))
           .cursor_pointer()
@@ -566,7 +619,7 @@ impl CalendarView {
         .flex_col()
         .items_center()
         .justify_center()
-        .text_size(px(11.))
+        .text_size(FONT_XS)
     };
     let mut grid = v_flex().child(
       h_flex().children(
@@ -622,7 +675,7 @@ impl CalendarView {
         .px_2()
         .flex()
         .items_center()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(name),
@@ -637,7 +690,7 @@ impl CalendarView {
           .px_2()
           .gap_2p5()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .hover(|style| style.bg(rgb(ROW_HOVER)))
           .on_click(move |_, _, cx| Self::toggle_calendar(&id, cx))
@@ -648,7 +701,7 @@ impl CalendarView {
               .flex_shrink_0()
               .items_center()
               .justify_center()
-              .rounded(px(4.))
+              .rounded(RADIUS_XS)
               .border_2()
               .border_color(data_color(calendar.color))
               .when(checked, |bx| {
@@ -661,7 +714,7 @@ impl CalendarView {
               .flex_1()
               .min_w_0()
               .truncate()
-              .text_size(px(13.))
+              .text_size(FONT_MD)
               .text_color(rgb(TEXT))
               .child(calendar.name.clone()),
           ),
@@ -684,7 +737,7 @@ impl CalendarView {
       .child(
         div()
           .flex_1()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(TEXT))
           .child(month.strftime("%B %Y").to_string()),
@@ -758,7 +811,7 @@ pub fn idle_pill(id: &'static str) -> Stateful<Div> {
     .rounded_full()
     .border_1()
     .border_color(rgb(BORDER))
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .text_color(rgb(TEXT))
 }
 

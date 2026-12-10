@@ -177,14 +177,11 @@ pub fn clock(minute: u16) -> String {
   clock_with(minute, crate::clock::is_24_hour())
 }
 
-/// `clock`, on a 24-hour clock when `h24`.
+/// `clock`, on a 24-hour clock when `h24`, through `util::time_text`.
 fn clock_with(minute: u16, h24: bool) -> String {
   let (hour, minute) = (minute / 60 % 24, minute % 60);
-  if h24 {
-    return format!("{hour}:{minute:02}");
-  }
-  let half = if hour < 12 { "AM" } else { "PM" };
-  format!("{}:{minute:02} {half}", if hour % 12 == 0 { 12 } else { hour % 12 })
+  let at = jiff::civil::Time::new(i8::try_from(hour).unwrap_or(0), i8::try_from(minute).unwrap_or(0), 0, 0);
+  crate::util::time_text(at.unwrap_or(jiff::civil::Time::midnight()), h24)
 }
 
 /// Days of a schedule in the order Google Chat keeps them: "Sun, Mon, Tue".

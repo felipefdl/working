@@ -17,7 +17,10 @@ use crate::conversation::modal_size;
 use crate::emoji_font;
 use crate::mail_logic::step;
 use crate::store::{Conv, Forwarding, Store};
-use crate::theme::{ACCENT, BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, control_fill, rgb};
+use crate::theme::{
+  ACCENT, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED,
+  TEXT, control_fill, rgb,
+};
 use crate::ui::{Icon, group_avatar, icon, plain_button, primary_button};
 
 /// A conversation's row: its avatar, its name, and for a one-to-one chat the person's email under it.
@@ -224,7 +227,7 @@ impl ForwardDialog {
           .px_3()
           .gap_3()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(selected, |row| row.bg(rgb(ROW_SELECTED)))
           .when(!selected, |row| row.hover(|style| style.bg(rgb(ROW_HOVER))))
@@ -242,7 +245,7 @@ impl ForwardDialog {
               .child(
                 div()
                   .truncate()
-                  .text_size(px(14.))
+                  .text_size(FONT_LG)
                   .text_color(rgb(TEXT))
                   .child(emoji_font::text(target.conv.name.clone())),
               )
@@ -250,7 +253,7 @@ impl ForwardDialog {
                 target
                   .email
                   .clone()
-                  .map(|email| div().truncate().text_size(px(12.)).text_color(rgb(MUTED)).child(email)),
+                  .map(|email| div().truncate().text_size(FONT_SM).text_color(rgb(MUTED)).child(email)),
               ),
           )
           .when(selected, |row| row.child(icon(Icon::Check, 16., ACCENT)));
@@ -273,7 +276,7 @@ impl Render for ForwardDialog {
         .flex_1()
         .px_5()
         .pt_3()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(MUTED))
         .child("No conversations match")
         .into_any_element()
@@ -289,7 +292,7 @@ impl Render for ForwardDialog {
       .into_any_element()
     };
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -308,7 +311,7 @@ impl Render for ForwardDialog {
         v_flex()
           .w(width)
           .h(height)
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -323,7 +326,7 @@ impl Render for ForwardDialog {
               .pt_4()
               .pb_3()
               .flex_shrink_0()
-              .text_size(px(16.))
+              .text_size(FONT_XL)
               .font_weight(FontWeight::SEMIBOLD)
               .child("Forward message"),
           )
@@ -336,7 +339,7 @@ impl Render for ForwardDialog {
               .gap_2()
               .flex_shrink_0()
               .items_center()
-              .rounded(px(18.))
+              .rounded_full()
               .bg(control_fill())
               .child(icon(Icon::Search, 15., MUTED))
               .child(
@@ -366,7 +369,7 @@ impl Render for ForwardDialog {
               })),
           )
           .focus_trap("forward-dialog", &self.focus),
-      )
-      .into_any_element()
+      );
+    crate::ui::appear("forward-in", surface).into_any_element()
   }
 }

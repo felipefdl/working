@@ -1404,12 +1404,10 @@ impl Store {
       return;
     }
     let key = format!("{EVENT_KEY}{}/{}", event.calendar_id, event.id);
-    let h24 = crate::clock::is_24_hour();
     let when = if event.all_day {
       "All day".to_string()
     } else {
-      let clock = |time| crate::util::clock_text(&crate::util::local(time), h24);
-      format!("{} to {}", clock(event.start), clock(event.end))
+      crate::calendar_layout::clock_range(event.start, event.end)
     };
     let place = if event.location.trim().is_empty() {
       event.meet_url.as_ref().map(|_| "Google Meet".to_string())

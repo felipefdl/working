@@ -17,7 +17,7 @@ use crate::keys;
 use crate::mail::MailView;
 use crate::mail_logic::{adds_people, after_removal, reply_line};
 use crate::meet::solid_button;
-use crate::theme::{ACCENT, BORDER, MUTED, RED, ROW_HOVER, TEXT, rgb};
+use crate::theme::{ACCENT, BORDER, FONT_LG, FONT_MD, FONT_SM, MUTED, RADIUS_LG, RED, ROW_HOVER, TEXT, rgb};
 use crate::ui::{Icon, icon};
 
 /// How long the Undo bar of an archive stays.
@@ -427,7 +427,7 @@ impl MailView {
       let name = cx.global::<crate::settings::Settings>().rewrite.label();
       return Some(
         div()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(format!("Rewriting with {name}...")),
       );
@@ -435,7 +435,7 @@ impl MailView {
     self
       .rewrite_error
       .clone()
-      .map(|error| div().text_size(px(12.)).text_color(rgb(RED)).child(error))
+      .map(|error| div().text_size(FONT_SM).text_color(rgb(RED)).child(error))
   }
 
   // Drawing.
@@ -447,6 +447,7 @@ impl MailView {
     h_flex()
       .flex_shrink_0()
       .gap_0p5()
+      .items_center()
       .child(
         action_button("mail-unread", Icon::Mail, format!("Mark as unread ({})", keys::text("u"))).on_click(
           cx.listener(move |this, _, window, cx| {
@@ -524,14 +525,14 @@ impl MailView {
       .id("mail-reply-box")
       .p_3()
       .gap_2()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .border_1()
       .border_color(rgb(ACCENT))
       .child(
         h_flex()
           .gap_2()
           .items_center()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(icon(
             if reply.all {
@@ -550,7 +551,7 @@ impl MailView {
           .items_end()
           .gap_2()
           .child(
-            div().flex_1().min_w_0().px_1().text_size(px(14.)).child(
+            div().flex_1().min_w_0().px_1().text_size(FONT_LG).child(
               Textarea::new(&reply.editor)
                 .appearance(false)
                 .bordered(false)
@@ -581,7 +582,7 @@ impl MailView {
           .mail
           .send_error
           .clone()
-          .map(|error| div().text_size(px(12.)).text_color(rgb(RED)).child(error)),
+          .map(|error| div().text_size(FONT_SM).text_color(rgb(RED)).child(error)),
       )
       .children(self.rewrite_status(cx))
       .child(
@@ -599,28 +600,28 @@ impl MailView {
       .into_any_element()
   }
 
-  /// The slim bar under the list while a thread just archived can come back.
-  pub(crate) fn undo_bar(&self, cx: &Context<Self>) -> Option<Div> {
+  /// The slim bar under the list while a thread just archived can come back. It fades in as it comes; another archive
+  /// while it shows keeps it as it is.
+  pub(crate) fn undo_bar(&self, cx: &Context<Self>) -> Option<AnimationElement<Div>> {
     self.archived.as_ref()?;
-    Some(
-      h_flex()
-        .flex_shrink_0()
-        .h(px(40.))
-        .px_4()
-        .gap_3()
-        .items_center()
-        .border_t_1()
-        .border_color(rgb(BORDER))
-        .text_size(px(13.))
-        .text_color(rgb(TEXT))
-        .child(div().flex_1().child("Archived"))
-        .child(
-          pill("mail-undo")
-            .child("Undo")
-            .text_color(rgb(ACCENT))
-            .on_click(cx.listener(|this, _, _, cx| this.undo_archive(cx))),
-        ),
-    )
+    let bar = h_flex()
+      .flex_shrink_0()
+      .h(px(40.))
+      .px_4()
+      .gap_3()
+      .items_center()
+      .border_t_1()
+      .border_color(rgb(BORDER))
+      .text_size(FONT_MD)
+      .text_color(rgb(TEXT))
+      .child(div().flex_1().child("Archived"))
+      .child(
+        pill("mail-undo")
+          .child("Undo")
+          .text_color(rgb(ACCENT))
+          .on_click(cx.listener(|this, _, _, cx| this.undo_archive(cx))),
+      );
+    Some(crate::ui::appear("mail-undo-bar", bar))
   }
 }
 
@@ -649,7 +650,7 @@ pub(crate) fn signature_note(
   toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
   let control = pill(id)
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .child(if off {
       "Add signature"
@@ -659,12 +660,12 @@ pub(crate) fn signature_note(
     .on_click(toggle);
   let body = if off {
     div()
-      .text_size(px(12.))
+      .text_size(FONT_SM)
       .text_color(rgb(MUTED))
       .child("No signature on this email")
   } else {
     div()
-      .text_size(px(12.))
+      .text_size(FONT_SM)
       .text_color(rgb(MUTED))
       .opacity(0.8)
       .whitespace_normal()

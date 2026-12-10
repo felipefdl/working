@@ -24,8 +24,9 @@ use crate::receipt_logic;
 use crate::settings::{MessageStyle, Settings};
 use crate::text_panel;
 use crate::theme::{
-  self, ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, BUBBLE_OWN, CODE_BG, FIELD, MARK, MUTED, PANEL, PLACEHOLDER, POPOVER,
-  RED, ROW_HOVER, TEXT, Theme, Tone, WHITE, rgb,
+  self, ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, BUBBLE_OWN, CODE_BG, FIELD, FONT_DISPLAY, FONT_LG, FONT_MD, FONT_SM,
+  FONT_XS, MARK, MUTED, PANEL, PLACEHOLDER, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, RED, ROW_HOVER, TEXT,
+  Theme, Tone, WHITE, rgb,
 };
 use crate::ui::{Icon, avatar, icon};
 use crate::util;
@@ -54,17 +55,20 @@ const PART_REACTION: usize = 2 << 10;
 const PART_TEXT: usize = 3 << 10;
 
 /// One avatar of whoever has read up to a message: the picture, and the ring in the page's color around it that keeps
-/// it apart from its neighbors and from the part of the message it sits on.
+/// it apart from the avatar under it.
 const READER_FACE: f32 = 16.;
 const READER_RING: f32 = 18.;
-/// How far each avatar after the nearest reaches over the one before it, rings included.
+/// How far each avatar after the nearest reaches down over the one before it, rings included.
 const READER_OVERLAP: f32 = 6.;
-/// How far the nearest avatar reaches over the corner it sits on, ring included.
-const READER_TUCK: f32 = 4.;
-/// The room kept between the avatars and the row's edge when they have to move over the part they sit on.
+/// The room between the part the avatars sit beside and the avatars.
+const READER_GAP: f32 = 4.;
+/// The room kept between the avatars and the row's edge.
 const READER_EDGE_GAP: f32 = 2.;
-/// The padding at both ends of a message row: the avatars may reach into it, all but `READER_EDGE_GAP`.
+/// The padding at both ends of a message row.
 const ROW_PAD: f32 = 16.;
+/// The room every message column keeps free on its trailing (right) side, whether anyone has read the message or not,
+/// so that with the row's own padding there is room for one avatar beside the part it sits on (`read_mark`).
+const READER_INSET: f32 = READER_GAP + READER_RING + READER_EDGE_GAP - ROW_PAD;
 
 /// Reply summary of a thread: shown as a footer under its starting message in the main list and as the
 /// `N replies` divider in the thread panel.
@@ -348,7 +352,7 @@ fn new_rule(mention: bool) -> Div {
     .child(
       div()
         .flex_shrink_0()
-        .text_size(px(11.))
+        .text_size(FONT_XS)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(ACCENT))
         .child(new_label(mention)),
@@ -364,7 +368,7 @@ fn irc_new_rule(mention: bool) -> Div {
     .py_1()
     .gap_2()
     .items_center()
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(ACCENT))
     .child(div().w(px(24.)).h(px(1.)).flex_shrink_0().bg(rgb(ACCENT)))
     .child(div().flex_shrink_0().child(new_label(mention)))
@@ -429,8 +433,8 @@ pub struct MsgCtx<'a> {
   pub hovered: Option<&'a str>,
   /// Set while the pointer is on a toolbar, which can reach over the row above its message.
   pub on_tools: &'a Rc<Cell<bool>>,
-  /// Who has read up to this message: their avatars sit on its bottom corner, out of the row's layout. `None` in a
-  /// conversation with read receipts off.
+  /// Who has read up to this message: their avatars sit beside it, in the room its column keeps free on the right, out
+  /// of the row's layout. `None` in a conversation with read receipts off.
   pub readers: Option<&'a Rc<[ReadReceipt]>>,
   /// IRC style: the width of the sender column, as wide as the longest name among the rows (`irc_nick_width`).
   pub nick_width: f32,
@@ -486,7 +490,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           .py_1()
           .rounded_full()
           .bg(rgb(FIELD))
-          .text_size(px(11.))
+          .text_size(FONT_XS)
           .text_color(rgb(MUTED))
           .child(date.clone()),
       ),
@@ -503,7 +507,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           .px_4()
           .py_1()
           .max_w(px(640.))
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .text_center()
           .child(plain_text(row, &prepared, ctx)),
@@ -540,8 +544,8 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     })
   });
 
-  // As wide as the row lets it be, so the part the readers' avatars sit on knows the room beside it (`read_mark`). Its
-  // children keep their own widths: each is no wider than it needs, as in a column as wide as the widest of them.
+  // As wide as the row lets it be, less `READER_INSET` on the right for the readers' avatars (`read_mark`). Its children
+  // keep their own widths: each is no wider than it needs, as in a column as wide as the widest of them.
   let mut content = v_flex()
     .relative()
     .flex_1()
@@ -549,12 +553,13 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     .when(!aside, gpui_kit::Styled::items_start)
     .gap_1()
     .min_w_0()
+    .pr(px(READER_INSET))
     .when(msg.pending, |d| d.opacity(0.55));
   // What the message shows, top to bottom, and where in it the text bubble, the last attachment and the last card are.
   let mut body: Vec<AnyElement> = Vec::new();
   let mut bubble_at = None;
   if row.head {
-    let time = div().text_size(px(11.)).text_color(rgb(MUTED)).child(row.time());
+    let time = div().text_size(FONT_XS).text_color(rgb(MUTED)).child(row.time());
     let header = if aside {
       time
     } else {
@@ -564,7 +569,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
         .child({
           let label = div()
             .id((row.id.clone(), PART_NAME))
-            .text_size(px(13.))
+            .text_size(FONT_MD)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
             .child(name);
@@ -586,16 +591,16 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let has_bubble = has_text || msg.quote.is_some();
   if has_bubble {
     // A click on the bubble, the quote in it included, opens its text in the panel where it can be selected. A link or
-    // a mention in the text stops the click (`Segment::draw`), as does the readers' overlay on its corner.
+    // a mention in the text stops the click (`Segment::draw`).
     let mut bubble = v_flex()
       .id((row.id.clone(), PART_BUBBLE))
       .max_w(px(600.))
       .gap_1()
       .px_3p5()
       .py_2()
-      .rounded(px(16.))
+      .rounded(RADIUS_XL)
       .bg(rgb(bubble_bg))
-      .text_size(px(14.))
+      .text_size(FONT_LG)
       .text_color(rgb(TEXT))
       .when(ringed, |bubble| {
         bubble.shadow(vec![BoxShadow {
@@ -618,7 +623,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           .pl_2()
           .border_l_2()
           .border_color(rgb(MUTED))
-          .text_size(px(12.5))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .children(quote.forwarded_from.as_deref().map(forwarded_from))
           .child(div().font_weight(FontWeight::SEMIBOLD).child(quote.sender_name.clone()))
@@ -630,7 +635,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     if has_text {
       bubble = bubble.child(rich_text(row, &prepared, ctx));
       if msg.edited {
-        bubble = bubble.child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("(edited)"));
+        bubble = bubble.child(div().text_size(FONT_XS).text_color(rgb(MUTED)).child("(edited)"));
       }
     }
     bubble_at = Some(body.len());
@@ -638,7 +643,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   }
 
   let (attachment_at, card_at) = push_extras(&mut body, row, bubble_bg, ctx, cx);
-  content = place_readers(content, body, [bubble_at, attachment_at, card_at], aside, row, ctx, cx);
+  content = place_readers(content, body, [bubble_at, attachment_at, card_at], false, row, ctx, cx);
 
   // Floats over the top edge of the first bubble, as in Google Chat, so it can reach over the row above.
   // Only the message under the pointer has one, and it swallows the pointer: the row beneath it does not
@@ -708,7 +713,7 @@ fn push_extras(
       h_flex()
         .gap_1()
         .items_center()
-        .text_size(px(11.))
+        .text_size(FONT_XS)
         .text_color(rgb(MUTED))
         .child(icon(Icon::Star, 11., MUTED))
         .child("Starred")
@@ -725,7 +730,7 @@ fn push_extras(
   if msg.failed {
     body.push(
       div()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(RED))
         .child("Not sent")
         .into_any_element(),
@@ -744,16 +749,16 @@ fn place_readers(
   mut content: Div,
   body: Vec<AnyElement>,
   marks: [Option<usize>; 3],
-  aside: bool,
+  stretch: bool,
   row: &Row,
   ctx: &MsgCtx,
   cx: &App,
 ) -> Div {
   let mark = marks.into_iter().flatten().next().or_else(|| body.len().checked_sub(1));
-  let mut readers = readers_group(aside, row, ctx, cx);
+  let mut readers = readers_group(row, ctx, cx);
   for (ix, part) in body.into_iter().enumerate() {
     content = content.child(if mark == Some(ix) {
-      read_mark(part, readers.take(), aside).into_any_element()
+      read_mark(part, readers.take(), stretch).into_any_element()
     } else {
       part
     });
@@ -842,7 +847,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let mut out = v_flex()
     .w_full()
     .font_family(crate::theme::mono())
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .line_height(px(18.))
     .when(focused, |row| row.bg(rgb(ACCENT_BG)));
   if let Some(date) = &row.date {
@@ -853,7 +858,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
         .py_1()
         .gap_2()
         .items_center()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(MUTED))
         .child(div().w(px(24.)).h(px(1.)).flex_shrink_0().bg(rgb(BORDER)))
         .child(div().flex_shrink_0().child(date.clone()))
@@ -931,6 +936,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     .relative()
     .flex_1()
     .min_w_0()
+    .pr(px(READER_INSET))
     .items_start()
     .gap_0p5()
     .when(blocks, gpui_kit::Styled::py_1p5)
@@ -943,8 +949,6 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     let mut text = v_flex()
       .id((row.id.clone(), PART_BUBBLE))
       .min_w_0()
-      // No bubble for the readers' avatars to tuck into: the text keeps them a gap away (`read_mark`).
-      .pr(px(READER_TUCK + 6.))
       .text_color(rgb(TEXT))
       .when(has_text, |text| {
         let msg = msg.clone();
@@ -977,7 +981,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
     body.push(text.into_any_element());
   }
   let (attachment_at, card_at) = push_extras(&mut body, row, BUBBLE, ctx, cx);
-  column = place_readers(column, body, [text_at, attachment_at, card_at], false, row, ctx, cx);
+  column = place_readers(column, body, [text_at, attachment_at, card_at], true, row, ctx, cx);
   // Over the right end of the row above, clear of the sender and the start of the text.
   if let Some(tools) = floating_tools(row, ctx) {
     column = column.child(tools.top(px(-26.)).right(px(12.)));
@@ -1046,51 +1050,34 @@ fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyV
   move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
-/// `part` of a message with the avatars of whoever has read up to the message on its bottom corner (`readers_group`).
+/// `part` of a message with the avatars of whoever has read up to the message beside it (`readers_group`).
 ///
-/// A row as wide as the message's column: `part` first, in a column of its own where it is as wide as it would be in
-/// the message's column (it never grows or shrinks for what follows), then a holder that takes the rest, the room
-/// beside it. Over the holder lies a track from `READER_TUCK` inside the part to `READER_EDGE_GAP` short of the row's
-/// edge (its `ROW_PAD` less the gap), and the avatars sit in it on the part's bottom edge: next to the part while they
-/// fit, their auto margin taking the room that is left, else against the far end of the track, over the part's corner.
-/// Mirrored beside a bubble on the right. Every row has this, read or not, and the track is out of the layout, so
-/// people reading on never change a row.
-fn read_mark(part: impl IntoElement, readers: Option<Stateful<Div>>, aside: bool) -> Div {
-  let reach = ROW_PAD - READER_EDGE_GAP;
+/// The part in a holder as wide as the part, or as the message's column when `stretch` (the IRC style, whose avatars
+/// sit at the line's end). The avatars lie out of the layout, past the holder's right edge by `READER_GAP`, bottom
+/// to bottom with it, and stack upward: in the `READER_INSET` every message column keeps free and the row's padding,
+/// never over the part. Every row keeps that room, read or not, so people reading on never change a row.
+fn read_mark(part: impl IntoElement, readers: Option<Stateful<Div>>, stretch: bool) -> Div {
   let track = readers.map(|group| {
-    let track = h_flex().absolute().bottom_0();
-    if aside {
-      track
-        .left(px(-reach))
-        .right(px(-READER_TUCK))
-        .justify_start()
-        .child(group.ml_auto())
-    } else {
-      track
-        .left(px(-READER_TUCK))
-        .right(px(-reach))
-        .justify_end()
-        .child(group.mr_auto())
-    }
+    div()
+      .absolute()
+      .bottom_0()
+      .right(px(-(READER_GAP + READER_RING)))
+      .w(px(READER_RING))
+      .child(group)
   });
-  h_flex()
-    .self_stretch()
+  v_flex()
+    .relative()
+    .min_w_0()
+    .max_w_full()
     .items_start()
-    .when(aside, gpui_kit::Styled::flex_row_reverse)
-    .child(
-      v_flex()
-        .min_w_0()
-        .when(aside, gpui_kit::Styled::items_end)
-        .when(!aside, gpui_kit::Styled::items_start)
-        .child(part),
-    )
-    .child(div().relative().flex_1().min_w_0().self_stretch().children(track))
+    .when(stretch, gpui_kit::Styled::self_stretch)
+    .child(part)
+    .children(track)
 }
 
-/// The avatars of whoever has read up to a message, `None` when nobody has: at most `MAX_SHOWN`, overlapping, then `+N`
-/// in muted text, with a tooltip that names them all. Laid out from the part's corner outward (`read_mark` places
-/// them): left to right, or right to left beside a bubble on the right, with the count outermost.
-fn readers_group(aside: bool, row: &Row, ctx: &MsgCtx, cx: &App) -> Option<Stateful<Div>> {
+/// The avatars of whoever has read up to a message, `None` when nobody has: at most `MAX_SHOWN`, the nearest at the
+/// bottom and each later one above it, overlapping, then `+N` in muted text on top, with a tooltip that names them all.
+fn readers_group(row: &Row, ctx: &MsgCtx, cx: &App) -> Option<Stateful<Div>> {
   let readers = ctx.readers.filter(|readers| !readers.is_empty())?;
   let (faces, folded) = receipt_logic::shown(&readers[..]);
   let pictures = faces.iter().enumerate().map(|(ix, reader)| {
@@ -1110,34 +1097,33 @@ fn readers_group(aside: bool, row: &Row, ctx: &MsgCtx, cx: &App) -> Option<State
         &reader.name,
         READER_FACE,
       ));
-    // Each avatar after the nearest reaches back over the one before it.
-    match (ix, aside) {
-      (0, _) => ring,
-      (_, false) => ring.ml(px(-READER_OVERLAP)),
-      (_, true) => ring.mr(px(-READER_OVERLAP)),
+    // Each avatar after the nearest reaches down over the one before it.
+    if ix == 0 {
+      ring
+    } else {
+      ring.mb(px(-READER_OVERLAP))
     }
   });
   let count = (folded > 0).then(|| {
     div()
       .flex_shrink_0()
-      .text_size(px(11.))
+      .text_size(FONT_XS)
       .text_color(rgb(MUTED))
       .child(format!("+{folded}"))
   });
-  let outward = |row: Div| if aside { row.flex_row_reverse() } else { row };
   let named = readers.clone();
   Some(
-    outward(h_flex())
+    v_flex()
       .id((row.id.clone(), PART_READERS))
-      .flex_shrink_0()
+      .w_full()
+      .flex_col_reverse()
+      .items_center()
       .gap(px(3.))
       .tooltip(move |window, cx| {
         let names: Vec<&str> = named.iter().map(|reader| reader.name.as_str()).collect();
         Tooltip::new(receipt_logic::read_by(&names)).build(window, cx)
       })
-      // Over the bubble, a click on it is not a click on the bubble.
-      .on_click(|_, _, cx| cx.stop_propagation())
-      .child(outward(h_flex()).children(pictures))
+      .child(v_flex().flex_col_reverse().items_center().children(pictures))
       .children(count),
   )
 }
@@ -1161,7 +1147,7 @@ fn quick_reactions(msg: &Arc<Message>, id: &SharedString, core: &Core) -> Div {
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_size(px(15.))
+        .text_size(FONT_LG)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(ROW_HOVER)))
         .on_click(move |_, _, _| {
@@ -1331,7 +1317,7 @@ fn thread_footer(row: &Row, info: ThreadInfo, open: Opener) -> AnyElement {
     .gap_2()
     .items_end()
     .cursor_pointer()
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .hover(|s| s.text_color(rgb(ACCENT)))
     .on_click(move |_, window, cx| open(&topic, window, cx))
@@ -1343,7 +1329,7 @@ fn thread_footer(row: &Row, info: ThreadInfo, open: Opener) -> AnyElement {
         .border_l_1()
         .border_b_1()
         .border_color(rgb(BORDER))
-        .rounded_bl(px(6.)),
+        .rounded_bl(RADIUS_SM),
     )
     .child(div().font_weight(FontWeight::MEDIUM).child(reply_label(info.count)))
     .when(info.new > 0, |footer| {
@@ -1367,7 +1353,7 @@ fn thread_divider(info: ThreadInfo) -> AnyElement {
     .py_3()
     .gap_3()
     .items_center()
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .child(reply_label(info.count))
     .child(div().flex_1().h(px(1.)).bg(rgb(BORDER)))
@@ -1583,10 +1569,10 @@ fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
         div()
           .px_3()
           .py_2()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .bg(rgb(CODE_BG))
           .font_family(prepared.mono.clone())
-          .text_size(px(12.5))
+          .text_size(FONT_SM)
           .child(code.clone()),
       ),
     };
@@ -1933,7 +1919,7 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
       .w(px(w))
       .h(px(h))
       .flex_shrink_0()
-      .rounded(px(14.))
+      .rounded(RADIUS_LG)
       .bg(rgb(PLACEHOLDER))
       .cursor_pointer()
       .on_click(move |_, window, cx| open_attachment(&open, i, window, cx))
@@ -1943,7 +1929,7 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
         }
       });
     if let Some(image) = ctx.images.thumb(thumb, w.max(h), ctx.scale, cx) {
-      frame = frame.child(img(image).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover));
+      frame = frame.child(img(image).size_full().rounded(RADIUS_LG).object_fit(ObjectFit::Cover));
     }
     return frame.into_any_element();
   }
@@ -1971,7 +1957,6 @@ fn link_card(
   ctx: &MsgCtx,
   cx: &App,
 ) -> AnyElement {
-  const RADIUS: f32 = 16.;
   const GROUP: &str = "link-card";
   // The image keeps its proportions, as image attachments do; the card is never narrower than its text needs.
   let (image_w, image_h) = fit(att.width, att.height, 400., 300.);
@@ -1983,7 +1968,7 @@ fn link_card(
       .w_full()
       .h(px(image_h))
       .justify_center()
-      .rounded_t(px(RADIUS))
+      .rounded_t(RADIUS_XL)
       .bg(rgb(PLACEHOLDER))
       .on_mouse_down(MouseButton::Right, move |event, window, cx| {
         if let Some(att) = menu_msg.attachments.get(i) {
@@ -1997,7 +1982,7 @@ fn link_card(
           .w(px(image_w))
           .h(px(image_h))
           .flex_shrink_0()
-          .when(image_w >= card_w, |image| image.rounded_t(px(RADIUS))),
+          .when(image_w >= card_w, |image| image.rounded_t(RADIUS_XL)),
       );
     }
     frame
@@ -2009,7 +1994,7 @@ fn link_card(
     .group(GROUP)
     .w(px(card_w))
     .flex_shrink_0()
-    .rounded(px(RADIUS))
+    .rounded(RADIUS_XL)
     .bg(rgb(bubble))
     .cursor_pointer()
     .tooltip(move |window, cx| {
@@ -2029,7 +2014,7 @@ fn link_card(
         .gap_1()
         .children(title.map(|title| {
           div()
-            .text_size(px(14.))
+            .text_size(FONT_LG)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
             .line_clamp(2)
@@ -2044,7 +2029,7 @@ fn link_card(
             .child(
               div()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(FONT_SM)
                 .text_color(rgb(MUTED))
                 .truncate()
                 .child(domain),
@@ -2072,7 +2057,7 @@ fn video_tile(msg: &Arc<Message>, i: usize, att: &Attachment, id: ElementId, ctx
     .h(px(h))
     .flex_shrink_0()
     .overflow_hidden()
-    .rounded(px(14.))
+    .rounded(RADIUS_LG)
     .bg(gpui_kit::rgb(0x000000))
     .cursor_pointer()
     .on_click(move |_, window, cx| open_attachment(&open, i, window, cx));
@@ -2107,7 +2092,7 @@ fn video_tile(msg: &Arc<Message>, i: usize, att: &Attachment, id: ElementId, ctx
         .bottom(px(8.))
         .max_w(px(w - 20.))
         .truncate()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(gpui_kit::rgb(0xffffff))
         .child(if att.name.is_empty() {
           "Video".to_string()
@@ -2136,7 +2121,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
     .gap_3()
     .p_3()
     .items_center()
-    .rounded(px(14.))
+    .rounded(RADIUS_LG)
     .border_1()
     .border_color(rgb(BORDER))
     .bg(rgb(PANEL))
@@ -2150,7 +2135,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(10.))
+        .rounded(RADIUS_LG)
         .bg(rgb(ACCENT_BG))
         .child(icon(Icon::Video, 20., ACCENT)),
     )
@@ -2160,12 +2145,12 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
         .min_w_0()
         .child(
           div()
-            .text_size(px(14.))
+            .text_size(FONT_LG)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
             .child("Video meeting"),
         )
-        .child(div().truncate().text_size(px(12.)).text_color(rgb(MUTED)).child(code)),
+        .child(div().truncate().text_size(FONT_SM).text_color(rgb(MUTED)).child(code)),
     )
     .child(
       div()
@@ -2174,7 +2159,7 @@ fn meet_card(att: &Attachment, id: ElementId) -> AnyElement {
         .py_1p5()
         .rounded_full()
         .bg(rgb(ACCENT))
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(BG))
         .child("Join"),
@@ -2202,7 +2187,7 @@ fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyE
     .gap_2()
     .px_3()
     .py_2()
-    .rounded(px(10.))
+    .rounded(RADIUS_LG)
     .border_1()
     .border_color(rgb(BORDER))
     .cursor_pointer()
@@ -2218,7 +2203,7 @@ fn chip(msg: &Arc<Message>, i: usize, id: ElementId, viewer_first: bool) -> AnyE
       }
     })
     .child(icon(glyph, 16., MUTED))
-    .child(div().min_w_0().text_size(px(13.)).text_color(rgb(TEXT)).truncate().child(label))
+    .child(div().min_w_0().text_size(FONT_MD).text_color(rgb(TEXT)).truncate().child(label))
     .when(leaves, |chip| chip.child(icon(Icon::ExternalLink, 12., MUTED)))
     .into_any_element()
 }
@@ -2236,25 +2221,25 @@ fn card_view(card: &Card, msg: &Arc<Message>, ctx: &MsgCtx, cx: &App, ix: usize)
   };
   let mut body = v_flex()
     .max_w(px(560.))
-    .rounded(px(12.))
+    .rounded(RADIUS_LG)
     .border_1()
     .border_color(rgb(BORDER))
     .overflow_hidden()
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .text_color(rgb(TEXT));
   let mut first = true;
   if !card.title.is_empty() || !card.subtitle.is_empty() || card.image.is_some() {
     let mut titles = v_flex().gap_1().min_w_0();
     if !card.title.is_empty() {
-      titles = titles.child(div().text_size(px(15.)).child(card.title.clone()));
+      titles = titles.child(div().text_size(FONT_LG).child(card.title.clone()));
     }
     if !card.subtitle.is_empty() {
-      titles = titles.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(card.subtitle.clone()));
+      titles = titles.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(card.subtitle.clone()));
     }
     let picture = card.image.as_deref().map(|url| {
-      let frame = div().size(px(36.)).flex_shrink_0().rounded(px(8.)).bg(rgb(PLACEHOLDER));
+      let frame = div().size(px(36.)).flex_shrink_0().rounded(RADIUS_MD).bg(rgb(PLACEHOLDER));
       match ctx.images.get(url, 144, cx) {
-        Some(image) => frame.child(img(image).size_full().rounded(px(8.)).object_fit(ObjectFit::Cover)),
+        Some(image) => frame.child(img(image).size_full().rounded(RADIUS_MD).object_fit(ObjectFit::Cover)),
         None => frame,
       }
     });
@@ -2267,7 +2252,7 @@ fn card_view(card: &Card, msg: &Arc<Message>, ctx: &MsgCtx, cx: &App, ix: usize)
     if !section.header.is_empty() {
       out = out.child(
         div()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(MUTED))
           .child(section.header.clone()),
@@ -2292,7 +2277,7 @@ fn card_view(card: &Card, msg: &Arc<Message>, ctx: &MsgCtx, cx: &App, ix: usize)
         div().child(text)
       } else {
         v_flex()
-          .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(line.label.clone()))
+          .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(line.label.clone()))
           .child(text)
       });
     }
@@ -2459,7 +2444,7 @@ fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyEle
         .h(px(24.))
         .rounded_full()
         .border_1()
-        .text_size(px(12.5))
+        .text_size(FONT_SM)
         .text_color(rgb(TEXT))
         .cursor_pointer()
         .when(reaction.mine, |d| d.bg(rgb(ACCENT_BG)).border_color(rgb(ACCENT)))
@@ -2497,7 +2482,7 @@ fn reactions_view(msg: &Arc<Message>, id: &SharedString, ctx: &MsgCtx) -> AnyEle
 }
 
 /// Size of the emoji heading a reaction's tooltip, and of the avatars beside the names under it.
-const REACTORS_EMOJI: f32 = 28.;
+const REACTORS_EMOJI: Pixels = FONT_DISPLAY;
 const REACTOR_FACE: f32 = 20.;
 
 /// A reaction's tooltip: the emoji large, then each person who reacted with it, avatar and name. "Loading…" while the
@@ -2506,8 +2491,8 @@ const REACTOR_FACE: f32 = 20.;
 fn reactors_tip(reactors: &Entity<Reactors>, images: &Images, message_id: &str, emoji: &SharedString, cx: &App) -> Div {
   let tip = v_flex().py_1().gap_1().child(
     div()
-      .text_size(px(REACTORS_EMOJI))
-      .line_height(px(REACTORS_EMOJI * 1.25))
+      .text_size(REACTORS_EMOJI)
+      .line_height(REACTORS_EMOJI * 1.25)
       .child(emoji_font::text(emoji.clone())),
   );
   match reactors.read(cx).of(message_id, emoji) {

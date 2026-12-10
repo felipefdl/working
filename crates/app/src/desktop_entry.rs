@@ -17,7 +17,9 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, ROW_HOVER, TEXT, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, TEXT, rgb,
+};
 
 const ICON: &[u8] = include_bytes!("../../../logo/icon-light.png");
 /// The entry and the icon, under the user's data directory.
@@ -372,60 +374,58 @@ pub fn card(cx: &App) -> Option<AnyElement> {
       .px_3()
       .flex()
       .items_center()
-      .rounded(px(8.))
-      .text_size(px(13.))
+      .rounded(RADIUS_MD)
+      .text_size(FONT_MD)
       .cursor_pointer()
       .child(label)
   };
-  Some(
-    v_flex()
-      .id("desktop-entry-card")
-      .w(px(300.))
-      .p_3()
-      .gap_3()
-      .rounded(px(12.))
-      .border_1()
-      .border_color(rgb(BORDER))
-      .bg(rgb(POPOVER))
-      .shadow_lg()
-      .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-      .child(
-        v_flex()
-          .gap_0p5()
-          .child(
-            div()
-              .text_size(px(13.))
-              .font_weight(FontWeight::SEMIBOLD)
-              .text_color(rgb(TEXT))
-              .child("Add Working to your apps menu?"),
-          )
-          .child(
-            div()
-              .text_size(px(12.))
-              .text_color(rgb(MUTED))
-              .child("Shows its icon and name in the dock and the app launcher."),
-          ),
-      )
-      .child(
-        h_flex()
-          .gap_2()
-          .justify_end()
-          .child(
-            button("desktop-entry-no", "No thanks")
-              .text_color(rgb(MUTED))
-              .hover(|style| style.bg(rgb(ROW_HOVER)))
-              .on_click(|_, _, cx| set(false, cx)),
-          )
-          .child(
-            button("desktop-entry-yes", "Add")
-              .bg(rgb(ACCENT_BG))
-              .text_color(rgb(ACCENT))
-              .hover(|style| style.opacity(0.85))
-              .on_click(|_, _, cx| set(true, cx)),
-          ),
-      )
-      .into_any_element(),
-  )
+  let card = v_flex()
+    .id("desktop-entry-card")
+    .w(px(300.))
+    .p_3()
+    .gap_3()
+    .rounded(RADIUS_LG)
+    .border_1()
+    .border_color(rgb(BORDER))
+    .bg(rgb(POPOVER))
+    .shadow_lg()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .child(
+      v_flex()
+        .gap_0p5()
+        .child(
+          div()
+            .text_size(FONT_MD)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(TEXT))
+            .child("Add Working to your apps menu?"),
+        )
+        .child(
+          div()
+            .text_size(FONT_SM)
+            .text_color(rgb(MUTED))
+            .child("Shows its icon and name in the dock and the app launcher."),
+        ),
+    )
+    .child(
+      h_flex()
+        .gap_2()
+        .justify_end()
+        .child(
+          button("desktop-entry-no", "No thanks")
+            .text_color(rgb(MUTED))
+            .hover(|style| style.bg(rgb(ROW_HOVER)))
+            .on_click(|_, _, cx| set(false, cx)),
+        )
+        .child(
+          button("desktop-entry-yes", "Add")
+            .bg(rgb(ACCENT_BG))
+            .text_color(rgb(ACCENT))
+            .hover(|style| style.opacity(0.85))
+            .on_click(|_, _, cx| set(true, cx)),
+        ),
+    );
+  Some(crate::ui::appear("desktop-entry-card-in", card).into_any_element())
 }
 
 #[cfg(test)]

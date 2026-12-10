@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::store::{Conv, Store, listed};
-use crate::theme::{BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
 use crate::ui::group_avatar;
 
 const MAX_RESULTS: usize = 12;
@@ -115,7 +115,7 @@ impl Render for Switcher {
           .px_3()
           .gap_3()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(selected, |d| d.bg(rgb(ROW_SELECTED)))
           .when(!selected, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -125,7 +125,7 @@ impl Render for Switcher {
             div()
               .min_w_0()
               .truncate()
-              .text_size(px(14.))
+              .text_size(FONT_LG)
               .text_color(rgb(TEXT))
               .when(conv.g.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
               .child(conv.name.clone()),
@@ -144,7 +144,7 @@ impl Render for Switcher {
       );
     }
 
-    div()
+    let picker = div()
       .absolute()
       .top_0()
       .left_0()
@@ -159,7 +159,7 @@ impl Render for Switcher {
       .child(
         v_flex()
           .w(px(560.))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -178,6 +178,7 @@ impl Render for Switcher {
           )
           .child(list)
           .focus_trap("switcher", &self.focus),
-      )
+      );
+    crate::ui::appear("switcher-in", picker)
   }
 }

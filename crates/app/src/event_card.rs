@@ -1,22 +1,26 @@
-//! An event's card: what it is, when, where, who is invited, and what can be done with it. It floats where the event
-//! was pressed, over the whole window; a press outside closes it.
+//! An event's card: what it is, when, where, who is invited, and what can be done with it. It floats beside the event
+//! it is about (`calendar_layout::card_place`), over the whole window; a press outside closes it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gchat_core::{Calendar, CalendarEvent, Command, EditScope, EventKind, Guest, Reminder, Rsvp, Visibility};
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::calendar::ask_scope;
-use crate::calendar_layout::when_line;
+use crate::calendar::{CardSpot, ask_scope};
+use crate::calendar_layout::{CARD_MARGIN, Rect, card_place, when_line};
 use crate::conv_list::hint;
 use crate::menu::{self, MenuItem};
 use crate::store::Store;
-use crate::theme::{ACCENT, ACCENT_BG, BG, BORDER, GREEN, MUTED, POPOVER, RED, ROW_HOVER, TEXT, data_color, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, GREEN, MUTED, POPOVER, RADIUS_LG, RADIUS_XS,
+  RED, ROW_HOVER, TEXT, data_color, rgb,
+};
 use crate::ui::{Icon, icon};
 
 const WIDTH: f32 = 380.0;
-/// Gap kept between the card and the window's edges.
-const MARGIN: f32 = 12.0;
 /// Guests listed before the rest are counted.
 const GUESTS_SHOWN: usize = 8;
 
@@ -32,8 +36,10 @@ pub struct EventCard {
   calendar: Option<Calendar>,
   /// The color the event is painted in.
   color: u32,
-  /// Where the event was pressed.
-  at: Point<Pixels>,
+  /// The piece of the event the card stays beside, and where it is drawn.
+  spot: Rc<RefCell<CardSpot>>,
+  /// The card's size as last drawn; `None` before its first frame.
+  size: Rc<Cell<Option<Size<Pixels>>>>,
   /// Has the keyboard while the card is open, and keeps Tab inside it.
   focus: FocusHandle,
 }
@@ -52,7 +58,7 @@ fn body(text: impl Into<SharedString>) -> Div {
   div()
     .flex_1()
     .min_w_0()
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .line_height(px(20.))
     .text_color(rgb(TEXT))
     .child(text.into())
@@ -110,13 +116,21 @@ impl EventCard {
     event: CalendarEvent,
     calendar: Option<Calendar>,
     color: u32,
-    at: Point<Pixels>,
+    spot: Rc<RefCell<CardSpot>>,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) -> Self {
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
-    Self { store, event, calendar, color, at, focus }
+    Self {
+      store,
+      event,
+      calendar,
+      color,
+      spot,
+      size: Rc::default(),
+      focus,
+    }
   }
 
   pub const fn event(&self) -> &CalendarEvent {
@@ -221,7 +235,7 @@ impl EventCard {
           .w(px(16.))
           .flex()
           .items_center()
-          .child(div().size(px(14.)).rounded(px(4.)).bg(data_color(self.color))),
+          .child(div().size(px(14.)).rounded(RADIUS_XS).bg(data_color(self.color))),
       )
       .child(
         v_flex()
@@ -230,13 +244,13 @@ impl EventCard {
           .gap_0p5()
           .child(
             div()
-              .text_size(px(19.))
+              .text_size(FONT_TITLE)
               .line_height(px(26.))
               .text_color(rgb(TEXT))
               .child(self.event.title.clone()),
           )
-          .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(when))
-          .children(kind.map(|kind| div().text_size(px(12.)).text_color(rgb(ACCENT)).child(kind))),
+          .child(div().text_size(FONT_MD).text_color(rgb(MUTED)).child(when))
+          .children(kind.map(|kind| div().text_size(FONT_SM).text_color(rgb(ACCENT)).child(kind))),
       )
   }
 
@@ -261,7 +275,7 @@ impl EventCard {
                 .items_center()
                 .rounded_full()
                 .bg(rgb(ACCENT))
-                .text_size(px(13.))
+                .text_size(FONT_MD)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(BG))
                 .cursor_pointer()
@@ -274,7 +288,7 @@ impl EventCard {
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             ),
         )
-        .child(div().truncate().text_size(px(12.)).text_color(rgb(MUTED)).child(shown)),
+        .child(div().truncate().text_size(FONT_SM).text_color(rgb(MUTED)).child(shown)),
     )
   }
 
@@ -290,7 +304,7 @@ impl EventCard {
       let mark = match guest.rsvp {
         Rsvp::Accepted => icon(Icon::Check, 13., GREEN).into_any_element(),
         Rsvp::Declined => icon(Icon::X, 13., RED).into_any_element(),
-        Rsvp::Tentative => div().text_size(px(12.)).text_color(rgb(MUTED)).child("?").into_any_element(),
+        Rsvp::Tentative => div().text_size(FONT_SM).text_color(rgb(MUTED)).child("?").into_any_element(),
         Rsvp::NeedsAction => div().into_any_element(),
       };
       list = list.child(
@@ -299,12 +313,12 @@ impl EventCard {
           .gap_2()
           .items_center()
           .child(div().w(px(14.)).flex().justify_center().child(mark))
-          .child(div().min_w_0().truncate().text_size(px(13.)).text_color(rgb(TEXT)).child(name))
+          .child(div().min_w_0().truncate().text_size(FONT_MD).text_color(rgb(TEXT)).child(name))
           .when(guest.organizer, |row| {
             row.child(
               div()
                 .flex_shrink_0()
-                .text_size(px(11.))
+                .text_size(FONT_XS)
                 .text_color(rgb(MUTED))
                 .child("Organizer"),
             )
@@ -313,7 +327,7 @@ impl EventCard {
             row.child(
               div()
                 .flex_shrink_0()
-                .text_size(px(11.))
+                .text_size(FONT_XS)
                 .text_color(rgb(MUTED))
                 .child("Optional"),
             )
@@ -327,7 +341,7 @@ impl EventCard {
           .pl(px(22.))
           .flex()
           .items_center()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(format!("and {} more", guests.len() - GUESTS_SHOWN)),
       );
@@ -365,7 +379,7 @@ impl EventCard {
         .flex()
         .items_center()
         .rounded_full()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .cursor_pointer()
         .when(on, |choice| choice.bg(rgb(ACCENT_BG)).text_color(rgb(ACCENT)))
         .when(!on, |choice| {
@@ -393,7 +407,7 @@ impl EventCard {
       .items_center()
       .border_t_1()
       .border_color(rgb(BORDER))
-      .child(div().flex_1().text_size(px(13.)).text_color(rgb(MUTED)).child("Going?"))
+      .child(div().flex_1().text_size(FONT_MD).text_color(rgb(MUTED)).child("Going?"))
       .child(choice("event-yes", "Yes", Rsvp::Accepted))
       .child(choice("event-no", "No", Rsvp::Declined))
       .child(choice("event-maybe", "Maybe", Rsvp::Tentative))
@@ -403,9 +417,38 @@ impl EventCard {
 impl Render for EventCard {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let event = &self.event;
-    let max_height = (window.viewport_size().height - px(2. * MARGIN)).max(px(200.));
-    // Beside the pointer; once its height is known, the card is moved to stay inside the window.
-    let at = point(self.at.x + px(MARGIN), self.at.y - px(40.));
+    let viewport = window.viewport_size();
+    let max_height = (viewport.height - px(2. * CARD_MARGIN)).max(px(200.));
+    let room = (viewport.width.as_f32(), viewport.height.as_f32());
+    // Before its first frame the card's height is unknown: the window's snap keeps that frame inside it.
+    let height = self.size.get().map_or(0., |size| size.height.as_f32());
+    let (x, y) = self.spot.borrow().bounds.map_or_else(
+      // Its event is not drawn yet (a reminder's): the middle of the window until it is.
+      || ((room.0 - WIDTH) / 2., (room.1 - height) / 2.),
+      |drawn| {
+        let event = Rect {
+          x: drawn.origin.x.as_f32(),
+          y: drawn.origin.y.as_f32(),
+          width: drawn.size.width.as_f32(),
+          height: drawn.size.height.as_f32(),
+        };
+        card_place(event, (WIDTH, height), room)
+      },
+    );
+    let size = self.size.clone();
+    let measure = canvas(
+      move |bounds, window, _| {
+        if size.get() != Some(bounds.size) {
+          size.set(Some(bounds.size));
+          window.on_next_frame(|window, _| window.refresh());
+        }
+      },
+      |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
 
     let details = v_flex()
       .id("event-details")
@@ -445,11 +488,11 @@ impl Render for EventCard {
         }
       }))
       .child(
-        anchored().position(at).snap_to_window_with_margin(px(MARGIN)).child(
+        anchored().position(point(px(x), px(y))).snap_to_window_with_margin(px(CARD_MARGIN)).child(
           v_flex()
             .w(px(WIDTH))
             .max_h(max_height)
-            .rounded(px(14.))
+            .rounded(RADIUS_LG)
             .bg(rgb(POPOVER))
             .border_1()
             .border_color(rgb(BORDER))
@@ -457,6 +500,7 @@ impl Render for EventCard {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(measure)
             .child(self.actions(cx).px_2().pt_2().bg(rgb(POPOVER)))
             .child(details),
         ),

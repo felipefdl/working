@@ -17,7 +17,8 @@ use crate::keys;
 use crate::mail::MailView;
 use crate::mail_logic::{LabelRow, label_rows, leaf_name, step};
 use crate::theme::{
-  ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, control_fill, data_color, rgb,
+  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_XS, ROW_HOVER,
+  ROW_SELECTED, TEXT, control_fill, data_color, rgb,
 };
 use crate::ui::{Icon, count_badge, icon};
 
@@ -127,8 +128,8 @@ impl MailView {
       .px_3()
       .gap_1p5()
       .items_center()
-      .rounded(px(9.))
-      .text_size(px(12.))
+      .rounded(RADIUS_MD)
+      .text_size(FONT_SM)
       .text_color(rgb(if selected { TEXT } else { MUTED }))
       .cursor_pointer()
       .border_1()
@@ -168,7 +169,7 @@ impl MailView {
       div()
         .px_3()
         .py_2()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(MUTED))
         .child("No label matches")
         .into_any_element()
@@ -183,7 +184,7 @@ impl MailView {
       .px_2p5()
       .gap_2()
       .items_center()
-      .rounded(px(8.))
+      .rounded(RADIUS_MD)
       .bg(control_fill())
       .child(icon(Icon::Search, 14., MUTED))
       .child(
@@ -197,7 +198,7 @@ impl MailView {
       .max_h(px(POPOVER_MAX_HEIGHT))
       .p_1p5()
       .gap_1p5()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .border_1()
       .border_color(rgb(BORDER))
       .bg(rgb(POPOVER))
@@ -207,12 +208,14 @@ impl MailView {
       .child(div().id("mail-labels-list").flex_1().min_h_0().overflow_y_scroll().child(list))
       .focus_trap("mail-labels-trap", &self.labels_focus);
     Some(
-      div()
-        .absolute()
-        .top_full()
-        .left_0()
-        .mt(px(POPOVER_GAP))
-        .child(deferred(anchored().snap_to_window_with_margin(px(WINDOW_MARGIN)).child(panel)).with_priority(1)),
+      div().absolute().top_full().left_0().mt(px(POPOVER_GAP)).child(
+        deferred(
+          anchored()
+            .snap_to_window_with_margin(px(WINDOW_MARGIN))
+            .child(crate::ui::appear("mail-labels-in", panel)),
+        )
+        .with_priority(1),
+      ),
     )
   }
 
@@ -248,7 +251,7 @@ impl MailView {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(RADIUS_XS)
         .hover(|s| s.bg(rgb(ROW_HOVER)))
         .on_click(cx.listener(move |this, _, _, cx| {
           cx.stop_propagation();
@@ -279,7 +282,7 @@ impl MailView {
       .pr_2()
       .gap_2()
       .items_center()
-      .rounded(px(8.))
+      .rounded(RADIUS_MD)
       .cursor_pointer()
       .when(picked, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!picked, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -291,7 +294,7 @@ impl MailView {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .text_color(rgb(TEXT))
           .when(unread, |name| name.font_weight(FontWeight::SEMIBOLD))
           .child(row.name.clone()),

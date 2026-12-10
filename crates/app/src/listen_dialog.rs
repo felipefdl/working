@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::Settings;
-use crate::theme::{BORDER, MUTED, POPOVER, RED, ROW_HOVER, TEXT, control_fill, rgb};
+use crate::theme::{
+  BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT, control_fill, rgb,
+};
 use crate::ui::{Icon, icon, plain_button, primary_button};
 
 const WIDTH: f32 = 400.0;
@@ -95,19 +97,19 @@ impl ListenDialog {
   ) -> Div {
     v_flex()
       .gap_1()
-      .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child(label))
+      .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(label))
       .child(
         div()
           .w(px(width))
           .px_2()
           .py_1()
-          .rounded(px(9.))
+          .rounded(RADIUS_MD)
           .bg(control_fill())
           .child(Input::new(state).appearance(false).bordered(false)),
       )
       .child(
         div()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(if valid { MUTED } else { RED }))
           .child(if valid { hint } else { invalid }),
       )
@@ -118,7 +120,7 @@ impl Render for ListenDialog {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let (address, port) = self.values(cx);
     let valid = address.is_some() && port.is_some();
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -144,7 +146,7 @@ impl Render for ListenDialog {
       .child(
         v_flex()
           .w(px(WIDTH))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -162,7 +164,7 @@ impl Render for ListenDialog {
               .child(
                 div()
                   .flex_1()
-                  .text_size(px(13.))
+                  .text_size(FONT_MD)
                   .font_weight(FontWeight::MEDIUM)
                   .text_color(rgb(MUTED))
                   .child("Server address"),
@@ -220,7 +222,8 @@ impl Render for ListenDialog {
               ),
           ),
       )
-      .focus_trap("listen-dialog", &self.focus)
+      .focus_trap("listen-dialog", &self.focus);
+    crate::ui::appear("listen-dialog-in", surface)
   }
 }
 

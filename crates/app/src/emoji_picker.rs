@@ -8,7 +8,7 @@ use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::emoji_font;
-use crate::theme::{BORDER, FIELD, MUTED, POPOVER, ROW_HOVER, TEXT, rgb};
+use crate::theme::{BORDER, FIELD, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_SM, ROW_HOVER, TEXT, rgb};
 
 const COLUMNS: usize = 8;
 const CELL: f32 = 36.0;
@@ -30,6 +30,8 @@ pub struct EmojiPicker {
   scroll: UniformListScrollHandle,
   /// Holds the picker's focus trap; the search field inside it takes the focus on open.
   focus: FocusHandle,
+  /// How many times the picker opened: its fade's id.
+  opened: usize,
   /// The emoji matching the search text, in Unicode's order.
   results: Vec<&'static emojis::Emoji>,
   _sub: Subscription,
@@ -68,6 +70,7 @@ impl EmojiPicker {
       input,
       scroll: UniformListScrollHandle::new(),
       focus: cx.focus_handle(),
+      opened: 0,
       results: drawable().collect(),
       _sub: sub,
     }
@@ -91,6 +94,7 @@ impl EmojiPicker {
       None => window.focused(cx),
     };
     self.shown = Some(Shown { at, pick, previous_focus });
+    self.opened += 1;
     self.input.update(cx, |state, cx| {
       state.set_value("", window, cx);
       state.focus(window, cx);
@@ -132,8 +136,8 @@ impl EmojiPicker {
               .flex()
               .items_center()
               .justify_center()
-              .rounded(px(6.))
-              .text_size(px(20.))
+              .rounded(RADIUS_SM)
+              .text_size(FONT_TITLE)
               .cursor_pointer()
               .hover(|s| s.bg(rgb(ROW_HOVER)))
               .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
@@ -181,7 +185,7 @@ impl Render for EmojiPicker {
         .into_any_element()
     };
 
-    div()
+    let picker = div()
       .absolute()
       .top_0()
       .left_0()
@@ -198,7 +202,7 @@ impl Render for EmojiPicker {
           .h(px(HEIGHT))
           .p_2()
           .gap_2()
-          .rounded(px(12.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -219,7 +223,7 @@ impl Render for EmojiPicker {
           )
           .child(grid),
       )
-      .focus_trap("emoji-picker-trap", &self.focus)
-      .into_any_element()
+      .focus_trap("emoji-picker-trap", &self.focus);
+    crate::ui::appear(("emoji-picker", self.opened), picker).into_any_element()
   }
 }

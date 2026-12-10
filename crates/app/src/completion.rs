@@ -12,7 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::images::Images;
-use crate::theme::{BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{
+  BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+};
 use crate::ui::avatar;
 
 /// Rows the menu shows at most.
@@ -259,7 +261,7 @@ impl Menu {
       .w_full()
       .max_w(px(420.))
       .p_1()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .bg(rgb(POPOVER))
       .border_1()
       .border_color(rgb(BORDER))
@@ -296,7 +298,7 @@ impl Menu {
           .py_1p5()
           .gap_3()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(ix == self.selected, |row| row.bg(rgb(ROW_SELECTED)))
           .when(ix != self.selected, |row| row.hover(|row| row.bg(rgb(ROW_HOVER))))
@@ -307,9 +309,9 @@ impl Menu {
             v_flex()
               .flex_1()
               .min_w_0()
-              .child(div().text_size(px(13.)).text_color(rgb(TEXT)).truncate().child(title))
+              .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).truncate().child(title))
               .when(!detail.is_empty(), |text| {
-                text.child(div().text_size(px(12.)).text_color(rgb(MUTED)).truncate().child(detail))
+                text.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).truncate().child(detail))
               }),
           ),
       );

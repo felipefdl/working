@@ -73,22 +73,18 @@ pub fn meeting_link(text: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
   pub title: String,
-  /// `1:45 PM – 2:45 PM` (`13:45 – 14:45` on a 24-hour clock), or `All day`.
+  /// `1:45 – 2:45 PM` (`13:45 – 14:45` on a 24-hour clock), or `All day`.
   pub when: String,
   /// The Google Meet link it opens.
   pub url: String,
 }
 
-/// `1:45 PM`, or `13:45` when `h24`: a clock time as Meet writes it.
-fn clock(time: Micros, h24: bool) -> String {
-  crate::util::clock_text(&local(time), h24)
-}
-
+/// `1:45 – 2:45 PM` (`13:45 – 14:45` when `h24`), or `All day`: when a meeting is, through `util::range_text`.
 fn time_text(event: &CalendarEvent, h24: bool) -> String {
   if event.all_day {
     "All day".into()
   } else {
-    format!("{} – {}", clock(event.start, h24), clock(event.end, h24))
+    crate::util::range_text(local(event.start).time(), local(event.end).time(), h24)
   }
 }
 
@@ -303,7 +299,7 @@ mod tests {
     let listed = meetings_on(&events, day, &[], false);
     assert_eq!(titles(&listed), ["offsite", "sync"]);
     assert_eq!(listed.first().map(|row| row.when.as_str()), Some("All day"));
-    assert_eq!(listed.get(1).map(|row| row.when.as_str()), Some("1:45 PM – 2:45 PM"));
+    assert_eq!(listed.get(1).map(|row| row.when.as_str()), Some("1:45 – 2:45 PM"));
     assert_eq!(listed.get(1).map(|row| row.url.clone()), Some(link("abc-defg-hij")));
   }
 

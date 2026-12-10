@@ -10,7 +10,9 @@ use gpui_kit::*;
 use jiff::civil::Date;
 
 use crate::settings::Settings;
-use crate::theme::{BORDER, MUTED, POPOVER, ROW_HOVER, TEXT, is_light, rgb};
+use crate::theme::{
+  BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, ROW_HOVER, TEXT, is_light, rgb,
+};
 use crate::ui::{Icon, icon, primary_button};
 
 /// The changelog as the build found it.
@@ -165,14 +167,14 @@ impl WhatsNew {
       .items_baseline()
       .child(
         div()
-          .text_size(px(15.))
+          .text_size(FONT_LG)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
           .child(release.version),
       )
       .child(
         div()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(date_label(release.date, today)),
       );
@@ -180,7 +182,7 @@ impl WhatsNew {
       h_flex()
         .items_start()
         .gap_2()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(TEXT))
         .child(div().flex_shrink_0().text_color(rgb(MUTED)).child("•"))
         .child(
@@ -203,7 +205,7 @@ impl Render for WhatsNew {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let (width, height) = crate::conversation::modal_size(window.viewport_size(), SIZE, (0.45, 0.8));
     let today = crate::calendar_layout::today();
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -230,7 +232,7 @@ impl Render for WhatsNew {
         v_flex()
           .w(width)
           .h(height)
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -252,7 +254,7 @@ impl Render for WhatsNew {
               .child(
                 div()
                   .flex_1()
-                  .text_size(px(16.))
+                  .text_size(FONT_XL)
                   .font_weight(FontWeight::SEMIBOLD)
                   .child("What's new in Working"),
               )
@@ -301,7 +303,8 @@ impl Render for WhatsNew {
               ),
           ),
       )
-      .focus_trap("whats-new", &self.focus)
+      .focus_trap("whats-new", &self.focus);
+    crate::ui::appear("whats-new-in", surface)
   }
 }
 

@@ -18,7 +18,9 @@ use crate::chrome;
 use crate::root::TOP_BAR_HEIGHT;
 use crate::session;
 use crate::store::Store;
-use crate::theme::{ACCENT, ACCENT_BG, BG, FIELD, MUTED, TEXT, is_light, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BG, FIELD, FONT_DISPLAY, FONT_LG, FONT_MD, FONT_SM, MUTED, RADIUS_MD, TEXT, is_light, rgb,
+};
 use crate::webview;
 
 /// Meet and Google account pages accept Safari; a Chrome UA in a `WebKit` view (macOS `WKWebView`, Linux `WebKitGTK`)
@@ -228,7 +230,7 @@ impl WelcomeView {
       .items_center()
       .child(
         div()
-          .text_size(px(15.))
+          .text_size(FONT_LG)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
           .child(if signing { "Sign in" } else { "Working" }),
@@ -243,8 +245,8 @@ impl WelcomeView {
             .h(px(28.))
             .flex()
             .items_center()
-            .rounded(px(8.))
-            .text_size(px(13.))
+            .rounded(RADIUS_MD)
+            .text_size(FONT_MD)
             .text_color(rgb(MUTED))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(FIELD)))
@@ -270,14 +272,14 @@ impl WelcomeView {
       .child(img(logo.clone()).size(px(64.)).flex_shrink_0())
       .child(
         div()
-          .text_size(px(28.))
+          .text_size(FONT_DISPLAY)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
           .child("Working"),
       )
       .child(
         div()
-          .text_size(px(14.))
+          .text_size(FONT_LG)
           .text_color(rgb(MUTED))
           .child("Google Chat on your desktop"),
       )
@@ -291,9 +293,9 @@ impl WelcomeView {
           .flex()
           .items_center()
           .justify_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .bg(rgb(ACCENT_BG))
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .text_color(rgb(ACCENT))
           .when(!busy, |button| {
             button
@@ -315,7 +317,7 @@ impl WelcomeView {
           .items_center()
           .justify_center()
           .text_center()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .children(status),
       )

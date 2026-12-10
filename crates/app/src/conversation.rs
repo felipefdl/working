@@ -30,7 +30,8 @@ use crate::settings::{Layout, MessageStyle, RewriteTool, Settings, SidebarSide, 
 use crate::store::{Forwarding, History, Store};
 use crate::text_panel::TextPanelHandle;
 use crate::theme::{
-  ACCENT, ACCENT_BG, BORDER, FIELD, MUTED, PANEL, PLACEHOLDER, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, mono, rgb,
+  ACCENT, ACCENT_BG, BORDER, FIELD, FONT_MD, FONT_SM, FONT_TITLE, MUTED, PANEL, PLACEHOLDER, POPOVER, RADIUS_LG,
+  RADIUS_SM, RADIUS_XL, RADIUS_XS, ROW_HOVER, ROW_SELECTED, TEXT, mono, rgb,
 };
 use crate::ui::{Icon, group_avatar, icon};
 
@@ -1141,80 +1142,78 @@ impl ConversationView {
     } else {
       format!("{} of {}", find.index + 1, find.hits.len())
     };
-    Some(
-      div()
-        .absolute()
-        .top(px(8.))
-        .left_0()
-        .right_0()
-        .flex()
-        .justify_center()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-          h_flex()
-            .w_full()
-            .max_w(px(480.))
-            .h(px(36.))
-            .px_3()
-            .gap_2()
-            .items_center()
-            .rounded_full()
-            .bg(rgb(POPOVER))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .child(icon(Icon::Search, 15., MUTED))
-            .child(
-              div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&find.input).appearance(false).bordered(false)),
-            )
-            .child(div().flex_shrink_0().text_size(px(12.)).text_color(rgb(MUTED)).child(count))
-            .child(
-              div()
-                .id("find-prev")
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ROW_HOVER)))
-                .on_click(cx.listener(|this, _, window, cx| this.find_prev(window, cx)))
-                .child(icon(Icon::ChevronUp, 16., TEXT)),
-            )
-            .child(
-              div()
-                .id("find-next")
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ROW_HOVER)))
-                .on_click(cx.listener(|this, _, window, cx| this.find_next(window, cx)))
-                .child(icon(Icon::ChevronDown, 16., TEXT)),
-            )
-            .child(
-              div()
-                .id("find-close")
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ROW_HOVER)))
-                .on_click(cx.listener(|this, _, window, cx| {
-                  this.close_find(window, cx);
-                }))
-                .child(icon(Icon::X, 16., MUTED)),
-            ),
-        )
-        .into_any_element(),
-    )
+    let bar = div()
+      .absolute()
+      .top(px(8.))
+      .left_0()
+      .right_0()
+      .flex()
+      .justify_center()
+      .occlude()
+      .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+      .child(
+        h_flex()
+          .w_full()
+          .max_w(px(480.))
+          .h(px(36.))
+          .px_3()
+          .gap_2()
+          .items_center()
+          .rounded_full()
+          .bg(rgb(POPOVER))
+          .border_1()
+          .border_color(rgb(BORDER))
+          .child(icon(Icon::Search, 15., MUTED))
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .child(Input::new(&find.input).appearance(false).bordered(false)),
+          )
+          .child(div().flex_shrink_0().text_size(FONT_SM).text_color(rgb(MUTED)).child(count))
+          .child(
+            div()
+              .id("find-prev")
+              .size(px(28.))
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded_full()
+              .cursor_pointer()
+              .hover(|s| s.bg(rgb(ROW_HOVER)))
+              .on_click(cx.listener(|this, _, window, cx| this.find_prev(window, cx)))
+              .child(icon(Icon::ChevronUp, 16., TEXT)),
+          )
+          .child(
+            div()
+              .id("find-next")
+              .size(px(28.))
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded_full()
+              .cursor_pointer()
+              .hover(|s| s.bg(rgb(ROW_HOVER)))
+              .on_click(cx.listener(|this, _, window, cx| this.find_next(window, cx)))
+              .child(icon(Icon::ChevronDown, 16., TEXT)),
+          )
+          .child(
+            div()
+              .id("find-close")
+              .size(px(28.))
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded_full()
+              .cursor_pointer()
+              .hover(|s| s.bg(rgb(ROW_HOVER)))
+              .on_click(cx.listener(|this, _, window, cx| {
+                this.close_find(window, cx);
+              }))
+              .child(icon(Icon::X, 16., MUTED)),
+          ),
+      );
+    Some(crate::ui::appear("find-bar-in", bar).into_any_element())
   }
 
   /// Leaves the window around a search hit for the latest messages.
@@ -1621,7 +1620,7 @@ impl ConversationView {
         .pb_1()
         .gap_2()
         .items_center()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(MUTED))
         .child(icon(glyph, 13., MUTED))
         .child(label)
@@ -1964,13 +1963,13 @@ impl ConversationView {
         div()
           .size(px(28.))
           .flex_shrink_0()
-          .rounded(px(6.))
+          .rounded(RADIUS_SM)
           .bg(rgb(PLACEHOLDER))
           .children(
             file
               .thumb
               .clone()
-              .map(|thumb| img(thumb).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)),
+              .map(|thumb| img(thumb).size_full().rounded(RADIUS_SM).object_fit(ObjectFit::Cover)),
           )
           .into_any_element()
       } else {
@@ -1983,11 +1982,11 @@ impl ConversationView {
         .pl_2()
         .pr_1()
         .items_center()
-        .rounded(px(10.))
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(rgb(BORDER))
         .child(glyph)
-        .child(div().min_w_0().text_size(px(13.)).text_color(rgb(TEXT)).truncate().child(name))
+        .child(div().min_w_0().text_size(FONT_MD).text_color(rgb(TEXT)).truncate().child(name))
         .child(
           div()
             .id((if in_thread { "detach-reply" } else { "detach" }, ix))
@@ -2371,7 +2370,7 @@ impl ConversationView {
       });
     let field = v_flex()
       .w_full()
-      .rounded(px(24.))
+      .rounded(RADIUS_XL)
       .bg(rgb(if busy { ACCENT_BG } else { FIELD }))
       .when(bar, |field| field.child(self.format_bar(in_thread, cx)))
       .child(row);
@@ -2380,21 +2379,19 @@ impl ConversationView {
       let pick: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |ix, window, cx| {
         view.update(cx, |this, cx| this.pick(ix, window, cx)).ok();
       });
-      deferred(
-        div()
-          .absolute()
-          .bottom_full()
-          .left_0()
-          .right_0()
-          .mb_2()
-          .child(menu.render(&self.images, pick, cx)),
-      )
-      .with_priority(1)
+      let popover = div()
+        .absolute()
+        .bottom_full()
+        .left_0()
+        .right_0()
+        .mb_2()
+        .child(menu.render(&self.images, pick, cx));
+      deferred(crate::ui::appear("completion-in", popover)).with_priority(1)
     });
-    let link =
-      self.link.as_ref().filter(|prompt| prompt.in_thread == in_thread).map(|prompt| {
-        deferred(div().absolute().bottom_full().left_0().mb_2().child(prompt.render(cx))).with_priority(1)
-      });
+    let link = self.link.as_ref().filter(|prompt| prompt.in_thread == in_thread).map(|prompt| {
+      let popover = div().absolute().bottom_full().left_0().mb_2().child(prompt.render(cx));
+      deferred(crate::ui::appear("link-prompt-in", popover)).with_priority(1)
+    });
     div()
       .relative()
       .w_full()
@@ -2574,7 +2571,7 @@ impl ConversationView {
       .border_color(rgb(BORDER))
       .child(
         div()
-          .text_size(px(18.))
+          .text_size(FONT_TITLE)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(TEXT))
           .child("Thread"),
@@ -2612,7 +2609,7 @@ impl ConversationView {
           .w_full()
           .h(px(20.))
           .px_3()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(if self.rewriting == Some(true) {
             ACCENT
           } else {
@@ -2661,8 +2658,7 @@ impl ConversationView {
     }
     let panel = self.render_thread_panel(cx)?;
     let (width, height) = modal_size(viewport, THREAD_POPUP, (0.55, 0.85));
-    Some(
-      self
+    let popup = self
         .keyed(div(), cx)
         .absolute()
         .top_0()
@@ -2689,7 +2685,7 @@ impl ConversationView {
           panel
             .w(width)
             .h(height)
-            .rounded(px(14.))
+            .rounded(RADIUS_LG)
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(BORDER))
@@ -2697,9 +2693,8 @@ impl ConversationView {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
         )
-        .focus_trap("thread-popup", &self.thread_focus)
-        .into_any_element(),
-    )
+        .focus_trap("thread-popup", &self.thread_focus);
+    Some(crate::ui::appear("thread-popup-in", popup).into_any_element())
   }
 
   /// The keys a conversation's composers share, on `root`: the conversation itself and the thread pop-up, which the
@@ -2808,13 +2803,13 @@ impl ConversationView {
           .h(px(40.))
           .px_2()
           .gap_3()
-          .rounded(px(10.))
+          .rounded(RADIUS_LG)
           .child(group_avatar(&self.images, cx, &self.group, 32.))
           .child(
             div()
               .min_w_0()
               .truncate()
-              .text_size(px(18.))
+              .text_size(FONT_TITLE)
               .font_weight(FontWeight::MEDIUM)
               .text_color(rgb(TEXT))
               .child(emoji_font::text(self.group.name.clone())),
@@ -2870,12 +2865,12 @@ impl ConversationView {
       .border_b_1()
       .border_color(rgb(BORDER))
       .child(
-        self.title_button("irc-title").px_1().rounded(px(4.)).child(
+        self.title_button("irc-title").px_1().rounded(RADIUS_XS).child(
           div()
             .min_w_0()
             .truncate()
             .font_family(mono())
-            .text_size(px(13.))
+            .text_size(FONT_MD)
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(TEXT))
             .child(emoji_font::text(buffer_name(&self.group))),
@@ -2899,7 +2894,7 @@ impl ConversationView {
       .when(!right, gpui_kit::Styled::border_r_1)
       .border_color(rgb(BORDER))
       .font_family(mono())
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .child(
         uniform_list(
           "nicks",
@@ -3011,7 +3006,7 @@ impl Render for ConversationView {
           .max_w(px(780.))
           .h(px(20.))
           .px_3()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(if self.rewriting == Some(false) {
             ACCENT
           } else {
@@ -3060,9 +3055,10 @@ impl Render for ConversationView {
 }
 
 /// The pill at the bottom center of the message list that takes it to its newest messages, over the list. Only the
-/// pill takes the pointer: the list scrolls and hovers beside it.
+/// pill takes the pointer: the list scrolls and hovers beside it. It fades in once as it comes; a new label (a count
+/// going up, "Jump to latest" turning into new messages) does not fade it again.
 fn latest_pill(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
-  div()
+  let pill = div()
     .absolute()
     .bottom(px(8.))
     .left_0()
@@ -3080,13 +3076,13 @@ fn latest_pill(label: SharedString, on_click: impl Fn(&ClickEvent, &mut Window, 
         .border_1()
         .border_color(rgb(BORDER))
         .shadow_lg()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(TEXT))
         .cursor_pointer()
         .on_click(on_click)
         .child(label),
-    )
-    .into_any_element()
+    );
+  crate::ui::appear("latest-pill", pill).into_any_element()
 }
 
 /// A file the app can show a small picture of beside its name.

@@ -6,8 +6,20 @@ use gpui_kit::*;
 
 use crate::emoji_font;
 use crate::images::Images;
-use crate::theme::{ACCENT, BG, FIELD, GREEN, MUTED, RED, ROW_HOVER, TEXT, Tone, WHITE, rgb, switch_off};
+use crate::theme::{
+  ACCENT, APPEAR, BG, FIELD, FONT_MD, FONT_XS, GREEN, MUTED, RED, ROW_HOVER, TEXT, Tone, WHITE, rgb, switch_off,
+};
 use crate::util;
+
+/// Fades an app-drawn overlay in as it opens: opacity only, so its layout, hit boxes, and focus are final from the
+/// first frame. GPUI keeps the animation's state only while the element is drawn, so the fade runs once per opening
+/// as long as `id` stays the same while the surface is open; a surface that can open again without closing first
+/// puts its opening in the id. Opacity does not reach into `deferred` children: fade the deferred element itself.
+pub fn appear<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
+  element.with_animation(id, Animation::new(APPEAR).with_easing(ease_out_quint()), |element, delta| {
+    element.opacity(delta)
+  })
+}
 
 /// Lucide icons embedded as SVG so no asset bundle is needed at runtime.
 #[derive(Clone, Copy)]
@@ -374,7 +386,7 @@ pub fn plain_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
     .flex()
     .items_center()
     .rounded_full()
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .text_color(rgb(TEXT))
     .cursor_pointer()
     .hover(|style| style.bg(rgb(ROW_HOVER)))
@@ -392,7 +404,7 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
     .items_center()
     .rounded_full()
     .bg(rgb(ACCENT))
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .font_weight(FontWeight::MEDIUM)
     .text_color(rgb(BG))
     .when(!enabled, |button| button.opacity(0.6))
@@ -417,7 +429,7 @@ pub fn count_badge(count: usize) -> Div {
     .justify_center()
     .rounded_full()
     .bg(rgb(ACCENT))
-    .text_size(px(10.))
+    .text_size(FONT_XS)
     .font_weight(FontWeight::SEMIBOLD)
     .text_color(rgb(BG))
     .child(text)
@@ -437,7 +449,7 @@ pub fn unread_mark(group: &Group) -> Div {
         .justify_center()
         .rounded_full()
         .bg(rgb(ACCENT))
-        .text_size(px(10.))
+        .text_size(FONT_XS)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(BG))
         .child("@"),
@@ -484,7 +496,9 @@ pub fn avatar(images: &Images, cx: &App, url: Option<&str>, emoji: Option<&str>,
   circle
     .bg(util::name_color(name))
     .text_size(px(size * 0.42))
-    .text_color(rgb(TEXT))
+    // The circle is the same dark shade in every theme (`util::name_color`), so the theme's text color fails on it
+    // in a light theme.
+    .text_color(rgb(WHITE))
     .font_weight(FontWeight::MEDIUM)
     .child(util::initials(name))
     .into_any_element()

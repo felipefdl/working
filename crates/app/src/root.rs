@@ -32,7 +32,7 @@ use crate::emoji_picker::{EmojiHandle, EmojiPicker};
 use crate::forward::{ForwardDialog, ForwardHandle};
 use crate::home::HomeView;
 use crate::keys::{self, Hotkey1, Hotkey2, Hotkey3, Hotkey4, Hotkey5, Hotkey6, Hotkey7, Hotkey8, Hotkey9};
-use crate::mail::{MailView, OpenMail};
+use crate::mail::{MailView, OpenMail, OpenMailLabels};
 use crate::meet::{MeetEvent, MeetView, OpenMeet};
 use crate::menu::{ContextMenu, MenuHandle};
 use crate::new_chat::{NewChat, NewChatEvent, NewChatOpener, OpenNewChat, Purpose};
@@ -47,7 +47,10 @@ use crate::status_menu::{self, ComposerHandle, OpenNotificationSettings, StatusC
 use crate::store::{Store, View};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::text_panel::{TextPanel, TextPanelHandle};
-use crate::theme::{self, ACCENT, BG, BORDER, FIELD, MUTED, PANEL, ROW_HOVER, TEXT, is_light, rgb};
+use crate::theme::{
+  self, ACCENT, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, MUTED, PANEL, RADIUS_LG, RADIUS_MD, ROW_HOVER, TEXT,
+  is_light, rgb,
+};
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
 use crate::ui::{Icon, icon};
 use crate::viewer::{Viewer, ViewerHandle};
@@ -772,7 +775,11 @@ impl RootView {
     if self.modal_open(cx) {
       return;
     }
-    if let Some(conv) = self.store.read(cx).conv.clone() {
+    if self.store.read(cx).view == View::Mail {
+      // Mail has no find bar: Find… puts the keyboard in the top bar's field, which is Mail's search there.
+      let field = self.mail.read(cx).search_field();
+      field.update(cx, |state, cx| state.focus(window, cx));
+    } else if let Some(conv) = self.store.read(cx).conv.clone() {
       conv.update(cx, |conv, cx| conv.open_find(window, cx));
     } else {
       self.search.update(cx, |state, cx| state.focus(window, cx));
@@ -1180,11 +1187,12 @@ impl RootView {
       // The link card closed, or a text field of Meet gave the keyboard back.
     } else if self.mail.update(cx, |mail, cx| mail.dismiss(window, cx)) {
       // The search field of Mail gave the keyboard back, or the thread open closed.
-    } else if !self.store.read(cx).query.is_empty() {
+    } else if self.store.read(cx).view != View::Mail && !self.store.read(cx).query.is_empty() {
+      // Chat search's text and scope are off screen in Mail: they wait there, untouched.
       self.search.update(cx, |state, cx| state.set_value("", window, cx));
       self.store.update(cx, |store, cx| store.set_query(String::new(), cx));
       window.focus(&self.focus, cx);
-    } else if self.store.update(cx, Store::clear_search_scope) {
+    } else if self.store.read(cx).view != View::Mail && self.store.update(cx, Store::clear_search_scope) {
       window.focus(&self.focus, cx);
     } else if self.store.read(cx).view != View::Home {
       let conv = self.store.read(cx).conv.clone();
@@ -1388,7 +1396,7 @@ impl RootView {
       .top_0()
       .bottom(px(OVERLAY_INSET))
       .w(px(width))
-      .rounded(px(14.))
+      .rounded(RADIUS_LG)
       .bg(rgb(BG))
       .border_1()
       .border_color(rgb(BORDER))
@@ -1436,7 +1444,7 @@ impl RootView {
         .items_center()
         .rounded_full()
         .bg(rgb(BG))
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(TEXT))
         .child(picture)
         .child(div().min_w_0().truncate().child(emoji_font::text(name)))
@@ -1463,6 +1471,45 @@ impl RootView {
     )
   }
 
+  /// The top bar's search field. In Mail it is Mail's own search (`MailView::search_field`: its text, Enter, and the
+  /// labels key of the "Mail" context); in every other view it is chat search, with its scope chip. Each keeps its
+  /// text while the other shows.
+  fn search_bar(&self, on_mail: bool, cx: &mut Context<Self>) -> Div {
+    let field = h_flex()
+      .w_full()
+      .max_w(px(480.))
+      .h(px(34.))
+      .px_3()
+      .gap_2()
+      .items_center()
+      .rounded_full()
+      .bg(rgb(FIELD))
+      .occlude()
+      .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+      .child(icon(Icon::Search, 15., MUTED));
+    if on_mail {
+      let search = self.mail.read(cx).search_field();
+      // Outside the Mail view's element, so the field takes the view's context and its labels key with it; the
+      // field's deeper "Input" context keeps the arrows, Enter, and Escape for itself.
+      return field
+        .key_context("Mail")
+        .on_action(cx.listener(|this, _: &OpenMailLabels, window, cx| {
+          this.mail.update(cx, |mail, cx| mail.toggle_labels(window, cx));
+        }))
+        .child(div().flex_1().child(Input::new(&search).appearance(false).bordered(false)));
+    }
+    field
+      // Backspace in the empty field takes the scope's chip away, as the last letter of text before it.
+      .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+        let plain = !event.keystroke.modifiers.modified();
+        if plain && event.keystroke.key == "backspace" && this.search.read(cx).value().is_empty() {
+          this.store.update(cx, Store::clear_search_scope);
+        }
+      }))
+      .children(self.scope_chip(cx))
+      .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false)))
+  }
+
   fn indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
     let connection = self.store.read(cx).connection;
     let mine = cx.global::<status::Mine>().0.clone();
@@ -1475,7 +1522,7 @@ impl RootView {
       .px_2()
       .py_1()
       .items_center()
-      .rounded(px(8.))
+      .rounded(RADIUS_MD)
       .cursor_pointer()
       .hover(|style| style.bg(rgb(ROW_HOVER)))
       .on_mouse_down(
@@ -1490,7 +1537,7 @@ impl RootView {
         }),
       )
       .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgb(color)))
-      .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+      .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(text))
   }
 
   /// The app's menus off macOS, where the system has no menu bar: a button whose dropdown has each of [`menus`] as a
@@ -1509,7 +1556,7 @@ impl RootView {
         Button::new("app-menu")
           .custom(ButtonCustomVariant::new(cx).hover(hover).active(hover))
           .size(px(30.))
-          .rounded(px(15.))
+          .rounded_full()
           .tooltip("Menu")
           .child(icon(Icon::More, 17., TEXT))
           .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
@@ -1625,36 +1672,19 @@ impl Render for RootView {
           )
           .child(
             div()
-              .text_size(px(15.))
+              .text_size(FONT_LG)
               .font_weight(FontWeight::SEMIBOLD)
               .text_color(rgb(TEXT))
               .child("Working"),
           ),
       )
       .child(
-        div().flex_1().min_w_0().flex().justify_center().child(
-          h_flex()
-            .w_full()
-            .max_w(px(480.))
-            .h(px(34.))
-            .px_3()
-            .gap_2()
-            .items_center()
-            .rounded_full()
-            .bg(rgb(FIELD))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // Backspace in the empty field takes the scope's chip away, as the last letter of text before it.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-              let plain = !event.keystroke.modifiers.modified();
-              if plain && event.keystroke.key == "backspace" && this.search.read(cx).value().is_empty() {
-                this.store.update(cx, Store::clear_search_scope);
-              }
-            }))
-            .child(icon(Icon::Search, 15., MUTED))
-            .children(self.scope_chip(cx))
-            .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false))),
-        ),
+        div()
+          .flex_1()
+          .min_w_0()
+          .flex()
+          .justify_center()
+          .child(self.search_bar(on_mail, cx)),
       );
     let group = h_flex()
       // Off macOS the kit's three 34px window buttons (102px) follow this group in the bar, so it reserves that much
@@ -1698,7 +1728,7 @@ impl Render for RootView {
       .size_full()
       .bg(rgb(BG))
       .text_color(rgb(TEXT))
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .font_family(theme::sans())
       .key_context(context)
       .track_focus(&self.focus)
@@ -1759,7 +1789,7 @@ impl Render for RootView {
               .when(hidden || right, gpui_kit::Styled::ml_2)
               .when(hidden || !right, gpui_kit::Styled::mr_2)
               .mb_2()
-              .rounded(px(14.))
+              .rounded(RADIUS_LG)
               .bg(rgb(PANEL))
               .overflow_hidden()
               .child(content),

@@ -18,7 +18,9 @@ use crate::emoji_picker;
 use crate::info_logic::new_name;
 use crate::new_chat::{self, Purpose};
 use crate::store::{SpaceAsk, Store};
-use crate::theme::{BORDER, FIELD, MUTED, POPOVER, RED, ROW_HOVER, TEXT, rgb};
+use crate::theme::{
+  BORDER, FIELD, FONT_SM, FONT_TITLE, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT, rgb,
+};
 use crate::ui::{Icon, avatar, icon, plain_button, primary_button};
 
 /// The narrowest and the widest the dialog gets as the window's size changes (`modal_size`); its height follows its
@@ -252,7 +254,7 @@ impl SectionDialog {
           .rounded_full()
           .bg(rgb(FIELD))
           .child(avatar(&images, cx, user.avatar_url.as_deref(), None, &user.name, 20.))
-          .child(div().text_size(px(12.)).child(emoji_font::text(user.name.clone())))
+          .child(div().text_size(FONT_SM).child(emoji_font::text(user.name.clone())))
           .child(
             div()
               .id(("space-person-x", ix))
@@ -276,13 +278,13 @@ impl SectionDialog {
       .flex_shrink_0()
       .items_center()
       .justify_center()
-      .rounded(px(8.))
+      .rounded(RADIUS_MD)
       .bg(rgb(FIELD))
       .cursor_pointer()
       .hover(|style| style.bg(rgb(ROW_HOVER)))
       .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.pick_emoji(event.position(), window, cx)))
       .map(|button| match &self.emoji {
-        Some(emoji) => button.text_size(px(18.)).child(emoji_font::text(emoji.clone())),
+        Some(emoji) => button.text_size(FONT_TITLE).child(emoji_font::text(emoji.clone())),
         None => button.child(icon(Icon::SmilePlus, 16., MUTED)),
       });
     v_flex()
@@ -320,7 +322,7 @@ impl Render for SectionDialog {
       },
     };
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -338,7 +340,7 @@ impl Render for SectionDialog {
       .child(
         v_flex()
           .w(width)
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -351,13 +353,13 @@ impl Render for SectionDialog {
               .px_5()
               .pt_4()
               .pb_3()
-              .text_size(px(16.))
+              .text_size(FONT_XL)
               .font_weight(FontWeight::SEMIBOLD)
               .child(ask.title()),
           )
           .child(div().px_5().pb_4().child(fields))
           .when_some(failed, |dialog, failed| {
-            dialog.child(div().px_5().pb_3().text_size(px(12.)).text_color(rgb(RED)).child(failed))
+            dialog.child(div().px_5().pb_3().text_size(FONT_SM).text_color(rgb(RED)).child(failed))
           })
           .child(
             h_flex()
@@ -377,7 +379,7 @@ impl Render for SectionDialog {
               })),
           )
           .focus_trap("section-dialog", &self.focus),
-      )
-      .into_any_element()
+      );
+    crate::ui::appear("section-dialog-in", surface).into_any_element()
   }
 }

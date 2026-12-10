@@ -17,7 +17,9 @@ use crate::section_dialog::{self, Ask};
 use crate::section_logic::{self, Entry as SectionEntry};
 use crate::settings::{Place, Settings, Sort};
 use crate::store::{InfoWrite, OpenInfo, Section, Store};
-use crate::theme::{self, ACCENT, BORDER, MUTED, POPOVER, RED, ROW_HOVER, TEXT, rgb};
+use crate::theme::{
+  self, ACCENT, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_SM, RED, ROW_HOVER, TEXT, rgb,
+};
 use crate::ui::{Icon, icon};
 
 const WIDTH: f32 = 200.0;
@@ -493,6 +495,8 @@ impl Shown {
 pub struct ContextMenu {
   shown: Option<Shown>,
   focus: FocusHandle,
+  /// How many times a menu opened: its fade's id, so a menu opened over another one fades in too.
+  opened: usize,
 }
 
 /// The window's context menu, reachable from any click handler.
@@ -576,7 +580,11 @@ fn present(shown: Shown, window: &mut Window, cx: &mut App) {
 
 impl ContextMenu {
   pub fn new(cx: &mut Context<Self>) -> Self {
-    Self { shown: None, focus: cx.focus_handle() }
+    Self {
+      shown: None,
+      focus: cx.focus_handle(),
+      opened: 0,
+    }
   }
 
   pub const fn is_open(&self) -> bool {
@@ -592,6 +600,7 @@ impl ContextMenu {
       None => window.focused(cx),
     };
     self.shown = Some(shown);
+    self.opened += 1;
     window.focus(&self.focus, cx);
     // Again once the click is over: a left mouse press moves focus to what was pressed after this runs.
     let focus = self.focus.clone();
@@ -652,7 +661,7 @@ impl ContextMenu {
             .px_3()
             .pt_1()
             .pb_2()
-            .text_size(px(12.))
+            .text_size(FONT_SM)
             .text_color(rgb(MUTED))
             .child(note),
         )
@@ -666,8 +675,8 @@ impl ContextMenu {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
-            .text_size(px(19.))
+            .rounded(RADIUS_SM)
+            .text_size(FONT_TITLE)
             .text_color(rgb(TEXT))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ROW_HOVER)))
@@ -736,7 +745,7 @@ fn frame(left: Pixels, top: Pixels) -> Div {
     .top(top)
     .flex()
     .py_1()
-    .rounded(px(10.))
+    .rounded(RADIUS_LG)
     .bg(rgb(POPOVER))
     .border_1()
     .border_color(rgb(BORDER))
@@ -757,8 +766,8 @@ fn row(item: &MenuItem, id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
     .gap_2()
     .flex()
     .items_center()
-    .rounded(px(6.))
-    .text_size(px(13.))
+    .rounded(RADIUS_SM)
+    .text_size(FONT_MD)
     .text_color(rgb(color))
     .cursor_pointer()
     .hover(|s| s.bg(rgb(ROW_HOVER)))
@@ -812,7 +821,7 @@ impl Render for ContextMenu {
     let left = shown.at.x.min(window_size.width - px(width + 8.)).max(px(8.));
     let top = shown.at.y.min(window_size.height - px(height + 8.)).max(px(8.));
 
-    div()
+    let menu = div()
       .absolute()
       .top_0()
       .left_0()
@@ -829,8 +838,8 @@ impl Render for ContextMenu {
       .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.close(window, cx)))
       .child(self.panel(shown, left, top, cx))
       .children(self.submenu(shown, (left, top, note), window_size, cx))
-      .focus_trap("context-menu-trap", &self.focus)
-      .into_any_element()
+      .focus_trap("context-menu-trap", &self.focus);
+    crate::ui::appear(("menu", self.opened), menu).into_any_element()
   }
 }
 

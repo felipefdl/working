@@ -7,6 +7,7 @@ use std::time::Duration;
 use gchat_core::{Command, Core, DndSchedule, DndSchedules, McpStatus};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
@@ -27,8 +28,8 @@ use crate::settings::{
 };
 use crate::status::{self, DndState};
 use crate::theme::{
-  ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, GREEN, MUTED, POPOVER, RED, ROW_HOVER, TEXT, THEMES, Tone, WHITE,
-  control_fill, rgb,
+  ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, GREEN, MUTED, POPOVER, RADIUS_LG,
+  RADIUS_MD, RADIUS_SM, RADIUS_XS, RED, ROW_HOVER, TEXT, THEMES, Tone, WHITE, control_fill, rgb,
 };
 use crate::ui::{Icon, icon, switch};
 
@@ -45,6 +46,11 @@ const HARNESS_DEFAULT: &str = "Harness default";
 /// The least and the most the Settings window measures as the main window grows.
 const SETTINGS_SIZE: (Size<f32>, Size<f32>) =
   (Size { width: 780.0, height: 500.0 }, Size { width: 1120.0, height: 860.0 });
+/// The width of the sections sidebar.
+const SECTIONS_WIDTH: f32 = 200.;
+/// The width of a layout preview card, and the gap between two.
+const LAYOUT_CARD_WIDTH: f32 = 150.;
+const LAYOUT_CARD_GAP: f32 = 24.;
 
 /// What a row of a feature that is off says, in place of what it would do.
 fn feature_off(feature: &str) -> String {
@@ -437,7 +443,7 @@ impl SettingsView {
       .flex_shrink_0()
       .rounded_full()
       .bg(control_fill())
-      .text_size(px(12.))
+      .text_size(FONT_SM)
       .cursor_pointer()
       .hover(|button| button.opacity(0.85))
       .child(label)
@@ -456,12 +462,12 @@ impl SettingsView {
   fn group(title: &'static str, card: Div) -> Div {
     v_flex()
       .gap_2()
-      .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
+      .child(div().text_size(FONT_LG).font_weight(FontWeight::SEMIBOLD).child(title))
       .child(card)
   }
 
   fn card() -> Div {
-    v_flex().px_4().rounded(px(12.)).bg(rgb(BUBBLE))
+    v_flex().px_4().rounded(RADIUS_LG).bg(rgb(BUBBLE))
   }
 
   fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, first: bool) -> Div {
@@ -480,8 +486,8 @@ impl SettingsView {
           .flex_1()
           .min_w_0()
           .gap_0p5()
-          .child(div().text_size(px(14.)).child(title.into()))
-          .child(div().text_size(px(12.)).text_color(rgb(tone)).child(detail.into())),
+          .child(div().text_size(FONT_LG).child(title.into()))
+          .child(div().text_size(FONT_SM).text_color(rgb(tone)).child(detail.into())),
       )
   }
 
@@ -581,7 +587,7 @@ impl SettingsView {
     current: T,
     set: fn(&mut Settings, T),
   ) -> Div {
-    let mut picker = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(px(9.)).bg(control_fill());
+    let mut picker = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(RADIUS_MD).bg(control_fill());
     for &(label, value) in choices {
       let selected = value == current;
       picker = picker.child(
@@ -589,8 +595,8 @@ impl SettingsView {
           .id(label)
           .px_3()
           .py_1()
-          .rounded(px(7.))
-          .text_size(px(12.))
+          .rounded(RADIUS_SM)
+          .text_size(FONT_SM)
           .text_color(rgb(if selected { TEXT } else { MUTED }))
           .cursor_pointer()
           .border_1()
@@ -613,7 +619,7 @@ impl SettingsView {
       .flex_wrap()
       .p(px(3.))
       .gap_1()
-      .rounded(px(9.))
+      .rounded(RADIUS_MD)
       .bg(control_fill());
     for value in RewriteTool::ALL {
       let selected = value == current;
@@ -622,8 +628,8 @@ impl SettingsView {
           .id(value.label())
           .px_3()
           .py_1()
-          .rounded(px(7.))
-          .text_size(px(12.))
+          .rounded(RADIUS_SM)
+          .text_size(FONT_SM)
           .text_color(rgb(if selected { TEXT } else { MUTED }))
           .cursor_pointer()
           .border_1()
@@ -640,7 +646,7 @@ impl SettingsView {
     picker
   }
 
-  /// A message style choice: a small drawing of the rows over its radio button, as in Google Chat.
+  /// A message style choice: a small drawing of the rows over its label, as in Google Chat.
   fn message_style_option(value: MessageStyle, current: MessageStyle) -> Stateful<Div> {
     let selected = value == current;
     let (id, label) = match value {
@@ -670,7 +676,7 @@ impl SettingsView {
       .p_3()
       .gap_1p5()
       .justify_center()
-      .rounded(px(10.))
+      .rounded(RADIUS_LG)
       .border_2()
       .border_color(rgb(if selected { ACCENT } else { BORDER }))
       .bg(rgb(BG));
@@ -711,31 +717,27 @@ impl SettingsView {
         )
       },
     };
-    let radio = div()
-      .size(px(16.))
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded_full()
-      .border_2()
-      .border_color(rgb(if selected { ACCENT } else { MUTED }))
-      .when(selected, |radio| radio.child(div().size(px(8.)).rounded_full().bg(rgb(ACCENT))));
-    v_flex()
-      .id(id)
-      .gap_2()
-      .cursor_pointer()
+    Self::preview_option(id, drawing, label, selected)
       .on_click(move |_, _, cx| Settings::update(cx, |settings| settings.message_style = value))
-      .child(drawing)
-      .child(
-        h_flex()
-          .gap_2()
-          .items_center()
-          .child(radio)
-          .child(div().text_size(px(13.)).child(label)),
-      )
   }
 
-  /// A layout choice: a schematic of the window arrangement over its radio button.
+  /// A preview card over its label: the card's accent border alone marks the choice, and the label under it turns
+  /// accent. The border is drawn in both states, so picking one moves nothing.
+  fn preview_option(id: &'static str, drawing: Div, label: &'static str, selected: bool) -> Stateful<Div> {
+    v_flex().id(id).gap_2().items_center().cursor_pointer().child(drawing).child(
+      div()
+        .text_size(FONT_MD)
+        .font_weight(if selected {
+          FontWeight::SEMIBOLD
+        } else {
+          FontWeight::NORMAL
+        })
+        .text_color(rgb(if selected { ACCENT } else { TEXT }))
+        .child(label),
+    )
+  }
+
+  /// A layout choice: a schematic of the window arrangement over its label.
   fn layout_option(value: Layout, current: Layout) -> Stateful<Div> {
     let selected = value == current;
     let id = match value {
@@ -786,7 +788,7 @@ impl SettingsView {
         .flex_shrink_0()
         .gap_1p5()
         .items_center()
-        .children((0..4).map(|_| div().size(px(7.)).rounded(px(2.)).bg(rgb(MUTED)).opacity(0.5)))
+        .children((0..4).map(|_| div().size(px(7.)).rounded(RADIUS_XS).bg(rgb(MUTED)).opacity(0.5)))
     };
     // IRC: a column of single short lines, no avatars; the buffer list is wider than the nick list.
     let names = |width: f32, lengths: [f32; 5]| {
@@ -802,18 +804,18 @@ impl SettingsView {
         .h_full()
         .p_1p5()
         .gap_1p5()
-        .rounded(px(4.))
+        .rounded(RADIUS_XS)
         .bg(rgb(BUBBLE))
         .child(line(30., true))
         .child(line(46., false))
         .child(line(38., false))
     };
     let frame = h_flex()
-      .w(px(150.))
+      .w(px(LAYOUT_CARD_WIDTH))
       .h(px(92.))
       .p_2()
       .gap_1p5()
-      .rounded(px(10.))
+      .rounded(RADIUS_LG)
       .border_2()
       .border_color(rgb(if selected { ACCENT } else { BORDER }))
       .bg(rgb(BG));
@@ -826,28 +828,8 @@ impl SettingsView {
         .child(panel())
         .child(names(18., [16., 12., 18., 14., 10.])),
     };
-    let radio = div()
-      .size(px(16.))
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded_full()
-      .border_2()
-      .border_color(rgb(if selected { ACCENT } else { MUTED }))
-      .when(selected, |radio| radio.child(div().size(px(8.)).rounded_full().bg(rgb(ACCENT))));
-    v_flex()
-      .id(id)
-      .gap_2()
-      .cursor_pointer()
+    Self::preview_option(id, drawing, value.label(), selected)
       .on_click(move |_, _, cx| Settings::update(cx, |settings| settings.layout = value))
-      .child(drawing)
-      .child(
-        h_flex()
-          .gap_2()
-          .items_center()
-          .child(radio)
-          .child(div().text_size(px(13.)).child(value.label())),
-      )
   }
 
   /// A line of the permissions list: its state, and a button that asks macOS or opens the right pane of
@@ -875,7 +857,7 @@ impl SettingsView {
         .flex_shrink_0()
         .rounded_full()
         .bg(control_fill())
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .cursor_pointer()
         .hover(|button| button.opacity(0.85))
         .on_click(move |_, _, cx| act(cx))
@@ -897,7 +879,7 @@ impl SettingsView {
           } else {
             div().size(px(8.)).rounded_full().bg(rgb(color)).into_any_element()
           })
-          .child(div().text_size(px(12.)).text_color(rgb(color)).child(state)),
+          .child(div().text_size(FONT_SM).text_color(rgb(color)).child(state)),
       )
       .child(div().w(px(108.)).flex_shrink_0().flex().justify_end().children(button))
   }
@@ -1068,19 +1050,19 @@ impl SettingsView {
   }
 
   /// How the window is arranged: the layout and its sidebar, which conversations the list shows, and the view buttons.
-  fn layout(&self, settings: Settings) -> Div {
+  /// `per_row` is how many layout cards share a row: all of them when the pane is wide enough, else two.
+  fn layout(&self, settings: Settings, per_row: usize) -> Div {
     v_flex()
       .gap_5()
       .child(Self::group(
         "Layout",
         Self::card()
-          // Rows of two: a wrapping row is measured one line tall inside the scrolling pane, which cut the
-          // later lines and the switches below them off.
+          // Whole rows rather than a wrap, so no card is left on a row by itself.
           .child(
-            v_flex().gap_4().py_4().children(Layout::ALL.chunks(2).map(|pair| {
+            v_flex().gap_4().py_4().children(Layout::ALL.chunks(per_row).map(|cards| {
               h_flex()
-                .gap_6()
-                .children(pair.iter().map(|value| Self::layout_option(*value, settings.layout)))
+                .gap(px(LAYOUT_CARD_GAP))
+                .children(cards.iter().map(|value| Self::layout_option(*value, settings.layout)))
             })),
           )
           .child(
@@ -1267,7 +1249,7 @@ impl SettingsView {
         .justify_center()
         .rounded_full()
         .bg(control_fill())
-        .text_size(px(14.))
+        .text_size(FONT_LG)
         .cursor_pointer()
         .hover(|button| button.opacity(0.85))
         .on_click(move |_, _, cx| change(to, cx))
@@ -1278,7 +1260,7 @@ impl SettingsView {
       .gap_2()
       .items_center()
       .child(step(format!("{id}-earlier"), "−", (minute + 1440 - 30) % 1440))
-      .child(div().w(px(76.)).text_size(px(13.)).text_center().child(status::clock(minute)))
+      .child(div().w(px(76.)).text_size(FONT_MD).text_center().child(status::clock(minute)))
       .child(step(format!("{id}-later"), "+", (minute + 30) % 1440))
   }
 
@@ -1379,7 +1361,7 @@ impl SettingsView {
           } else {
             control_fill()
           })
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .cursor_pointer()
           .hover(|button| button.opacity(0.85))
           .on_click(move |_, _, cx| {
@@ -1539,7 +1521,7 @@ impl SettingsView {
             transparent_black().into()
           })
           .bg(if on { rgb(ACCENT_BG) } else { control_fill() })
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(if on { TEXT } else { MUTED }))
           .cursor_pointer()
           .on_click(cx.listener(move |this, _, _, cx| {
@@ -1577,7 +1559,7 @@ impl SettingsView {
           .ok();
       })
     };
-    let label = |text: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
+    let label = |text: &'static str| div().text_size(FONT_SM).text_color(rgb(MUTED)).child(text);
     v_flex().pb_3().gap_3().child(days).child(
       h_flex()
         .gap_3()
@@ -1885,10 +1867,10 @@ impl SettingsView {
                   .flex_1()
                   .min_w_0()
                   .gap_1()
-                  .child(div().text_size(px(14.)).child("Instructions"))
+                  .child(div().text_size(FONT_LG).child("Instructions"))
                   .child(
                     div()
-                      .text_size(px(12.))
+                      .text_size(FONT_SM)
                       .text_color(rgb(MUTED))
                       .child("Added to the rewrite prompt."),
                   ),
@@ -1902,8 +1884,8 @@ impl SettingsView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .rounded(px(8.))
-                    .text_size(px(12.))
+                    .rounded(RADIUS_MD)
+                    .text_size(FONT_SM)
                     .cursor_pointer()
                     .when(armed, |button| button.bg(rgb(RED)).text_color(rgb(WHITE)))
                     .when(!armed, |button| {
@@ -1926,7 +1908,7 @@ impl SettingsView {
               .mt_1()
               .px_2()
               .py_1()
-              .rounded(px(9.))
+              .rounded(RADIUS_MD)
               .bg(control_fill())
               .child(Textarea::new(&self.rewrite_instruction).appearance(false).bordered(false)),
           ),
@@ -2119,20 +2101,33 @@ impl Render for SettingsView {
     let settings = cx.global::<Settings>().clone();
     let (width, height) = crate::conversation::modal_size(window.viewport_size(), SETTINGS_SIZE, (0.62, 0.78));
 
-    let mut sections = v_flex().w(px(200.)).h_full().flex_shrink_0().p_3().gap_1().bg(rgb(BG)).child(
-      div()
-        .id("close-settings")
-        .size(px(26.))
-        .mb_2()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .hover(|button| button.bg(rgb(ROW_HOVER)))
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))
-        .child(icon(Icon::X, 15., MUTED)),
-    );
+    // The cards' row, inside the content pane's and the card's padding.
+    let cards = Layout::ALL.len() as f32;
+    let one_row =
+      width - px(SECTIONS_WIDTH + 48. + 32.) >= px((cards - 1.).mul_add(LAYOUT_CARD_GAP, cards * LAYOUT_CARD_WIDTH));
+    let per_row = if one_row { Layout::ALL.len() } else { 2 };
+
+    let mut sections = v_flex()
+      .w(px(SECTIONS_WIDTH))
+      .h_full()
+      .flex_shrink_0()
+      .p_3()
+      .gap_1()
+      .bg(rgb(BG))
+      .child(
+        div()
+          .id("close-settings")
+          .size(px(26.))
+          .mb_2()
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_full()
+          .cursor_pointer()
+          .hover(|button| button.bg(rgb(ROW_HOVER)))
+          .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))
+          .child(icon(Icon::X, 15., MUTED)),
+      );
     for section in Section::ALL {
       let selected = section == self.section;
       sections = sections.child(
@@ -2142,8 +2137,8 @@ impl Render for SettingsView {
           .px_3()
           .gap_2p5()
           .items_center()
-          .rounded(px(9.))
-          .text_size(px(14.))
+          .rounded(RADIUS_MD)
+          .text_size(FONT_LG)
           .cursor_pointer()
           .when(selected, |item| item.bg(rgb(ACCENT_BG)))
           .when(!selected, |item| item.hover(|item| item.bg(rgb(ROW_HOVER))))
@@ -2164,7 +2159,7 @@ impl Render for SettingsView {
       div()
         .id("settings-version")
         .px_3()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(MUTED))
         .cursor_pointer()
         .hover(|version| version.text_color(rgb(TEXT)))
@@ -2175,7 +2170,7 @@ impl Render for SettingsView {
     let body = match self.section {
       Section::Features => Self::features(&settings),
       Section::Appearance => self.appearance(settings).children(Self::desktop(cx)),
-      Section::Layout => self.layout(settings),
+      Section::Layout => self.layout(settings, per_row),
       Section::Messages => self.messages(settings),
       Section::Status => Self::status(settings),
       Section::Notifications => self.notifications(settings, cx),
@@ -2185,23 +2180,25 @@ impl Render for SettingsView {
       #[cfg(target_os = "macos")]
       Section::Permissions => self.permissions(),
     };
+    // The kit's scrollbar, as its dialogs and selects show one; each section keeps its own scroll position.
     let content = v_flex()
-      .id("settings-content")
       .flex_1()
       .h_full()
       .min_w_0()
       .p_6()
+      .pb_10()
       .gap_5()
-      .overflow_y_scroll()
+      .overflow_y_scrollbar()
+      .id(("settings-content", self.section as usize))
       .child(
         div()
-          .text_size(px(18.))
+          .text_size(FONT_TITLE)
           .font_weight(FontWeight::SEMIBOLD)
           .child(self.section.title()),
       )
       .child(body);
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -2216,19 +2213,20 @@ impl Render for SettingsView {
         h_flex()
           .w(width)
           .h(height)
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
           .overflow_hidden()
           .text_color(rgb(TEXT))
           .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-          .child(sections)
+          .child(sections.overflow_y_scrollbar())
           .child(content),
       )
       .children(self.listen.as_ref().map(|(dialog, _)| dialog.clone().into_any_element()))
       .children(self.agent.as_ref().map(|(dialog, _)| dialog.clone().into_any_element()))
-      .focus_trap("settings-trap", &self.focus)
+      .focus_trap("settings-trap", &self.focus);
+    crate::ui::appear("settings-in", surface)
   }
 }
 

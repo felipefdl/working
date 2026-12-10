@@ -17,7 +17,9 @@ use crate::emoji_font;
 use crate::menu;
 use crate::settings::Settings;
 use crate::store::{Conv, Store, shows_unread};
-use crate::theme::{FIELD, MARK, MUTED, RED, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{
+  FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, MARK, MUTED, RADIUS_SM, RED, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+};
 use crate::ui::{Icon, avatar, group_avatar, icon, muted_mark, switch, unread_mark};
 use crate::util;
 
@@ -166,7 +168,7 @@ impl Render for HomeView {
             div()
               .min_w_0()
               .truncate()
-              .text_size(px(22.))
+              .text_size(FONT_TITLE)
               .text_color(rgb(TEXT))
               .child(emoji_font::text(heading(store))),
           )
@@ -219,7 +221,7 @@ pub fn unread_toggle(on: bool) -> Stateful<Div> {
     .gap_2()
     .items_center()
     .cursor_pointer()
-    .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child("Unread"))
+    .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("Unread"))
     .child(switch(on, 18.))
 }
 
@@ -236,14 +238,14 @@ fn select_conversation(typing: bool) -> Div {
           div()
             .px_1p5()
             .py_0p5()
-            .rounded(px(6.))
+            .rounded(RADIUS_SM)
             .bg(rgb(FIELD))
-            .text_size(px(12.))
+            .text_size(FONT_SM)
             .text_color(rgb(TEXT))
             .child(keys),
         ),
       )
-      .child(div().w(px(150.)).text_size(px(13.)).text_color(rgb(MUTED)).child(what))
+      .child(div().w(px(150.)).text_size(FONT_MD).text_color(rgb(MUTED)).child(what))
   };
   v_flex()
     .size_full()
@@ -251,7 +253,7 @@ fn select_conversation(typing: bool) -> Div {
     .justify_center()
     .gap_4()
     .child(icon(Icon::Thread, 40., MUTED).opacity(0.5))
-    .child(div().text_size(px(18.)).text_color(rgb(TEXT)).child("Select a conversation"))
+    .child(div().text_size(FONT_TITLE).text_color(rgb(TEXT)).child("Select a conversation"))
     .child(
       v_flex()
         .gap_2()
@@ -313,7 +315,7 @@ pub fn conv_row(
   let handle = handle.clone();
   let name = div()
     .truncate()
-    .text_size(px(14.))
+    .text_size(FONT_LG)
     .text_color(rgb(TEXT))
     .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD))
     .child(conv.name.clone());
@@ -328,19 +330,19 @@ pub fn conv_row(
     Some(line) => h_flex()
       .min_w_0()
       .gap_1()
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .child(div().flex_shrink_0().text_color(rgb(RED)).child("Draft:"))
       .child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(emoji_font::text(line))),
     None => div()
       .truncate()
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .text_color(rgb(MUTED))
       .when(unread, |d| d.text_color(rgb(TEXT)))
       .child(emoji_font::text(conv.preview.clone())),
   };
   let time = div()
     .flex_shrink_0()
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)))
     .child(util::rel_time(time));
@@ -445,11 +447,11 @@ pub fn hit_row(handle: &Entity<Store>, store: &Store, ix: usize, hit: &SearchHit
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().truncate().text_size(px(14.)).text_color(rgb(TEXT)).child(title))
+        .child(div().truncate().text_size(FONT_LG).text_color(rgb(TEXT)).child(title))
         .child(
           div()
             .truncate()
-            .text_size(px(13.))
+            .text_size(FONT_MD)
             .text_color(rgb(MUTED))
             .child(StyledText::new(text).with_highlights(marks)),
         ),
@@ -457,7 +459,7 @@ pub fn hit_row(handle: &Entity<Store>, store: &Store, ix: usize, hit: &SearchHit
     .child(
       div()
         .flex_shrink_0()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(MUTED))
         .child(util::rel_time(hit.time)),
     )

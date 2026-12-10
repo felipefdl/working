@@ -23,7 +23,10 @@ use crate::calendar_layout::{day_start, event_days, local};
 use crate::conv_list::hint;
 use crate::menu::{self, MenuItem};
 use crate::store::Store;
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, RED, ROW_HOVER, TEXT, control_fill, data_color, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT,
+  control_fill, data_color, rgb,
+};
 use crate::ui::{Icon, icon, plain_button, primary_button, switch};
 
 const WIDTH: f32 = 580.0;
@@ -146,7 +149,7 @@ fn field() -> Div {
     .px_2()
     .flex()
     .items_center()
-    .rounded(px(8.))
+    .rounded(RADIUS_MD)
     .bg(control_fill())
 }
 
@@ -160,9 +163,9 @@ fn picker(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     .gap_1p5()
     .flex_shrink_0()
     .items_center()
-    .rounded(px(8.))
+    .rounded(RADIUS_MD)
     .bg(control_fill())
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .text_color(rgb(TEXT))
     .cursor_pointer()
     .hover(|style| style.opacity(0.85))
@@ -518,7 +521,7 @@ impl EventEditor {
           .items_center()
           .rounded_full()
           .bg(control_fill())
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(TEXT))
           .tooltip({
             let email = email.clone();
@@ -547,16 +550,16 @@ impl EventEditor {
           .px_2()
           .gap_2()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .hover(|style| style.bg(rgb(ROW_HOVER)))
           .on_click(cx.listener(move |this, _, window, cx| this.add_guest(email.clone(), window, cx)))
-          .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child(user.name.clone()))
+          .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(user.name.clone()))
           .child(
             div()
               .min_w_0()
               .truncate()
-              .text_size(px(12.))
+              .text_size(FONT_SM)
               .text_color(rgb(MUTED))
               .child(user.email.clone()),
           ),
@@ -668,9 +671,9 @@ impl EventEditor {
       .gap_2()
       .flex_shrink_0()
       .items_center()
-      .rounded(px(8.))
+      .rounded(RADIUS_MD)
       .bg(control_fill())
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .text_color(rgb(TEXT))
       .cursor_pointer()
       .hover(|style| style.opacity(0.85))
@@ -742,8 +745,8 @@ impl EventEditor {
         .px_3()
         .flex()
         .items_center()
-        .rounded(px(8.))
-        .text_size(px(13.))
+        .rounded(RADIUS_MD)
+        .text_size(FONT_MD)
         .cursor_pointer()
         .when(on, |chip| chip.bg(rgb(ACCENT_BG)).text_color(rgb(ACCENT)))
         .when(!on, |chip| chip.text_color(rgb(TEXT)).hover(|style| style.bg(rgb(ROW_HOVER))))
@@ -796,7 +799,7 @@ impl EventEditor {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.set_all_day(!all_day, window, cx)))
             .child(switch(all_day, 16.))
-            .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child("All day")),
+            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("All day")),
         )
       })
       .when(can_repeat, |options| options.child(self.repeat_picker(cx)));
@@ -814,7 +817,7 @@ impl EventEditor {
         .h(px(34.))
         .flex()
         .items_center()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(TEXT))
         .child(url)
         .into_any_element()
@@ -833,7 +836,7 @@ impl EventEditor {
         .child(switch(on, 16.))
         .child(
           div()
-            .text_size(px(13.))
+            .text_size(FONT_MD)
             .text_color(rgb(TEXT))
             .child("Add Google Meet video conferencing"),
         )
@@ -858,7 +861,7 @@ impl EventEditor {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(RED))
           .children(self.error.clone()),
       )
@@ -876,7 +879,7 @@ impl EventEditor {
               cx.notify();
             }))
             .child(switch(notify, 16.))
-            .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child("Email guests")),
+            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("Email guests")),
         )
       })
       .child(plain_button("event-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))))
@@ -913,7 +916,7 @@ impl Render for EventEditor {
             .items_center()
             .border_b_2()
             .border_color(rgb(ACCENT))
-            .text_size(px(20.))
+            .text_size(FONT_TITLE)
             .child(Input::new(&self.title).appearance(false).bordered(false)),
         ),
       )
@@ -950,7 +953,7 @@ impl Render for EventEditor {
       )
       .child(row(Icon::Bell).child(self.reminder_picker(cx)));
 
-    div()
+    let editor = div()
       .absolute()
       .top_0()
       .left_0()
@@ -970,7 +973,7 @@ impl Render for EventEditor {
         v_flex()
           .w(px(WIDTH))
           .max_h(window.viewport_size().height - px(96.))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -993,7 +996,7 @@ impl Render for EventEditor {
               .child(
                 div()
                   .flex_1()
-                  .text_size(px(13.))
+                  .text_size(FONT_MD)
                   .font_weight(FontWeight::MEDIUM)
                   .text_color(rgb(MUTED))
                   .child(heading),
@@ -1015,7 +1018,8 @@ impl Render for EventEditor {
           .child(fields)
           .child(self.footer(cx)),
       )
-      .focus_trap("event-editor", &self.focus)
+      .focus_trap("event-editor", &self.focus);
+    crate::ui::appear("event-editor-in", editor)
   }
 }
 

@@ -10,8 +10,9 @@
 
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use gpui_kit::{Rgba, SharedString};
+use gpui_kit::{Pixels, Rgba, SharedString, px};
 
 /// The colors of one theme.
 pub struct Colors {
@@ -152,6 +153,35 @@ pub const WHITE: Tone = Tone(|_| 0xffffff);
 #[cfg(not(target_os = "linux"))]
 pub const HANGUP: Tone = Tone(|_| 0xc5221f);
 
+/// Captions and badges.
+pub const FONT_XS: Pixels = px(11.);
+/// Secondary text.
+pub const FONT_SM: Pixels = px(12.);
+/// Interface text.
+pub const FONT_MD: Pixels = px(13.);
+/// Message and reading text.
+pub const FONT_LG: Pixels = px(14.);
+/// Headings.
+pub const FONT_XL: Pixels = px(16.);
+/// View and dialog titles.
+pub const FONT_TITLE: Pixels = px(20.);
+/// The welcome screen's title.
+pub const FONT_DISPLAY: Pixels = px(28.);
+
+/// Small marks: swatches, chips, keycaps.
+pub const RADIUS_XS: Pixels = px(4.);
+/// Buttons, thumbnails, and the choices of a segmented control.
+pub const RADIUS_SM: Pixels = px(6.);
+/// Fields, menu rows, and segmented controls.
+pub const RADIUS_MD: Pixels = px(8.);
+/// List rows, cards, menus, and dialogs.
+pub const RADIUS_LG: Pixels = px(12.);
+/// Message bubbles and the composer.
+pub const RADIUS_XL: Pixels = px(16.);
+
+/// How long an app-drawn overlay takes to fade in as it opens (`ui::appear`).
+pub const APPEAR: Duration = Duration::from_millis(120);
+
 /// The interface font when the user has not picked one: GPUI's name for the system interface font, which it already
 /// uses where no family is set. macOS resolves it to the system font and Windows to the icon-title font (Segoe UI).
 /// Linux names the first installed of `SYSTEM_SANS` instead (`settings::show_theme`), and keeps this name only when
@@ -259,7 +289,7 @@ pub static THEMES: [Theme; 28] = [
       accent: 0x8ab4f8,
       accent_bg: 0x2f4366,
       bubble: 0x2d2e30,
-      bubble_own: 0x4b403c,
+      bubble_own: 0x2d343e,
       code_bg: 0x161617,
       placeholder: 0x2a2b2d,
       mark: 0x5c4a12,
@@ -288,7 +318,7 @@ pub static THEMES: [Theme; 28] = [
       accent: 0x0b57d0,
       accent_bg: 0xd3e3fd,
       bubble: 0xf0f4f9,
-      bubble_own: 0xeadfd8,
+      bubble_own: 0xe2ebf9,
       code_bg: 0xe4e7ec,
       placeholder: 0xe1e3e8,
       mark: 0xfde293,

@@ -15,7 +15,9 @@ use crate::menu;
 use crate::new_chat::OpenNewChat;
 use crate::settings::{Place, Settings};
 use crate::store::{Kind, Pane, Section, Store, Tab, View};
-use crate::theme::{FIELD, MUTED, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_STRONG, Tone, rgb};
+use crate::theme::{
+  FIELD, FONT_SM, FONT_XS, MUTED, RADIUS_LG, RADIUS_SM, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_STRONG, Tone, rgb,
+};
 use crate::ui::{Icon, count_badge, icon};
 use crate::util;
 
@@ -86,10 +88,10 @@ fn glyph_element(glyph: Glyph, color: Tone) -> AnyElement {
       .flex()
       .items_center()
       .justify_center()
-      .rounded(px(6.))
+      .rounded(RADIUS_SM)
       .border_1()
       .border_color(rgb(color))
-      .text_size(px(12.))
+      .text_size(FONT_SM)
       .font_weight(FontWeight::SEMIBOLD)
       .text_color(rgb(color))
       .child(letter.to_string())
@@ -115,7 +117,7 @@ fn tab_button(store: &Entity<Store>, ix: usize, tab: &Tab, selected: bool) -> St
     .justify_center()
     .items_center()
     .gap_1()
-    .rounded(px(10.))
+    .rounded(RADIUS_LG)
     .cursor_pointer()
     .when(selected, |button| button.bg(rgb(ROW_SELECTED)))
     .when(!selected, |button| button.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -136,7 +138,7 @@ fn tab_button(store: &Entity<Store>, ix: usize, tab: &Tab, selected: bool) -> St
       div()
         .max_w(px(TAB_WIDTH - 8.))
         .truncate()
-        .text_size(px(11.))
+        .text_size(FONT_XS)
         .text_color(rgb(color))
         .child(label(&tab.pane).to_string()),
     );
@@ -170,7 +172,7 @@ fn view_button(id: &'static str, glyph: Icon, name: &'static str, selected: bool
     .justify_center()
     .items_center()
     .gap_1()
-    .rounded(px(10.))
+    .rounded(RADIUS_LG)
     .cursor_pointer()
     .when(selected, |button| button.bg(rgb(ROW_SELECTED)))
     .when(!selected, |button| button.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -184,7 +186,7 @@ fn view_button(id: &'static str, glyph: Icon, name: &'static str, selected: bool
         .child(icon(glyph, 20., color))
         .when(unread > 0, |holder| holder.child(badge(unread))),
     )
-    .child(div().text_size(px(11.)).text_color(rgb(color)).child(name))
+    .child(div().text_size(FONT_XS).text_color(rgb(color)).child(name))
 }
 
 impl Render for Rail {

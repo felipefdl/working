@@ -475,61 +475,33 @@ pub fn agenda(events: &[CalendarEvent], days: &[Date]) -> Vec<(Date, Vec<usize>)
     .collect()
 }
 
-/// `7am`, `11:30am`, `12pm` (`7:00`, `11:30`, `12:00` on a 24-hour clock): a clock time as Google Calendar writes it.
+/// `7:24 AM` (`7:24` on a 24-hour clock): an event's start on its own, through `util::time_text`.
 pub fn clock(time: Micros) -> String {
   clock_with(time, crate::clock::is_24_hour())
 }
 
 /// `clock`, on a 24-hour clock when `h24`.
 fn clock_with(time: Micros, h24: bool) -> String {
-  let at = local(time);
-  if h24 {
-    at.strftime("%-H:%M").to_string()
-  } else if at.minute() == 0 {
-    at.strftime("%-I%P").to_string()
-  } else {
-    at.strftime("%-I:%M%P").to_string()
-  }
+  crate::util::time_text(local(time).time(), h24)
 }
 
-/// `7 – 7:30am`, `11:30am – 12:30pm`: a start and an end on one day, naming the half of the day once when they share
-/// it. On a 24-hour clock, `7:00 – 7:30`.
+/// `7 – 7:30 AM`, `11:30 AM – 12:30 PM` (`7:00 – 7:30` on a 24-hour clock): a start and an end on one day, through
+/// `util::range_text`.
 pub fn clock_range(start: Micros, end: Micros) -> String {
   clock_range_with(start, end, crate::clock::is_24_hour())
 }
 
 /// `clock_range`, on a 24-hour clock when `h24`.
 fn clock_range_with(start: Micros, end: Micros, h24: bool) -> String {
-  let first = clock_with(start, h24);
-  let same_half = (local(start).hour() < 12) == (local(end).hour() < 12);
-  let first = if !h24 && same_half {
-    first.trim_end_matches("am").trim_end_matches("pm").to_string()
-  } else {
-    first
-  };
-  format!("{first} – {}", clock_with(end, h24))
+  crate::util::range_text(local(start).time(), local(end).time(), h24)
 }
 
-/// `12 AM`, `1 PM` (`0:00`, `13:00` on a 24-hour clock): the label of an hour line.
+/// `12 AM`, `1 PM` (`0:00`, `13:00` on a 24-hour clock): the label of an hour line, through `util::hour_text`.
 pub fn hour_label(hour: u8) -> String {
-  hour_label_with(hour, crate::clock::is_24_hour())
+  crate::util::hour_text(i8::try_from(hour).unwrap_or(0), crate::clock::is_24_hour())
 }
 
-/// `hour_label`, on a 24-hour clock when `h24`.
-fn hour_label_with(hour: u8, h24: bool) -> String {
-  if h24 {
-    return format!("{hour}:00");
-  }
-  let (shown, half) = match hour {
-    0 => (12, "AM"),
-    1..=11 => (hour, "AM"),
-    12 => (12, "PM"),
-    _ => (hour - 12, "PM"),
-  };
-  format!("{shown} {half}")
-}
-
-/// When an event is, in words: `Friday, November 13 ⋅ 11:30am – 12:30pm`, `Thursday, November 26`,
+/// When an event is, in words: `Friday, November 13 ⋅ 11:30 AM – 12:30 PM`, `Thursday, November 26`,
 /// `Nov 30 – Dec 2, 2026`.
 pub fn when_line(event: &CalendarEvent) -> String {
   when_line_with(event, crate::clock::is_24_hour())
@@ -574,6 +546,102 @@ pub fn starts_in(minutes: u32) -> String {
     (hours, rest) => format!("In {} {}", unit(hours, "hour", "hours"), unit(rest, "minute", "minutes")),
   }
 }
+
+/// Room kept between the event card and the event it is about.
+pub const CARD_GAP: f32 = 8.0;
+/// Room kept between the event card and the window's edges.
+pub const CARD_MARGIN: f32 = 12.0;
+
+/// A rectangle in window pixels, from its top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+  pub x: f32,
+  pub y: f32,
+  pub width: f32,
+  pub height: f32,
+}
+
+impl Rect {
+  /// How much of `other` this one covers, in square pixels.
+  fn overlap(self, other: Self) -> f32 {
+    let across = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
+    let down = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
+    across.max(0.) * down.max(0.)
+  }
+}
+
+/// Where the event card of `card` size (width, height) goes, by its top left corner, in a window of `window` size,
+/// for the event drawn at `event`: beside the event's trailing side, `CARD_GAP` from it with their tops aligned, or
+/// beside its leading side when the trailing one has no room. Always `CARD_MARGIN` inside the window. When neither
+/// side has room, the place beside, under, or over the event that covers least of it.
+pub fn card_place(event: Rect, card: (f32, f32), window: (f32, f32)) -> (f32, f32) {
+  let (width, height) = card;
+  let fit_x = |x: f32| x.min(window.0 - CARD_MARGIN - width).max(CARD_MARGIN);
+  let fit_y = |y: f32| y.min(window.1 - CARD_MARGIN - height).max(CARD_MARGIN);
+  let top = fit_y(event.y);
+  let trailing = event.x + event.width + CARD_GAP;
+  if trailing + width <= window.0 - CARD_MARGIN {
+    return (trailing, top);
+  }
+  let leading = event.x - CARD_GAP - width;
+  if leading >= CARD_MARGIN {
+    return (leading, top);
+  }
+  let places = [
+    (fit_x(trailing), top),
+    (fit_x(leading), top),
+    (fit_x(event.x), fit_y(event.y + event.height + CARD_GAP)),
+    (fit_x(event.x), fit_y(event.y - CARD_GAP - height)),
+  ];
+  let covered = |(x, y): (f32, f32)| Rect { x, y, width, height }.overlap(event);
+  places
+    .into_iter()
+    .min_by(|a, b| covered(*a).total_cmp(&covered(*b)))
+    .unwrap_or((CARD_MARGIN, top))
+}
+
+#[cfg(test)]
+mod card_tests {
+  use super::{CARD_GAP, CARD_MARGIN, Rect, card_place};
+
+  const CARD: (f32, f32) = (380., 300.);
+  const WINDOW: (f32, f32) = (1200., 800.);
+
+  fn event(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect { x, y, width, height }
+  }
+
+  #[test]
+  fn the_card_opens_beside_the_trailing_side() {
+    assert_eq!(card_place(event(200., 150., 120., 48.), CARD, WINDOW), (320. + CARD_GAP, 150.));
+  }
+
+  #[test]
+  fn the_card_flips_to_the_leading_side_without_room() {
+    assert_eq!(
+      card_place(event(900., 150., 120., 48.), CARD, WINDOW),
+      (900. - CARD_GAP - 380., 150.)
+    );
+  }
+
+  #[test]
+  fn the_card_stays_inside_the_bottom_of_the_window() {
+    let (_, y) = card_place(event(200., 700., 120., 48.), CARD, WINDOW);
+    assert_eq!(y, 800. - CARD_MARGIN - 300.);
+  }
+
+  #[test]
+  fn with_no_room_on_either_side_the_card_covers_least_of_the_event() {
+    // A wide event at the top of a narrow window: under it covers none of it.
+    let wide = event(40., 60., 520., 40.);
+    let (x, y) = card_place(wide, CARD, (600., 800.));
+    assert_eq!((x, y), (40., 100. + CARD_GAP));
+    // A window too small for anything to miss it: still inside the window.
+    let (x, y) = card_place(event(0., 0., 400., 400.), CARD, (400., 400.));
+    assert!(x >= CARD_MARGIN && y >= CARD_MARGIN);
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use gchat_core::{EventKind, Reminder, Visibility};
@@ -753,27 +821,19 @@ mod tests {
   }
 
   #[test]
-  fn times_read_as_google_calendar_writes_them() {
+  fn times_read_in_the_one_style() {
     let day = date(2026, 11, 13);
     let morning = timed(day, (7, 0), (7, 30));
-    assert_eq!(clock_with(morning.start, false), "7am");
-    assert_eq!(clock_range_with(morning.start, morning.end, false), "7 – 7:30am");
+    assert_eq!(clock_with(morning.start, false), "7:00 AM");
+    assert_eq!(clock_range_with(morning.start, morning.end, false), "7 – 7:30 AM");
     let noon = timed(day, (11, 30), (12, 30));
-    assert_eq!(clock_range_with(noon.start, noon.end, false), "11:30am – 12:30pm");
-    assert_eq!(when_line_with(&noon, false), "Friday, November 13 ⋅ 11:30am – 12:30pm");
+    assert_eq!(clock_range_with(noon.start, noon.end, false), "11:30 AM – 12:30 PM");
+    assert_eq!(when_line_with(&noon, false), "Friday, November 13 ⋅ 11:30 AM – 12:30 PM");
     assert_eq!(
       when_line_with(&whole(date(2026, 11, 30), date(2026, 12, 2)), false),
       "Nov 30 – Dec 2, 2026"
     );
     assert_eq!(when_line_with(&whole(day, day), false), "Friday, November 13");
-    assert_eq!(
-      (
-        hour_label_with(0, false),
-        hour_label_with(12, false),
-        hour_label_with(13, false)
-      ),
-      ("12 AM".into(), "12 PM".into(), "1 PM".into())
-    );
   }
 
   #[test]
@@ -785,10 +845,6 @@ mod tests {
     let noon = timed(day, (11, 30), (12, 30));
     assert_eq!(clock_range_with(noon.start, noon.end, true), "11:30 – 12:30");
     assert_eq!(when_line_with(&noon, true), "Friday, November 13 ⋅ 11:30 – 12:30");
-    assert_eq!(
-      (hour_label_with(0, true), hour_label_with(12, true), hour_label_with(13, true)),
-      ("0:00".into(), "12:00".into(), "13:00".into())
-    );
   }
 }
 

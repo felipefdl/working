@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::{FocusTrapElement as _, v_flex};
 use gpui_kit::*;
 
-use crate::theme::{ACCENT, BORDER, MUTED, POPOVER, TEXT, is_light, rgb};
+use crate::theme::{ACCENT, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, TEXT, is_light, rgb};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -31,7 +31,7 @@ impl About {
 
 impl Render for About {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -48,7 +48,7 @@ impl Render for About {
           .p_6()
           .gap_1()
           .items_center()
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -63,21 +63,21 @@ impl Render for About {
           .child(img(self.logo[usize::from(is_light())].clone()).size(px(64.)).mb_2())
           .child(
             div()
-              .text_size(px(18.))
+              .text_size(FONT_TITLE)
               .font_weight(FontWeight::SEMIBOLD)
               .text_color(rgb(TEXT))
               .child("Working"),
           )
           .child(
             div()
-              .text_size(px(12.))
+              .text_size(FONT_SM)
               .text_color(rgb(MUTED))
               .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
           )
           .child(
             div()
               .mt_2()
-              .text_size(px(13.))
+              .text_size(FONT_MD)
               .text_center()
               .text_color(rgb(TEXT))
               .child(env!("CARGO_PKG_DESCRIPTION")),
@@ -86,13 +86,14 @@ impl Render for About {
             div()
               .id("about-repository")
               .mt_2()
-              .text_size(px(13.))
+              .text_size(FONT_MD)
               .text_color(rgb(ACCENT))
               .cursor_pointer()
               .on_click(|_, _, cx| cx.open_url(REPOSITORY))
               .child(REPOSITORY.trim_start_matches("https://")),
           )
           .focus_trap("about", &self.focus),
-      )
+      );
+    crate::ui::appear("about-in", surface)
   }
 }

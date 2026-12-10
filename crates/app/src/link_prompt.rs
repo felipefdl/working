@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::conversation::ConversationView;
 use crate::conversation_info::{field, labeled};
-use crate::theme::{BORDER, POPOVER, TEXT, rgb};
+use crate::theme::{BORDER, POPOVER, RADIUS_LG, TEXT, rgb};
 use crate::ui::{plain_button, primary_button};
 
 /// What the dialog's Text and Link put in the composer, or None while Insert cannot act. Both are trimmed. A link
@@ -136,7 +136,7 @@ impl LinkPrompt {
     v_flex()
       .id(("link-prompt", id))
       .w(px(360.))
-      .rounded(px(14.))
+      .rounded(RADIUS_LG)
       .bg(rgb(POPOVER))
       .border_1()
       .border_color(rgb(BORDER))

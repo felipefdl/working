@@ -1,6 +1,7 @@
-//! Gmail in the content panel: a toolbar with New email, the mailboxes and a search field, the threads of the mailbox
-//! picked, and a reading pane with the emails of the thread open or a new-email form, beside the list when the panel
-//! has room and in its place when it does not. It talks to the core through `LoadMail`, `OpenMail`, and the writes in
+//! Gmail in the content panel: a toolbar with New email and the mailboxes (its search field is the window's top bar's
+//! while Mail is on screen, `MailView::search_field`), the threads of the mailbox picked, and a reading pane with the
+//! emails of the thread open or a new-email form, beside the list when the panel has room and in its place when it
+//! does not. It talks to the core through `LoadMail`, `OpenMail`, and the writes in
 //! `mail_write.rs` and `mail_compose.rs`, and holds what the core answered in `Store::mail`. Names, sizes, the
 //! selection's steps, and a new email's addresses are plain code in `mail_logic.rs`; the webviews that show emails'
 //! HTML are in `mail_body.rs`, and their pages in `mail_page.rs`.
@@ -10,7 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gchat_core::{MailAttachment, MailMessage, MailThread, Mailbox};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,7 +30,8 @@ use crate::mail_write::{Archived, Draft, ReplyBox};
 use crate::settings::Settings;
 use crate::store::{MailData, Store, View};
 use crate::theme::{
-  ACCENT, ACCENT_BG, AMBER, BORDER, FIELD, MUTED, PANEL, RED, ROW_HOVER, ROW_SELECTED, TEXT, control_fill, rgb,
+  ACCENT, ACCENT_BG, AMBER, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, MUTED, PANEL, RADIUS_LG, RADIUS_MD,
+  RADIUS_SM, RED, ROW_HOVER, ROW_SELECTED, TEXT, control_fill, rgb,
 };
 use crate::ui::{Icon, avatar, icon};
 use crate::util;
@@ -49,9 +51,6 @@ actions!(
 
 /// Height of a thread in the list: three lines of text beside the avatar.
 const ROW_HEIGHT: f32 = 76.0;
-/// Width of the search field, and the least it shrinks to when the toolbar is short of room.
-const SEARCH_WIDTH: f32 = 240.0;
-const SEARCH_MIN_WIDTH: f32 = 140.0;
 
 /// The Mail view. The window root draws it in the content panel while `Store::view` is `View::Mail`.
 pub struct MailView {
@@ -182,6 +181,11 @@ impl MailView {
   /// What takes the keyboard when Mail opens, for its keys.
   pub fn focus_handle(&self) -> FocusHandle {
     self.focus.clone()
+  }
+
+  /// Mail's search text, which the window's top bar shows as its field while Mail is on screen.
+  pub(crate) fn search_field(&self) -> Entity<InputState> {
+    self.search.clone()
   }
 
   /// Gives the keyboard back from the search field, or else closes the thread open, while Mail is on screen. Answers
@@ -413,7 +417,7 @@ impl MailView {
 
   /// The mailboxes, as a row of choices of which the one on screen is selected. A search selects none.
   fn switcher(&self, cx: &Context<Self>) -> Div {
-    let mut row = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(px(9.)).bg(control_fill());
+    let mut row = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(RADIUS_MD).bg(control_fill());
     for (ix, mailbox) in mailboxes().into_iter().enumerate() {
       let selected = mailbox == self.mailbox;
       let label = mailbox_label(&mailbox);
@@ -422,8 +426,8 @@ impl MailView {
           .id(("mailbox", ix))
           .px_3()
           .py_1()
-          .rounded(px(7.))
-          .text_size(px(12.))
+          .rounded(RADIUS_SM)
+          .text_size(FONT_SM)
           .text_color(rgb(if selected { TEXT } else { MUTED }))
           .cursor_pointer()
           .border_1()
@@ -446,7 +450,7 @@ impl MailView {
   fn status(&self, cx: &Context<Self>) -> Option<Div> {
     let mail = &self.store.read(cx).mail;
     let list = mail.lists.get(&self.mailbox);
-    let line = |text: String, tone| div().min_w_0().truncate().text_size(px(12.)).text_color(rgb(tone)).child(text);
+    let line = |text: String, tone| div().min_w_0().truncate().text_size(FONT_SM).text_color(rgb(tone)).child(text);
     let reader_failed = mail.open.is_some() && mail.messages.is_none();
     let failed = list.and_then(|list| list.failed.as_ref().filter(|_| list.loaded));
     if let Some(error) = failed.or(mail.error.as_ref().filter(|_| list.is_some_and(|list| list.loaded)))
@@ -482,19 +486,6 @@ impl MailView {
       .child(self.switcher(cx))
       .children(self.labels_control(cx))
       .child(div().flex_1().min_w_0().flex().justify_end().children(self.status(cx)))
-      .child(
-        h_flex()
-          .w(px(SEARCH_WIDTH))
-          .min_w(px(SEARCH_MIN_WIDTH))
-          .h(px(34.))
-          .px_3()
-          .gap_2()
-          .items_center()
-          .rounded_full()
-          .bg(rgb(FIELD))
-          .child(icon(Icon::Search, 15., MUTED))
-          .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false))),
-      )
   }
 
   // The list.
@@ -554,10 +545,10 @@ impl MailView {
     let unread = thread.unread;
     let newest = thread.senders.last().map_or("", person);
     let id = thread.id.clone();
-    let line = |text: String, size: f32, tone| {
+    let line = |text: String, size: Pixels, tone| {
       div()
         .truncate()
-        .text_size(px(size))
+        .text_size(size)
         .text_color(rgb(tone))
         .child(emoji_font::text(text))
     };
@@ -567,7 +558,7 @@ impl MailView {
       .px_3()
       .gap_3()
       .items_center()
-      .rounded(px(10.))
+      .rounded(RADIUS_LG)
       .cursor_pointer()
       .when(selected, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!selected, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -579,11 +570,11 @@ impl MailView {
           .min_w_0()
           .gap_0p5()
           .child(
-            line(senders_line(&thread.senders, thread.messages, self.my_email(cx)), 14., TEXT)
+            line(senders_line(&thread.senders, thread.messages, self.my_email(cx)), FONT_LG, TEXT)
               .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)),
           )
-          .child(line(thread.subject.clone(), 13., TEXT).when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)))
-          .child(line(thread.snippet.clone(), 12., MUTED)),
+          .child(line(thread.subject.clone(), FONT_MD, TEXT).when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)))
+          .child(line(thread.snippet.clone(), FONT_SM, MUTED)),
       )
       .child(
         v_flex()
@@ -592,7 +583,7 @@ impl MailView {
           .items_end()
           .child(
             div()
-              .text_size(px(12.))
+              .text_size(FONT_SM)
               .text_color(rgb(MUTED))
               .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)))
               .child(util::rel_time(thread.time)),
@@ -622,8 +613,8 @@ impl MailView {
       .size_full()
       .justify_center()
       .items_center()
-      .rounded(px(10.))
-      .text_size(px(13.))
+      .rounded(RADIUS_LG)
+      .text_size(FONT_MD)
       .text_color(rgb(MUTED))
       .when(!loading, |line| {
         line
@@ -661,17 +652,20 @@ impl MailView {
     let title = div()
       .flex_1()
       .min_w_0()
-      .text_size(px(18.))
+      .text_size(FONT_TITLE)
       .font_weight(FontWeight::SEMIBOLD)
       .text_color(rgb(TEXT))
       .child(emoji_font::text(subject));
     let star = thread.filter(|thread| thread.starred).map(|_| icon(Icon::Star, 16., AMBER));
     let header = h_flex().flex_shrink_0().px_4().py_3().gap_2().items_center();
-    // Move to Trash ends the head's group only: the selected row's actions leave it out.
-    let actions = mail
-      .open
-      .as_deref()
-      .map(|open| self.thread_actions(open, cx).child(Self::trash_button(open, cx)));
+    // Move to Trash ends the head's group only: the selected row's actions leave it out. A thin rule sets it apart from
+    // the others, centered on their line, the same gap and margin on both sides.
+    let actions = mail.open.as_deref().map(|open| {
+      self
+        .thread_actions(open, cx)
+        .child(div().w(px(1.)).h(px(16.)).mx_1().flex_shrink_0().bg(rgb(BORDER)))
+        .child(Self::trash_button(open, cx))
+    });
     let header = header.children(back).child(title).children(star).children(actions);
     let body = match &mail.messages {
       Some(messages) => self.cards(messages.as_slice(), cx),
@@ -720,7 +714,7 @@ impl MailView {
       .py_2p5()
       .gap_3()
       .items_center()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .border_1()
       .border_color(rgb(BORDER))
       .cursor_pointer()
@@ -733,7 +727,7 @@ impl MailView {
           .min_w_0()
           .max_w(px(200.))
           .truncate()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .text_color(rgb(TEXT))
           .when(message.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
           .tooltip(Self::sender_tip(self.sender_name(&message.from, cx), &message.from.email))
@@ -744,14 +738,14 @@ impl MailView {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .text_color(rgb(MUTED))
           .child(emoji_font::text(one_line(&message.text))),
       )
       .child(
         div()
           .flex_shrink_0()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(util::rel_time(message.time)),
       )
@@ -815,7 +809,7 @@ impl MailView {
                   .id(("mail-from", ix))
                   .min_w_0()
                   .truncate()
-                  .text_size(px(14.))
+                  .text_size(FONT_LG)
                   .font_weight(FontWeight::SEMIBOLD)
                   .text_color(rgb(TEXT))
                   .tooltip(Self::sender_tip(self.sender_name(from, cx), &from.email))
@@ -828,7 +822,7 @@ impl MailView {
                     .flex_shrink_0()
                     .max_w(px(240.))
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(FONT_SM)
                     .text_color(rgb(MUTED))
                     .child(format!("<{}>", from.email)),
                 )
@@ -838,7 +832,7 @@ impl MailView {
             who.child(
               div()
                 .truncate()
-                .text_size(px(12.))
+                .text_size(FONT_SM)
                 .text_color(rgb(MUTED))
                 .child(emoji_font::text(recipients)),
             )
@@ -848,7 +842,7 @@ impl MailView {
       .child(
         div()
           .flex_shrink_0()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(full_time(message.time)),
       );
@@ -858,7 +852,7 @@ impl MailView {
       .px_4()
       .py_3()
       .gap_3()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .border_1()
       .border_color(rgb(BORDER))
       .child(head)
@@ -891,7 +885,7 @@ impl MailView {
         Some(background) => div()
           .w_full()
           .p_3()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .bg(gpui_kit::rgb(background))
           .child(page)
           .into_any_element(),
@@ -902,7 +896,7 @@ impl MailView {
     let text = message.text.trim_end();
     (!text.is_empty()).then(|| {
       div()
-        .text_size(px(14.))
+        .text_size(FONT_LG)
         .text_color(rgb(TEXT))
         .child(emoji_font::text(text.to_string()))
         .into_any_element()
@@ -938,7 +932,7 @@ fn attachment_chip(ix: usize, file: &MailAttachment) -> Stateful<Div> {
     .px_3()
     .py_2()
     .items_center()
-    .rounded(px(10.))
+    .rounded(RADIUS_LG)
     .border_1()
     .border_color(rgb(BORDER))
     .cursor_pointer()
@@ -949,14 +943,14 @@ fn attachment_chip(ix: usize, file: &MailAttachment) -> Stateful<Div> {
       div()
         .min_w_0()
         .truncate()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(TEXT))
         .child(emoji_font::text(file.name.clone())),
     )
     .child(
       div()
         .flex_shrink_0()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(MUTED))
         .child(size_text(file.size)),
     )

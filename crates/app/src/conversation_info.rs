@@ -19,7 +19,10 @@ use crate::info_logic::{Entry, details_save, filter_members, member_count, new_n
 use crate::menu::{self, MenuItem};
 use crate::new_chat::{self, Purpose};
 use crate::store::{InfoWrite, OpenInfo, Store, View};
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, RED, ROW_HOVER, TEXT, control_fill, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_SM, RED,
+  ROW_HOVER, TEXT, control_fill, rgb,
+};
 use crate::ui::{Icon, avatar, group_avatar, icon, plain_button, primary_button, switch};
 
 /// The smallest and the largest the panel gets as the window's size changes (`modal_size`).
@@ -314,7 +317,7 @@ impl ConversationInfo {
       .mb_3()
       .p(px(3.))
       .gap_1()
-      .rounded(px(9.))
+      .rounded(RADIUS_MD)
       .bg(control_fill());
     for (tab, label) in [(Page::Members, "Members"), (Page::Details, "Details")] {
       let selected = tab == page;
@@ -323,8 +326,8 @@ impl ConversationInfo {
           .id(label)
           .px_3()
           .py_1()
-          .rounded(px(7.))
-          .text_size(px(12.))
+          .rounded(RADIUS_SM)
+          .text_size(FONT_SM)
           .text_color(rgb(if selected { TEXT } else { MUTED }))
           .cursor_pointer()
           .border_1()
@@ -345,7 +348,7 @@ impl ConversationInfo {
   fn unknown(&self, cx: &Context<Self>) -> Div {
     let held = self.held(cx);
     let error = held.and_then(|held| held.info.as_ref()?.as_ref().err().cloned());
-    let body = v_flex().flex_1().px_5().pt_3().gap_3().text_size(px(13.));
+    let body = v_flex().flex_1().px_5().pt_3().gap_3().text_size(FONT_MD);
     match error {
       Some(error) if !held.is_some_and(OpenInfo::loading) => body.child(div().text_color(rgb(RED)).child(error)).child(
         div().child(plain_button("info-retry", "Retry").on_click(cx.listener(|this, _, _, cx| {
@@ -371,7 +374,7 @@ impl ConversationInfo {
         .flex_1()
         .px_5()
         .pt_3()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(MUTED))
         .child("No members match")
         .into_any_element()
@@ -400,7 +403,7 @@ impl ConversationInfo {
           .justify_between()
           .child(
             div()
-              .text_size(px(13.))
+              .text_size(FONT_MD)
               .text_color(rgb(MUTED))
               .child(member_count(info.members.len())),
           )
@@ -420,7 +423,7 @@ impl ConversationInfo {
           .gap_2()
           .flex_shrink_0()
           .items_center()
-          .rounded(px(18.))
+          .rounded_full()
           .bg(control_fill())
           .child(icon(Icon::Search, 15., MUTED))
           .child(
@@ -469,7 +472,7 @@ impl ConversationInfo {
           .px_3()
           .gap_3()
           .items_center()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .when(removing, |row| row.opacity(0.5))
           .when(!mine && !removing, |row| {
             row
@@ -485,7 +488,7 @@ impl ConversationInfo {
               .child(
                 div()
                   .truncate()
-                  .text_size(px(14.))
+                  .text_size(FONT_LG)
                   .text_color(rgb(TEXT))
                   .child(emoji_font::text(name)),
               )
@@ -493,7 +496,7 @@ impl ConversationInfo {
                 text.child(
                   div()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(FONT_SM)
                     .text_color(rgb(MUTED))
                     .child(user.email.clone()),
                 )
@@ -531,8 +534,8 @@ impl ConversationInfo {
       .gap_1()
       .flex_shrink_0()
       .items_center()
-      .rounded(px(6.))
-      .text_size(px(12.))
+      .rounded(RADIUS_SM)
+      .text_size(FONT_SM)
       .text_color(rgb(TEXT))
       .cursor_pointer()
       .hover(|style| style.bg(rgb(ROW_HOVER)))
@@ -679,8 +682,8 @@ impl ConversationInfo {
             v_flex()
               .flex_1()
               .min_w_0()
-              .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child("History"))
-              .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(if on {
+              .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("History"))
+              .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(if on {
                 "Messages are kept."
               } else {
                 "Messages are deleted after 24 hours."
@@ -731,7 +734,7 @@ fn note(text: &'static str) -> Div {
   div()
     .flex_shrink_0()
     .px_2()
-    .text_size(px(12.))
+    .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .child(text)
 }
@@ -743,7 +746,7 @@ pub fn field() -> Div {
     .px_2()
     .flex()
     .items_center()
-    .rounded(px(8.))
+    .rounded(RADIUS_MD)
     .bg(control_fill())
 }
 
@@ -751,8 +754,8 @@ pub fn field() -> Div {
 pub fn labeled(label: &'static str, body: Div) -> Div {
   v_flex()
     .gap_1()
-    .text_size(px(13.))
-    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+    .text_size(FONT_MD)
+    .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(label))
     .child(body)
 }
 
@@ -782,7 +785,7 @@ impl Render for ConversationInfo {
       (Some(_), Page::Rename) => self.rename_page(cx).into_any_element(),
     };
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -801,7 +804,7 @@ impl Render for ConversationInfo {
         v_flex()
           .w(width)
           .h(height)
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -823,7 +826,7 @@ impl Render for ConversationInfo {
                   .flex_1()
                   .min_w_0()
                   .truncate()
-                  .text_size(px(16.))
+                  .text_size(FONT_XL)
                   .font_weight(FontWeight::SEMIBOLD)
                   .child(title),
               )
@@ -843,12 +846,12 @@ impl Render for ConversationInfo {
           )
           .when(tabbed, |panel| panel.child(self.tabs(page, cx)))
           .when_some(failed, |panel, failed| {
-            panel.child(div().mx_5().mb_2().text_size(px(12.)).text_color(rgb(RED)).child(failed))
+            panel.child(div().mx_5().mb_2().text_size(FONT_SM).text_color(rgb(RED)).child(failed))
           })
           .child(body)
           .focus_trap("conversation-info", &self.focus),
-      )
-      .into_any_element()
+      );
+    crate::ui::appear("info-in", surface).into_any_element()
   }
 }
 

@@ -23,7 +23,9 @@ use crate::menu;
 use crate::new_chat::OpenNewChat;
 use crate::settings::{Layout, Place, Settings};
 use crate::store::{Section, SidebarItem, Store, View, shows_unread};
-use crate::theme::{MUTED, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_DIM, TEXT_STRONG, rgb};
+use crate::theme::{
+  FONT_MD, FONT_SM, FONT_XS, MUTED, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_DIM, TEXT_STRONG, rgb,
+};
 use crate::ui::{Icon, count_badge, group_avatar, icon, muted_mark, unread_mark};
 
 const ROW_HEIGHT: f32 = 30.0;
@@ -192,7 +194,7 @@ impl Sidebar {
             .px_2()
             .gap_1()
             .items_center()
-            .rounded(px(8.))
+            .rounded(RADIUS_MD)
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ROW_HOVER)))
             .on_click(move |_, _, cx| store_handle.update(cx, |s, cx| s.toggle_collapsed(section.clone(), cx)))
@@ -210,7 +212,7 @@ impl Sidebar {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
+                .text_size(FONT_SM)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
                 .child(title),
@@ -283,7 +285,7 @@ impl Sidebar {
               .pl(px(30.))
               .flex()
               .items_center()
-              .text_size(px(12.))
+              .text_size(FONT_SM)
               .text_color(rgb(MUTED))
               .child("This section is empty"),
           )
@@ -305,7 +307,7 @@ impl Sidebar {
                   14.,
                   MUTED,
                 )))
-                .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(if expanded {
+                .child(div().text_size(FONT_MD).text_color(rgb(MUTED)).child(if expanded {
                   "Show less"
                 } else {
                   "Show all"
@@ -341,7 +343,7 @@ fn item_frame(selected: bool) -> Stateful<Div> {
     .px_2()
     .gap_2()
     .items_center()
-    .rounded(px(8.))
+    .rounded(RADIUS_MD)
     .cursor_pointer()
     .when(selected, |d| d.bg(rgb(ROW_SELECTED)))
     .when(!selected, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -351,7 +353,7 @@ fn item_frame(selected: bool) -> Stateful<Div> {
 /// changes the row's background.
 fn label(text: impl Into<SharedString>, bold: bool) -> Div {
   div()
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .text_color(rgb(if bold { TEXT_STRONG } else { TEXT_DIM }))
     .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
     .child(text.into())
@@ -378,7 +380,7 @@ impl Render for Sidebar {
             .child(
               div()
                 .flex_shrink_0()
-                .text_size(px(11.))
+                .text_size(FONT_XS)
                 .text_color(rgb(MUTED))
                 .child(keys::text("secondary-n")),
             ),

@@ -18,7 +18,10 @@ use crate::mail_logic::{
 use crate::meet::solid_button;
 use crate::new_chat::match_people;
 use crate::settings::{RewriteTool, Settings};
-use crate::theme::{BORDER, FIELD, MUTED, POPOVER, RED, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{
+  BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER,
+  ROW_SELECTED, TEXT, rgb,
+};
 use crate::ui::{Icon, icon};
 
 const CHIP: f32 = 24.0;
@@ -396,7 +399,7 @@ impl MailView {
     let title = div()
       .flex_1()
       .min_w_0()
-      .text_size(px(18.))
+      .text_size(FONT_TITLE)
       .font_weight(FontWeight::SEMIBOLD)
       .text_color(rgb(TEXT))
       .child("New email");
@@ -448,7 +451,7 @@ impl MailView {
                 .mail
                 .send_error
                 .clone()
-                .map(|error| div().text_size(px(12.)).text_color(rgb(RED)).child(error)),
+                .map(|error| div().text_size(FONT_SM).text_color(rgb(RED)).child(error)),
             )
             .children(self.rewrite_status(cx))
             .child(
@@ -459,7 +462,7 @@ impl MailView {
                 .children(
                   blocker
                     .filter(|_| !sending)
-                    .map(|reason| div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(RED)).child(reason)),
+                    .map(|reason| div().flex_1().min_w_0().text_size(FONT_SM).text_color(rgb(RED)).child(reason)),
                 )
                 .child(
                   pill("mail-compose-discard")
@@ -494,7 +497,7 @@ impl MailView {
       div()
         .w(px(28.))
         .flex_shrink_0()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(MUTED))
         .child(if to { "To" } else { "Cc" }),
     );
@@ -515,7 +518,7 @@ impl MailView {
           .items_center()
           .rounded_full()
           .bg(rgb(FIELD))
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(tone))
           .child(label)
           .child(
@@ -548,7 +551,7 @@ impl MailView {
             .px_2()
             .gap_2()
             .items_center()
-            .rounded(px(8.))
+            .rounded(RADIUS_MD)
             .cursor_pointer()
             .when(selected, |d| d.bg(rgb(ROW_SELECTED)))
             .when(!selected, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -560,14 +563,14 @@ impl MailView {
                 .min_w_0()
                 .child(
                   div()
-                    .text_size(px(13.))
+                    .text_size(FONT_MD)
                     .text_color(rgb(TEXT))
                     .truncate()
                     .child(person.name.clone()),
                 )
                 .child(
                   div()
-                    .text_size(px(11.))
+                    .text_size(FONT_XS)
                     .text_color(rgb(MUTED))
                     .truncate()
                     .child(person.email.clone()),
@@ -576,23 +579,24 @@ impl MailView {
         );
       }
       // A floating layer under the field: the rest of the form stays where it is.
-      block = block.child(
-        deferred(
-          div()
-            .absolute()
-            .top_full()
-            .left_0()
-            .right_0()
-            .mt_1()
-            .rounded(px(10.))
-            .bg(rgb(POPOVER))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .occlude()
-            .child(list),
-        )
-        .with_priority(1),
-      );
+      let suggestions = div()
+        .absolute()
+        .top_full()
+        .left_0()
+        .right_0()
+        .mt_1()
+        .rounded(RADIUS_LG)
+        .bg(rgb(POPOVER))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .occlude()
+        .child(list);
+      let id = if to {
+        "to-suggestions-in"
+      } else {
+        "cc-suggestions-in"
+      };
+      block = block.child(deferred(crate::ui::appear(id, suggestions)).with_priority(1));
     }
     block
   }
@@ -610,7 +614,7 @@ impl MailView {
       .items_end()
       .gap_2()
       .child(
-        div().flex_1().min_w_0().px_1().text_size(px(14.)).child(
+        div().flex_1().min_w_0().px_1().text_size(FONT_LG).child(
           Textarea::new(&form.body)
             .appearance(false)
             .bordered(false)

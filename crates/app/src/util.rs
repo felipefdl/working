@@ -55,12 +55,66 @@ pub fn message_time(t: Micros) -> String {
   }
 }
 
-/// `1:50 PM`, or `13:50` when `h24`: a clock time as message headers and lists write it.
-pub fn clock_text(at: &ZonedDateTime, h24: bool) -> String {
+// Every time of day the app writes goes through these, on the OS's 12- or 24-hour clock (`crate::clock::is_24_hour`,
+// passed in as `h24`): a time alone is `7:24 AM`; an hour label and a range drop zero minutes (`11 AM`,
+// `11 AM – 12 PM`) and name the half of the day once when both ends share it (`10 – 11:30 AM`). On a 24-hour clock
+// every time keeps its minutes: `7:24`, `11:00`, `11:00 – 12:00`.
+
+/// `7:24 AM`, or `7:24` when `h24`: a time of day on its own, as lists and message headers write it.
+pub fn time_text(at: Time, h24: bool) -> String {
   if h24 {
-    at.strftime("%-H:%M").to_string()
+    format!("{}:{:02}", at.hour(), at.minute())
   } else {
-    at.strftime("%-I:%M %p").to_string()
+    format!("{}:{:02} {}", twelve_hour(at), at.minute(), half(at))
+  }
+}
+
+/// `time_text` of a zoned time.
+pub fn clock_text(at: &ZonedDateTime, h24: bool) -> String {
+  time_text(at.time(), h24)
+}
+
+/// `11 AM` (`11:00` when `h24`): the label of an hour line.
+pub fn hour_text(hour: i8, h24: bool) -> String {
+  let at = Time::new(hour.rem_euclid(24), 0, 0, 0).unwrap_or(Time::midnight());
+  if h24 {
+    time_text(at, true)
+  } else {
+    format!("{} {}", bare(at), half(at))
+  }
+}
+
+/// `11 AM – 12 PM`, `10 – 11:30 AM` (`11:00 – 12:00` when `h24`): a start and an end of one day.
+pub fn range_text(start: Time, end: Time, h24: bool) -> String {
+  if h24 {
+    return format!("{} – {}", time_text(start, true), time_text(end, true));
+  }
+  let (first, last) = (bare(start), format!("{} {}", bare(end), half(end)));
+  if half(start) == half(end) {
+    format!("{first} – {last}")
+  } else {
+    format!("{first} {} – {last}", half(start))
+  }
+}
+
+/// The hour on a 12-hour clock: 12 for noon and midnight.
+fn twelve_hour(at: Time) -> i8 {
+  match at.hour() % 12 {
+    0 => 12,
+    hour => hour,
+  }
+}
+
+fn half(at: Time) -> &'static str {
+  if at.hour() < 12 { "AM" } else { "PM" }
+}
+
+/// `11` on the hour, else `11:30`: a 12-hour time without its half of the day.
+fn bare(at: Time) -> String {
+  if at.minute() == 0 {
+    twelve_hour(at).to_string()
+  } else {
+    format!("{}:{:02}", twelve_hour(at), at.minute())
   }
 }
 
@@ -194,5 +248,39 @@ mod day_tests {
     if span.end - span.start > 1 {
       assert_eq!(day_span(span.end).0, key + 1);
     }
+  }
+}
+
+#[cfg(test)]
+mod time_tests {
+  use jiff::civil::{Time, time};
+
+  use super::{hour_text, range_text, time_text};
+
+  fn at(hour: i8, minute: i8) -> Time {
+    time(hour, minute, 0, 0)
+  }
+
+  #[test]
+  fn times_read_one_way_on_a_12_hour_clock() {
+    assert_eq!(time_text(at(7, 24), false), "7:24 AM");
+    assert_eq!(time_text(at(0, 5), false), "12:05 AM");
+    assert_eq!(time_text(at(12, 0), false), "12:00 PM");
+    assert_eq!(
+      (hour_text(0, false), hour_text(12, false), hour_text(13, false)),
+      ("12 AM".into(), "12 PM".into(), "1 PM".into())
+    );
+    assert_eq!(range_text(at(11, 0), at(12, 0), false), "11 AM – 12 PM");
+    assert_eq!(range_text(at(10, 0), at(11, 30), false), "10 – 11:30 AM");
+    assert_eq!(range_text(at(13, 45), at(14, 45), false), "1:45 – 2:45 PM");
+    assert_eq!(range_text(at(23, 0), at(0, 0), false), "11 PM – 12 AM");
+  }
+
+  #[test]
+  fn times_keep_their_minutes_on_a_24_hour_clock() {
+    assert_eq!(time_text(at(7, 24), true), "7:24");
+    assert_eq!(time_text(at(19, 0), true), "19:00");
+    assert_eq!((hour_text(0, true), hour_text(13, true)), ("0:00".into(), "13:00".into()));
+    assert_eq!(range_text(at(11, 0), at(12, 0), true), "11:00 – 12:00");
   }
 }

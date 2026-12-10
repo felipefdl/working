@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::calendar::{pill, round_button};
 use crate::conv_list::hint;
 use crate::store::{Store, View};
-use crate::theme::{BORDER, MUTED, POPOVER, TEXT, rgb};
+use crate::theme::{BORDER, FONT_SM, MUTED, POPOVER, RADIUS_LG, TEXT, rgb};
 use crate::ui::{Icon, icon};
 
 const WIDTH: f32 = 380.0;
@@ -38,6 +38,8 @@ pub struct TextPanel {
   field: Entity<TextareaState>,
   shown: Option<Shown>,
   focus: FocusHandle,
+  /// How many times the panel opened or moved: its fade's id.
+  opened: usize,
   _store: Subscription,
 }
 
@@ -62,6 +64,7 @@ impl TextPanel {
       field,
       shown: None,
       focus: cx.focus_handle(),
+      opened: 0,
       _store: observed,
     }
   }
@@ -75,6 +78,7 @@ impl TextPanel {
       Some(shown) => shown.previous_focus,
       None => window.focused(cx),
     };
+    self.opened += 1;
     let store = self.store.read(cx);
     self.shown = Some(Shown {
       at,
@@ -124,13 +128,13 @@ impl TextPanel {
       .pr_1()
       .gap_1()
       .items_center()
-      .child(div().flex_1().text_size(px(12.)).text_color(rgb(MUTED)).child("Message text"))
+      .child(div().flex_1().text_size(FONT_SM).text_color(rgb(MUTED)).child("Message text"))
       .child(
         pill("text-panel-copy")
           .h(px(26.))
           .px_2()
           .gap_1()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .child(icon(Icon::Copy, 14., TEXT))
           .child("Copy all")
           .on_click(cx.listener(|this, _, window, cx| {
@@ -161,43 +165,38 @@ impl Render for TextPanel {
     // No backdrop: a press anywhere else closes the panel and still reaches what is there, so clicking another bubble
     // closes this panel on the press and opens it on that message on the release, and clicking the same bubble again
     // moves it to the new pointer.
-    div()
-      .absolute()
-      .top_0()
-      .left_0()
-      .size_full()
-      .child(
-        anchored().position(at).snap_to_window_with_margin(px(MARGIN)).child(
-          v_flex()
-            .w(px(WIDTH))
-            .max_h(max_height)
-            .rounded(px(14.))
-            .bg(rgb(POPOVER))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .overflow_hidden()
-            .occlude()
-            .text_color(rgb(TEXT))
-            .key_context("TextPanel")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-              if event.keystroke.key == "escape" {
-                this.close(window, cx);
-                cx.stop_propagation();
-              }
-            }))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
-            .child(self.header(cx))
-            .child(
-              div()
-                .px_3()
-                .pb_3()
-                .min_h_0()
-                .child(Textarea::new(&self.field).appearance(false).bordered(false).readonly(true)),
-            )
-            .focus_trap("text-panel-trap", &self.focus),
-        ),
-      )
-      .into_any_element()
+    let panel = div().absolute().top_0().left_0().size_full().child(
+      anchored().position(at).snap_to_window_with_margin(px(MARGIN)).child(
+        v_flex()
+          .w(px(WIDTH))
+          .max_h(max_height)
+          .rounded(RADIUS_LG)
+          .bg(rgb(POPOVER))
+          .border_1()
+          .border_color(rgb(BORDER))
+          .shadow_lg()
+          .overflow_hidden()
+          .occlude()
+          .text_color(rgb(TEXT))
+          .key_context("TextPanel")
+          .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+              this.close(window, cx);
+              cx.stop_propagation();
+            }
+          }))
+          .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
+          .child(self.header(cx))
+          .child(
+            div()
+              .px_3()
+              .pb_3()
+              .min_h_0()
+              .child(Textarea::new(&self.field).appearance(false).bordered(false).readonly(true)),
+          )
+          .focus_trap("text-panel-trap", &self.focus),
+      ),
+    );
+    crate::ui::appear(("text-panel", self.opened), panel).into_any_element()
   }
 }

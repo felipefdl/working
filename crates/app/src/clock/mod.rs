@@ -1,7 +1,7 @@
 //! Whether the OS shows clock times in 12-hour or 24-hour form.
 //!
 //! Each OS has a file of its own (`macos.rs`, `linux.rs`, `windows.rs`) that reads the user's preference, so callers
-//! never name an OS. Only the 12/24 choice comes from here: each screen formats its own times. The answer is read once
+//! never name an OS. Only the 12/24 choice comes from here: `util::time_text` and its siblings write the times. The answer is read once
 //! per run and kept, so render code may ask freely; a preference changed while the app runs shows after a restart.
 //! Where the preference cannot be read, the answer is 12-hour. `warm` starts the read as the app starts, so the first
 //! frame does not wait for it.

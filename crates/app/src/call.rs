@@ -31,7 +31,10 @@ use crate::root::ShowMain;
 use crate::screen::{self, End, Frame, Share};
 use crate::session;
 use crate::settings::{CallAudio, Settings};
-use crate::theme::{self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, GREEN, HANGUP, MUTED, OFF_BG, TEXT, Tone, WHITE, rgb};
+use crate::theme::{
+  self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_XS, GREEN, HANGUP, MUTED, OFF_BG,
+  RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT, Tone, WHITE, rgb,
+};
 
 use crate::ui::{Icon, avatar, icon, switch};
 use crate::webview;
@@ -661,18 +664,18 @@ impl CallView {
             .items_baseline()
             .child(
               div()
-                .text_size(px(12.))
+                .text_size(FONT_SM)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child(sender),
             )
-            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(message.time.clone())),
+            .child(div().text_size(FONT_XS).text_color(rgb(MUTED)).child(message.time.clone())),
         );
       }
       list = list.child(
         div()
           .w_full()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .text_color(rgb(TEXT))
           .child(Self::chat_text(index, message)),
       );
@@ -683,7 +686,7 @@ impl CallView {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.))
+        .text_size(FONT_MD)
         .text_color(rgb(MUTED))
         .child("No messages yet")
         .into_any_element()
@@ -697,14 +700,14 @@ impl CallView {
         .child(list)
         .into_any_element()
     };
-    let note = |text: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
+    let note = |text: &'static str| div().text_size(FONT_SM).text_color(rgb(MUTED)).child(text);
     let field = if self.chat.writable() {
       h_flex()
         .min_h(px(36.))
         .pl_3()
         .pr_1()
         .items_end()
-        .rounded(px(18.))
+        .rounded(RADIUS_XL)
         .bg(rgb(FIELD))
         .child(
           div()
@@ -846,7 +849,7 @@ impl CallView {
       .child(
         div()
           .flex_1()
-          .text_size(px(13.))
+          .text_size(FONT_MD)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
           .child(title),
@@ -870,7 +873,7 @@ impl CallView {
   /// processed. Every row changes `Settings::call_audio`, which the page then follows.
   fn audio_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
     let audio = cx.global::<Settings>().call_audio.clone();
-    let label = |text: &'static str| div().px_2().pt_3().pb_1().text_size(px(11.)).text_color(rgb(MUTED)).child(text);
+    let label = |text: &'static str| div().px_2().pt_3().pb_1().text_size(FONT_XS).text_color(rgb(MUTED)).child(text);
     let row = |id: ElementId| {
       h_flex()
         .id(id)
@@ -880,7 +883,7 @@ impl CallView {
         .py_1()
         .gap_2()
         .items_center()
-        .rounded(px(6.))
+        .rounded(RADIUS_SM)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(FIELD)))
     };
@@ -898,8 +901,8 @@ impl CallView {
         v_flex()
           .flex_1()
           .min_w_0()
-          .child(div().truncate().text_size(px(13.)).text_color(rgb(TEXT)).child(name))
-          .children(note.map(|note| div().truncate().text_size(px(11.)).text_color(rgb(MUTED)).child(note)))
+          .child(div().truncate().text_size(FONT_MD).text_color(rgb(TEXT)).child(name))
+          .children(note.map(|note| div().truncate().text_size(FONT_XS).text_color(rgb(MUTED)).child(note)))
       };
       // The chosen one is unplugged: the call uses another until it is back.
       let unplugged = chosen.filter(|name| !names.iter().any(|known| known.as_ref() == name.as_str()));
@@ -919,7 +922,7 @@ impl CallView {
         .py_1()
         .gap_2()
         .items_center()
-        .rounded(px(8.))
+        .rounded(RADIUS_MD)
         .bg(rgb(FIELD))
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
@@ -977,7 +980,7 @@ impl CallView {
         .on_click(cx.listener(move |_, _, _, cx| {
           Settings::update(cx, |settings| flip(&mut settings.call_audio));
         }))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(rgb(TEXT)).child(name))
+        .child(div().flex_1().min_w_0().text_size(FONT_MD).text_color(rgb(TEXT)).child(name))
         .child(switch(on, 18.))
     };
 
@@ -1028,14 +1031,14 @@ impl CallView {
         div()
           .px_2()
           .pt_2()
-          .text_size(px(11.))
+          .text_size(FONT_XS)
           .text_color(rgb(ACCENT))
           .child("Switching the microphone. Others can't hear you for a few seconds.")
       } else {
         div()
           .px_2()
           .pt_2()
-          .text_size(px(11.))
+          .text_size(FONT_XS)
           .text_color(rgb(MUTED))
           .child("Turn echo cancellation off only with headphones: without it, the others hear themselves.")
       });
@@ -1162,7 +1165,7 @@ impl CallView {
         div()
           .px_1()
           .flex_shrink_0()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(MUTED))
           .child(format!("+{rest}"))
       }))
@@ -1212,10 +1215,9 @@ impl CallView {
   /// keeps the height of the bar's others.
   #[cfg(target_os = "macos")]
   fn main_button(labeled: bool, window: &Window, cx: &App) -> Option<impl IntoElement> {
-    const TEXT_SIZE: f32 = 12.;
     crate::Main::closed(cx).then(|| {
       let mut text = window.text_style();
-      text.font_size = px(TEXT_SIZE).into();
+      text.font_size = FONT_SM.into();
       let line = text.line_height_in_pixels(window.rem_size());
       h_flex()
         .id("show-main")
@@ -1226,7 +1228,7 @@ impl CallView {
         .items_center()
         .rounded_full()
         .bg(rgb(FIELD))
-        .text_size(px(TEXT_SIZE))
+        .text_size(FONT_SM)
         .text_color(rgb(TEXT))
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
@@ -1257,21 +1259,21 @@ impl Render for CallView {
       .child(icon(Icon::Video, 16., ACCENT))
       .child(
         div()
-          .text_size(px(14.))
+          .text_size(FONT_LG)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
           .child("Meeting"),
       )
-      .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(self.code.clone()))
+      .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(self.code.clone()))
       // A fallback for when the stripped view breaks or hides something: Meet's own web interface.
       .child(
         div()
           .id("toggle-interface")
           .occlude()
           .px_2()
-          .rounded(px(6.))
+          .rounded(RADIUS_SM)
           .bg(rgb(if custom { FIELD } else { ACCENT_BG }))
-          .text_size(px(11.))
+          .text_size(FONT_XS)
           .text_color(rgb(if custom { MUTED } else { TEXT }))
           .cursor_pointer()
           .hover(|s| s.opacity(0.85))
@@ -1296,7 +1298,7 @@ impl Render for CallView {
           .items_center()
           .rounded_full()
           .bg(rgb(FIELD))
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(TEXT))
           .cursor_pointer()
           .hover(|s| s.opacity(0.85))
@@ -1317,7 +1319,7 @@ impl Render for CallView {
           .items_center()
           .rounded_full()
           .bg(rgb(if on { FIELD } else { OFF_BG }))
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgb(TEXT))
           .cursor_pointer()
           .hover(|s| s.opacity(0.85))
@@ -1365,7 +1367,7 @@ impl Render for CallView {
             .gap_1p5()
             .rounded_full()
             .bg(rgb(FIELD))
-            .text_size(px(12.))
+            .text_size(FONT_SM)
             .text_color(rgb(TEXT))
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
@@ -1385,7 +1387,7 @@ impl Render for CallView {
       div().absolute().right_3().top_0().bottom_0().flex().items_center().child(
         h_flex()
           .gap_2()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .children(
             (room >= HINT_MIN_WIDTH)
               .then(|| div().text_color(rgb(TEXT)).child(control.label(state, chat_shown, audio_shown))),
@@ -1443,7 +1445,7 @@ impl Render for CallView {
                 .justify_center()
                 .rounded_full()
                 .bg(rgb(ACCENT))
-                .text_size(px(11.))
+                .text_size(FONT_XS)
                 .text_color(rgb(BG))
                 .child(unread.to_string())
             })),

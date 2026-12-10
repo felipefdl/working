@@ -16,7 +16,10 @@ use crate::emoji_picker;
 use crate::menu::{self, MenuItem};
 use crate::settings::Settings;
 use crate::status::{self, Mine};
-use crate::theme::{ACCENT, ACCENT_BG, AMBER, BORDER, FIELD, GREEN, MUTED, POPOVER, RED, ROW_HOVER, TEXT, WHITE, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, AMBER, BORDER, FIELD, FONT_SM, FONT_TITLE, FONT_XS, GREEN, MUTED, POPOVER, RADIUS_LG, RADIUS_MD,
+  RADIUS_SM, RED, ROW_HOVER, TEXT, WHITE, rgb,
+};
 
 actions!(working, [OpenNotificationSettings]);
 
@@ -154,7 +157,7 @@ impl Render for StatusComposer {
           .px_2()
           .py_1()
           .rounded_full()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .cursor_pointer()
           .bg(rgb(if selected { ACCENT_BG } else { FIELD }))
           .text_color(rgb(if selected { ACCENT } else { TEXT }))
@@ -181,7 +184,7 @@ impl Render for StatusComposer {
           .flex()
           .items_center()
           .gap_2()
-          .rounded(px(6.))
+          .rounded(RADIUS_SM)
           .cursor_pointer()
           .hover(|s| s.bg(rgb(ROW_HOVER)))
           .on_click(cx.listener(move |this, _, window, cx| {
@@ -201,7 +204,7 @@ impl Render for StatusComposer {
       .w(px(WIDTH))
       .p_2()
       .gap_2()
-      .rounded(px(12.))
+      .rounded(RADIUS_LG)
       .bg(rgb(POPOVER))
       .border_1()
       .border_color(rgb(BORDER))
@@ -210,7 +213,7 @@ impl Render for StatusComposer {
       .child(
         div()
           .px_1()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .font_weight(FontWeight::SEMIBOLD)
           .child("Add a status"),
       )
@@ -225,10 +228,10 @@ impl Render for StatusComposer {
               .flex()
               .items_center()
               .justify_center()
-              .rounded(px(8.))
+              .rounded(RADIUS_MD)
               .bg(rgb(FIELD))
               .cursor_pointer()
-              .text_size(px(18.))
+              .text_size(FONT_TITLE)
               .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -256,7 +259,7 @@ impl Render for StatusComposer {
           )
           .child(div().flex_1().child(Input::new(&self.text).appearance(false).bordered(false))),
       )
-      .child(div().px_1().text_size(px(11.)).text_color(rgb(MUTED)).child("Clear after"))
+      .child(div().px_1().text_size(FONT_XS).text_color(rgb(MUTED)).child("Clear after"))
       .child(spans)
       .child(presets)
       .child(
@@ -267,7 +270,7 @@ impl Render for StatusComposer {
             .h(px(28.))
             .flex()
             .items_center()
-            .rounded(px(8.))
+            .rounded(RADIUS_MD)
             .bg(rgb(ACCENT))
             .text_color(rgb(WHITE))
             .cursor_pointer()
@@ -282,7 +285,7 @@ impl Render for StatusComposer {
         ),
       );
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -296,8 +299,8 @@ impl Render for StatusComposer {
       }))
       .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
       .child(panel)
-      .focus_trap("status-composer-trap", &self.focus)
-      .into_any_element()
+      .focus_trap("status-composer-trap", &self.focus);
+    crate::ui::appear("status-composer-in", surface).into_any_element()
   }
 }
 

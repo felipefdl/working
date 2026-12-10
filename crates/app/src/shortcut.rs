@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::home::hit_row;
 use crate::store::Store;
-use crate::theme::{MUTED, TEXT, rgb};
+use crate::theme::{FONT_TITLE, MUTED, TEXT, rgb};
 
 /// Rows left below the visible ones when the next page is asked for.
 const PREFETCH_ROWS: usize = 8;
@@ -59,7 +59,7 @@ impl Render for ShortcutView {
       .flex_shrink_0()
       .px_4()
       .items_center()
-      .child(div().text_size(px(22.)).text_color(rgb(TEXT)).child(title));
+      .child(div().text_size(FONT_TITLE).text_color(rgb(TEXT)).child(title));
     let count = list.hits.as_ref().map_or(0, Vec::len);
     let body = if count == 0 {
       div()

@@ -16,7 +16,9 @@ use gpui_webview::WebView;
 
 use crate::images::{self, Images};
 use crate::menu::{self, MenuItem};
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, MUTED, PANEL, ROW_HOVER, TEXT, WHITE, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, PANEL, RADIUS_LG, ROW_HOVER, TEXT, WHITE, rgb,
+};
 use crate::ui::{Icon, icon};
 use crate::webview;
 
@@ -994,7 +996,7 @@ impl Viewer {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(14.))
+          .text_size(FONT_LG)
           .font_weight(FontWeight::MEDIUM)
           .child(name),
       )
@@ -1002,7 +1004,7 @@ impl Viewer {
         div()
           .flex_shrink_0()
           .px_2()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .text_color(rgba(0xffffffb3))
           .child(label)
       }))
@@ -1015,7 +1017,7 @@ impl Viewer {
           .items_center()
           .rounded_full()
           .cursor_pointer()
-          .text_size(px(12.))
+          .text_size(FONT_SM)
           .hover(|s| s.bg(rgba(0xffffff1f)))
           .on_click(cx.listener(|this, _, window, cx| this.zoom_to(1.0, (0., 0.), window, cx)))
           .child(format!("{percent}%"));
@@ -1137,7 +1139,7 @@ impl Viewer {
             .py_1()
             .rounded_full()
             .bg(rgba(0x000000a6))
-            .text_size(px(12.))
+            .text_size(FONT_SM)
             .text_color(rgba(0xffffffcc))
             .child("Loading full resolution…"),
         ),
@@ -1182,7 +1184,7 @@ impl Viewer {
       .border_1()
       .border_color(rgb(if primary { ACCENT } else { BORDER }))
       .when(primary, |d| d.bg(rgb(ACCENT_BG)))
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .text_color(rgb(TEXT))
       .cursor_pointer()
       .hover(|s| s.bg(rgb(ROW_HOVER)))
@@ -1209,7 +1211,7 @@ impl Viewer {
         .p_6()
         .gap_3()
         .items_center()
-        .rounded(px(14.))
+        .rounded(RADIUS_LG)
         .bg(rgb(PANEL))
         .border_1()
         .border_color(rgb(BORDER))
@@ -1219,12 +1221,12 @@ impl Viewer {
         .child(
           div()
             .max_w_full()
-            .text_size(px(16.))
+            .text_size(FONT_XL)
             .font_weight(FontWeight::SEMIBOLD)
             .text_center()
             .child(title.clone()),
         )
-        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).text_center().child(detail))
+        .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).text_center().child(detail))
         .child(
           h_flex()
             .gap_2()
@@ -1245,7 +1247,7 @@ impl Viewer {
       FileState::Loading => centered(
         div()
           .text_color(rgba(0xffffffb3))
-          .text_size(px(14.))
+          .text_size(FONT_LG)
           .child(format!("Downloading {title}…"))
           .into_any_element(),
       )
@@ -1294,7 +1296,7 @@ impl Render for Viewer {
     };
     let toolbar = self.toolbar(zoom_percent, cx);
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -1306,8 +1308,8 @@ impl Render for Viewer {
       .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| this.on_wheel(event, window, cx)))
       .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| this.on_pinch(event, window, cx)))
       .child(v_flex().size_full().child(toolbar).child(body))
-      .focus_trap("viewer-trap", &self.focus)
-      .into_any_element()
+      .focus_trap("viewer-trap", &self.focus);
+    crate::ui::appear("viewer-in", surface).into_any_element()
   }
 }
 

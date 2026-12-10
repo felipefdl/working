@@ -21,7 +21,10 @@ use crate::menu::{self, MenuItem};
 use crate::new_chat::match_people;
 use crate::settings::Settings;
 use crate::store::{Creating, Store, View};
-use crate::theme::{ACCENT, ACCENT_BG, BG, BORDER, FIELD, MUTED, PANEL, RED, TEXT, control_fill, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_MD, FONT_SM, MUTED, PANEL, RADIUS_MD, RADIUS_SM, RED, TEXT, control_fill,
+  rgb,
+};
 use crate::ui::{Icon, icon};
 
 actions!(working, [OpenMeet]);
@@ -452,7 +455,7 @@ impl MeetView {
 
   /// The two tabs, as a row of choices of which one is selected.
   fn tabs(&self, cx: &Context<Self>) -> Div {
-    let mut tabs = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(px(9.)).bg(control_fill());
+    let mut tabs = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(RADIUS_MD).bg(control_fill());
     for tab in Tab::ALL {
       let selected = tab == self.tab;
       tabs = tabs.child(
@@ -460,8 +463,8 @@ impl MeetView {
           .id(tab.label())
           .px_3()
           .py_1()
-          .rounded(px(7.))
-          .text_size(px(12.))
+          .rounded(RADIUS_SM)
+          .text_size(FONT_SM)
           .text_color(rgb(if selected { TEXT } else { MUTED }))
           .cursor_pointer()
           .border_1()
@@ -485,7 +488,7 @@ impl MeetView {
       div()
         .max_w(px(280.))
         .truncate()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .text_color(rgb(tone))
         .child(text)
     };
@@ -561,7 +564,7 @@ pub(crate) fn solid_button(id: &'static str, glyph: Icon, label: &'static str, e
     .items_center()
     .rounded_full()
     .bg(rgb(ACCENT))
-    .text_size(px(13.))
+    .text_size(FONT_MD)
     .font_weight(FontWeight::MEDIUM)
     .text_color(rgb(BG))
     .when(enabled, |button| button.cursor_pointer().hover(|style| style.opacity(0.9)))

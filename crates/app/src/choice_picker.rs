@@ -8,7 +8,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::{Layout, MessageStyle, Settings};
-use crate::theme::{BORDER, MUTED, POPOVER, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{
+  BORDER, FONT_LG, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+};
 
 /// A setting the picker lists: its values, and where the settings hold the one in use.
 pub trait Choice: Copy + PartialEq + 'static {
@@ -158,14 +160,14 @@ impl<T: Choice> Render for ChoicePicker<T> {
           .gap_3()
           .items_center()
           .justify_between()
-          .rounded(px(8.))
+          .rounded(RADIUS_MD)
           .cursor_pointer()
           .when(selected, |d| d.bg(rgb(ROW_SELECTED)))
           .when(!selected, |d| d.hover(|s| s.bg(rgb(ROW_HOVER))))
           .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
-          .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(value.label()))
+          .child(div().text_size(FONT_LG).text_color(rgb(TEXT)).child(value.label()))
           .when(value == self.saved, |row| {
-            row.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("Current"))
+            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child("Current"))
           }),
       );
     }
@@ -181,7 +183,7 @@ impl<T: Choice> Render for ChoicePicker<T> {
       );
     }
 
-    div()
+    let surface = div()
       .absolute()
       .top_0()
       .left_0()
@@ -198,7 +200,7 @@ impl<T: Choice> Render for ChoicePicker<T> {
       .child(
         v_flex()
           .w(px(420.))
-          .rounded(px(14.))
+          .rounded(RADIUS_LG)
           .bg(rgb(POPOVER))
           .border_1()
           .border_color(rgb(BORDER))
@@ -219,7 +221,8 @@ impl<T: Choice> Render for ChoicePicker<T> {
           )
           .child(list)
           .focus_trap("choice-picker", &self.focus),
-      )
+      );
+    crate::ui::appear("choice-picker-in", surface)
   }
 }
 

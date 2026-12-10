@@ -28,7 +28,10 @@ use crate::menu;
 use crate::new_chat::OpenNewChat;
 use crate::settings::{Layout, Place, Settings};
 use crate::store::{Conv, Kind, ListRow, Pane, Store, View, shows_mention, shows_unread};
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, FIELD, MUTED, ROW_HOVER, ROW_SELECTED, TEXT, mono, rgb};
+use crate::theme::{
+  ACCENT, ACCENT_BG, BORDER, FIELD, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, RADIUS_LG, RADIUS_XS, ROW_HOVER,
+  ROW_SELECTED, TEXT, mono, rgb,
+};
 use crate::ui::{Icon, count_badge, icon, muted_mark, person_status, status_dot, unread_mark};
 
 /// A list row: the shared conversation row with a sliver of air above and below, so selected rows stand apart.
@@ -264,7 +267,7 @@ impl ConvList {
       let marks = RowMarks { selected, pin: true, stacked };
       let row = conv_row(&self.store, store, ("conv-row", ix), conv, marks, cx)
         .px_3()
-        .rounded(px(10.));
+        .rounded(RADIUS_LG);
       out.push(
         div()
           .id(("conv", ix))
@@ -292,7 +295,7 @@ impl ConvList {
       .size_full()
       .justify_center()
       .items_center()
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .text_color(rgb(MUTED))
       .hover(|s| s.bg(rgb(ROW_HOVER)));
     let row = div()
@@ -309,7 +312,7 @@ impl ConvList {
         .h(px(LIST_ROW_HEIGHT))
         .px_2()
         .py_0p5()
-        .child(line.rounded(px(10.)).child(label))
+        .child(line.rounded(RADIUS_LG).child(label))
     }
   }
 
@@ -334,7 +337,7 @@ impl ConvList {
       .items_center()
       .cursor_pointer()
       .font_family(mono())
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .when(last, |row| row.border_b_1().border_color(rgb(BORDER)))
       .when(open, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!open, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
@@ -385,7 +388,7 @@ impl ConvList {
       .items_center()
       .cursor_pointer()
       .font_family(mono())
-      .text_size(px(13.))
+      .text_size(FONT_MD)
       .when(selected, |row| row.bg(rgb(ROW_SELECTED)))
       .when(!selected, |row| row.hover(|s| s.bg(rgb(ROW_HOVER))))
       .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
@@ -414,10 +417,11 @@ impl ConvList {
       .when_some(person_status(g, cx), |row, status| row.child(status_dot(status)))
   }
 
-  /// Messages: the title with buttons for Mentions, Starred, Calendar, Meet, Mail (with its unread count), and New
-  /// chat, then the filter chips with the sort button and the Unread toggle at their right. A column narrower than
-  /// `TITLE_MIN_WIDTH` drops the title, makes the buttons smaller, and puts the one-line filter of IRC across the
-  /// column in the place of the chips and the two buttons, in the interface font, so the header never wraps.
+  /// Messages: the title, the group of buttons that open views (Mentions, Starred, Calendar, Meet, Mail with its unread
+  /// count), and New chat apart at the trailing edge, filled as the one button that makes something; then the filter
+  /// chips with the sort button and the Unread toggle at their right. A column narrower than `TITLE_MIN_WIDTH` drops
+  /// the title, makes the buttons smaller, and puts the one-line filter of IRC across the column in the place of the
+  /// chips and the two buttons, in the interface font, so the header never wraps.
   fn messages_header(&self, store: &Store, cx: &Context<Self>) -> Div {
     let shown = match &store.view {
       View::Shortcut(shortcut) => Some(*shortcut),
@@ -442,7 +446,9 @@ impl ConvList {
     };
     let narrow = is_narrow(cx.global::<Settings>().column_width(Layout::Messages));
     let fit = move |button: Stateful<Div>| if narrow { button.size(px(24.)) } else { button };
-    let actions = h_flex()
+    let views = h_flex()
+      .flex_shrink_0()
+      .items_center()
       .when(narrow, gpui_kit::Styled::gap_0p5)
       .when(!narrow, gpui_kit::Styled::gap_1)
       .when(show_mentions, |actions| {
@@ -479,8 +485,8 @@ impl ConvList {
               button.child(count_badge(unread).absolute().top(px(-4.)).right(px(-6.)))
             }),
         ))
-      })
-      .child(fit(new_chat_button()));
+      });
+    let new_chat = fit(new_chat_button().bg(rgb(FIELD)).hover(|s| s.bg(rgb(BORDER))));
     let title = h_flex()
       .h(px(52.))
       .items_center()
@@ -489,28 +495,29 @@ impl ConvList {
       .when(!narrow, |title| {
         title.px_5().child(
           div()
-            .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(px(22.))
+            .text_size(FONT_TITLE)
             .text_color(rgb(TEXT))
             .child("Chats"),
         )
-      });
+      })
+      .child(views)
+      // Air that grows with the column and keeps New chat at the trailing edge, away from the views.
+      .child(div().flex_1().min_w(px(4.)))
+      .child(new_chat);
     // Narrow: one line under the buttons in the place of the chips, so the header never wraps.
     let filters = if narrow {
       h_flex().w_full().px_3().pb_2().child(self.filter_line(store))
     } else {
       self.chip_row(store, cx)
     };
-    v_flex()
-      .flex_shrink_0()
-      .child(title.child(actions.flex_shrink_0().items_center()))
-      .child(filters)
+    v_flex().flex_shrink_0().child(title).child(filters)
   }
 
   /// Messages: the chips, wrapping onto more lines when the list is dragged narrower, and at their right, level with
-  /// their first line, the sort button and the Unread toggle with the count of every unread conversation.
+  /// their first line, the sort button and the Unread toggle, which carries the chips' dot while any conversation is
+  /// unread.
   fn chip_row(&self, store: &Store, cx: &Context<Self>) -> Div {
     h_flex()
       .w_full()
@@ -519,12 +526,12 @@ impl ConvList {
       .gap_2()
       .items_start()
       .child(chips(&self.store, store).flex_1().min_w_0())
-      .child(Self::filter_buttons(store.unread_only, store.pane_unread(&Pane::All), cx))
+      .child(Self::filter_buttons(store.unread_only, store.pane_unread(&Pane::All) > 0, cx))
   }
 
   /// The 22px sort button and Unread toggle, at the right of the Messages chips and of a narrow Rail header. `on`
-  /// paints the toggle as in use; `badge` is the count at its top-right corner, none while 0.
-  fn filter_buttons(on: bool, badge: usize, cx: &Context<Self>) -> Div {
+  /// paints the toggle as in use; `unread` puts the chips' dot at its top-right corner, over it so nothing moves.
+  fn filter_buttons(on: bool, unread: bool, cx: &Context<Self>) -> Div {
     h_flex()
       .flex_shrink_0()
       .gap_1()
@@ -539,9 +546,7 @@ impl ConvList {
           .relative()
           .tooltip(hint("Unread only"))
           .on_click(cx.listener(move |this, _, _, cx| this.set_only_unread(!on, cx)))
-          .when(badge > 0, |button| {
-            button.child(count_badge(badge).absolute().top(px(-4.)).right(px(-6.)))
-          }),
+          .when(unread, |button| button.child(unread_dot())),
       )
   }
 
@@ -583,9 +588,9 @@ impl ConvList {
       .gap_1()
       .items_center()
       .relative()
-      .rounded(px(4.))
+      .rounded(RADIUS_XS)
       .cursor_pointer()
-      .text_size(px(12.))
+      .text_size(FONT_SM)
       .text_color(rgb(MUTED))
       .hover(|s| s.bg(rgb(ROW_HOVER)))
       .child(div().min_w_0().truncate().child(current))
@@ -653,13 +658,13 @@ impl ConvList {
           .flex_1()
           .min_w_0()
           .truncate()
-          .text_size(px(22.))
+          .text_size(FONT_TITLE)
           .text_color(rgb(TEXT))
           .child(pane_title(&store.pane).to_string()),
       )
       .when(!matches!(store.pane, Pane::Shortcut(_)), |header| {
         if narrow {
-          return header.child(Self::filter_buttons(on, 0, cx));
+          return header.child(Self::filter_buttons(on, false, cx));
         }
         let flip = cx.listener(move |this, _, _, cx| this.set_only_unread(!on, cx));
         header.child(
@@ -749,7 +754,7 @@ pub fn key_hint(place: &Place, cx: &App) -> Option<Div> {
   Some(
     div()
       .flex_shrink_0()
-      .text_size(px(11.))
+      .text_size(FONT_XS)
       .text_color(rgb(MUTED))
       .child(crate::keys::text(keys)),
   )
@@ -840,23 +845,25 @@ fn chip_button(ix: usize, label: &str, on: bool, unread: bool) -> Stateful<Div> 
     .flex()
     .items_center()
     .rounded_full()
-    .text_size(px(11.))
+    .text_size(FONT_XS)
     .cursor_pointer()
     .bg(rgb(if on { ACCENT_BG } else { FIELD }))
     .text_color(rgb(if on { ACCENT } else { TEXT }))
     .when(!on, |chip| chip.hover(|s| s.bg(rgb(BORDER))))
     .child(label.to_string())
-    .when(unread, |chip| {
-      chip.child(
-        div()
-          .absolute()
-          .top(px(-1.))
-          .right(px(-1.))
-          .size(px(6.))
-          .rounded_full()
-          .bg(rgb(ACCENT)),
-      )
-    })
+    .when(unread, |chip| chip.child(unread_dot()))
+}
+
+/// The accent dot a filter carries while it holds unread conversations: at the top-right corner of its chip or toggle,
+/// over it so its size never changes.
+fn unread_dot() -> Div {
+  div()
+    .absolute()
+    .top(px(-1.))
+    .right(px(-1.))
+    .size(px(6.))
+    .rounded_full()
+    .bg(rgb(ACCENT))
 }
 
 /// A round icon button `size` across with a `glyph_size` glyph. `on` paints it as in use.

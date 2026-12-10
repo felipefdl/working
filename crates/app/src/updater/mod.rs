@@ -27,7 +27,7 @@ use cargo_packager_updater::{Config, UpdaterBuilder, WindowsConfig, semver::Vers
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::theme::{ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, TEXT, rgb};
+use crate::theme::{ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, TEXT, rgb};
 
 /// Manifest the release workflow attaches to every GitHub release.
 const ENDPOINT: &str = "https://github.com/felipefdl/working/releases/latest/download/latest.json";
@@ -140,57 +140,55 @@ fn check_and_install() -> Result<Outcome, String> {
 pub fn card(cx: &App) -> Option<AnyElement> {
   let ready = cx.try_global::<Updater>()?.0.clone()?;
   let pending = ready.pending.clone();
-  Some(
-    h_flex()
-      .id("update-card")
-      .w(px(300.))
-      .p_3()
-      .gap_3()
-      .items_center()
-      .rounded(px(12.))
-      .border_1()
-      .border_color(rgb(BORDER))
-      .bg(rgb(POPOVER))
-      .shadow_lg()
-      .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w_0()
-          .gap_0p5()
-          .child(
-            div()
-              .text_size(px(13.))
-              .font_weight(FontWeight::SEMIBOLD)
-              .text_color(rgb(TEXT))
-              .child(format!("Working {} is ready", ready.version)),
-          )
-          .child(
-            div()
-              .text_size(px(12.))
-              .text_color(rgb(MUTED))
-              .child("Restart to finish updating."),
-          ),
-      )
-      .child(
-        div()
-          .id("update-restart")
-          .h(px(28.))
-          .px_3()
-          .flex()
-          .flex_shrink_0()
-          .items_center()
-          .rounded(px(8.))
-          .bg(rgb(ACCENT_BG))
-          .text_size(px(13.))
-          .text_color(rgb(ACCENT))
-          .cursor_pointer()
-          .hover(|style| style.opacity(0.85))
-          .on_click(move |_, _, cx| os::restart(&pending, cx))
-          .child("Restart"),
-      )
-      .into_any_element(),
-  )
+  let card = h_flex()
+    .id("update-card")
+    .w(px(300.))
+    .p_3()
+    .gap_3()
+    .items_center()
+    .rounded(RADIUS_LG)
+    .border_1()
+    .border_color(rgb(BORDER))
+    .bg(rgb(POPOVER))
+    .shadow_lg()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .child(
+      v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(
+          div()
+            .text_size(FONT_MD)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(TEXT))
+            .child(format!("Working {} is ready", ready.version)),
+        )
+        .child(
+          div()
+            .text_size(FONT_SM)
+            .text_color(rgb(MUTED))
+            .child("Restart to finish updating."),
+        ),
+    )
+    .child(
+      div()
+        .id("update-restart")
+        .h(px(28.))
+        .px_3()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(RADIUS_MD)
+        .bg(rgb(ACCENT_BG))
+        .text_size(FONT_MD)
+        .text_color(rgb(ACCENT))
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .on_click(move |_, _, cx| os::restart(&pending, cx))
+        .child("Restart"),
+    );
+  Some(crate::ui::appear("update-card-in", card).into_any_element())
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! The calendar's views: hours down the side (Day, 4 days, Week), Month, Year, and Schedule.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gchat_core::{CalendarEvent, Micros};
@@ -14,7 +16,10 @@ use crate::calendar_layout::{
   days, hour_label, is_banner, local, month_weeks, now_micros, row, today, whole,
 };
 use crate::root::TOP_BAR_HEIGHT;
-use crate::theme::{ACCENT, BG, BORDER, MUTED, PANEL, RED, ROW_HOVER, TEXT, rgb};
+use crate::theme::{
+  ACCENT, BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XL, FONT_XS, MUTED, PANEL, RADIUS_MD, RADIUS_SM,
+  RADIUS_XS, RED, ROW_HOVER, TEXT, rgb,
+};
 use crate::ui::{Icon, icon};
 
 /// Height of one hour in a day column.
@@ -40,25 +45,51 @@ fn slot_at(y: f32) -> u16 {
 }
 
 impl CalendarView {
-  /// The listener that opens an event's card where it was pressed.
-  fn opens_card(
+  /// What makes the element of `events[index]`'s piece of `day` open its card: the canvas, a child of the element,
+  /// keeps where the element is drawn, and the listener opens the card beside it. While the card is about this piece,
+  /// the canvas also moves the card along with it.
+  fn card_opener(
+    &self,
     events: &Events,
     index: usize,
+    day: Date,
     cx: &Context<Self>,
-  ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+  ) -> (Canvas<()>, impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) {
+    let drawn = Rc::new(Cell::new(Bounds::default()));
+    let followed = events
+      .get(index)
+      .filter(|event| self.card_follows(event, day))
+      .map(|_| self.card_spot.clone());
+    let seen = drawn.clone();
+    let tracker = canvas(
+      move |bounds, window, _| {
+        seen.set(bounds);
+        if followed.as_ref().is_some_and(|spot| spot.borrow_mut().drawn(day, bounds)) {
+          window.on_next_frame(|window, _| window.refresh());
+        }
+      },
+      |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     let events = events.clone();
-    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+    let opens = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
       cx.stop_propagation();
       if let Some(held) = events.get(index) {
-        this.open_card(held, event.position, window, cx);
+        this.open_card(held, Some((day, drawn.get())), window, cx);
       }
-    })
+    });
+    (tracker, opens)
   }
 
-  /// One event in a lane of a row of days: a bar for an all-day event, a dot with its time for a timed one.
-  fn chip(&self, events: &Events, run: Run, now: Micros, cx: &Context<Self>) -> Option<Stateful<Div>> {
+  /// One event in a lane of a row of days, its piece from `day`: a bar for an all-day event, a dot with its time for a
+  /// timed one.
+  fn chip(&self, events: &Events, run: Run, day: Date, now: Micros, cx: &Context<Self>) -> Option<Stateful<Div>> {
     let event = events.get(run.event)?;
     let look = self.look(event, now);
+    let (tracker, opens) = self.card_opener(events, run.event, day, cx);
     let title = div()
       .flex_1()
       .min_w_0()
@@ -72,11 +103,12 @@ impl CalendarView {
       .gap_1p5()
       .items_center()
       .overflow_hidden()
-      .rounded(px(5.))
-      .text_size(px(12.))
+      .rounded(RADIUS_XS)
+      .text_size(FONT_SM)
       .cursor_pointer()
       .when(look.past, |chip| chip.opacity(0.6))
-      .on_mouse_down(MouseButton::Left, Self::opens_card(events, run.event, cx));
+      .on_mouse_down(MouseButton::Left, opens)
+      .child(tracker);
     Some(if run.banner {
       chip
         .when(run.open_start, |chip| chip.rounded_l(px(0.)))
@@ -100,14 +132,15 @@ impl CalendarView {
     })
   }
 
-  /// The runs of one row of days, each in its lane, `top` pixels below the row's top.
-  fn runs(&self, events: &Events, runs: &[Run], columns: usize, top: f32, cx: &Context<Self>) -> Vec<AnyElement> {
+  /// The runs of one row of `days`, each in its lane, `top` pixels below the row's top.
+  fn runs(&self, events: &Events, runs: &[Run], days: &[Date], top: f32, cx: &Context<Self>) -> Vec<AnyElement> {
     let now = now_micros();
-    let count = f32::from(u8::try_from(columns).unwrap_or(u8::MAX).max(1));
+    let count = f32::from(u8::try_from(days.len()).unwrap_or(u8::MAX).max(1));
     runs
       .iter()
       .filter_map(|run| {
-        let chip = self.chip(events, *run, now, cx)?;
+        let day = *days.get(usize::from(run.first))?;
+        let chip = self.chip(events, *run, day, now, cx)?;
         let span = f32::from(run.last - run.first + 1);
         Some(
           div()
@@ -149,8 +182,8 @@ impl CalendarView {
               .px_1p5()
               .flex()
               .items_center()
-              .rounded(px(5.))
-              .text_size(px(12.))
+              .rounded(RADIUS_XS)
+              .text_size(FONT_SM)
               .font_weight(FontWeight::MEDIUM)
               .text_color(rgb(MUTED))
               .cursor_pointer()
@@ -171,10 +204,11 @@ impl CalendarView {
 
   // Day, 4 days, and Week.
 
-  /// A timed event in its day column.
-  fn block(&self, events: &Events, block: Block, now: Micros, cx: &Context<Self>) -> Option<AnyElement> {
+  /// A timed event in the column of `day`.
+  fn block(&self, events: &Events, block: Block, day: Date, now: Micros, cx: &Context<Self>) -> Option<AnyElement> {
     let event = events.get(block.event)?;
     let look = self.look(event, now);
+    let (tracker, opens) = self.card_opener(events, block.event, day, cx);
     let per_minute = HOUR_HEIGHT / 60.;
     let height = f32::from(block.end - block.start).mul_add(per_minute, -2.);
     let width = 1. / f32::from(block.columns);
@@ -192,15 +226,16 @@ impl CalendarView {
       .px_1p5()
       .py_0p5()
       .overflow_hidden()
-      .rounded(px(6.))
-      .text_size(px(12.))
+      .rounded(RADIUS_SM)
+      .text_size(FONT_SM)
       .line_height(px(16.))
       .text_color(look.ink)
       .cursor_pointer()
       .when(look.filled, |inner| inner.bg(look.color))
       .when(!look.filled, |inner| inner.bg(rgb(PANEL)).border_1().border_color(look.color))
       .when(look.past, |inner| inner.opacity(0.6))
-      .on_mouse_down(MouseButton::Left, Self::opens_card(events, block.event, cx))
+      .on_mouse_down(MouseButton::Left, opens)
+      .child(tracker)
       .child(
         div()
           .truncate()
@@ -212,7 +247,7 @@ impl CalendarView {
         inner.child(
           div()
             .truncate()
-            .text_size(px(11.))
+            .text_size(FONT_XS)
             .opacity(0.85)
             .child(clock_range(event.start, event.end)),
         )
@@ -254,7 +289,7 @@ impl CalendarView {
       )
       .child(v_flex().size_full().children(lines));
     for block in day_blocks(events, day) {
-      column = column.children(self.block(events, block, now, cx));
+      column = column.children(self.block(events, block, day, now, cx));
     }
     if day == today() {
       let at = local(now);
@@ -292,7 +327,7 @@ impl CalendarView {
         .on_click(cx.listener(move |this, _, _, cx| this.open_day(date, cx)))
         .child(
           div()
-            .text_size(px(11.))
+            .text_size(FONT_XS)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if is_today { ACCENT } else { MUTED }))
             .child(day.strftime("%a").to_string().to_uppercase()),
@@ -304,7 +339,7 @@ impl CalendarView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_size(px(20.))
+            .text_size(FONT_TITLE)
             .when(is_today, |number| number.bg(rgb(ACCENT)).text_color(rgb(BG)))
             .when(!is_today, |number| {
               number.text_color(rgb(TEXT)).hover(|style| style.bg(rgb(ROW_HOVER)))
@@ -349,7 +384,7 @@ impl CalendarView {
           .min_w_0()
           .h(px(strip_height))
           .relative()
-          .children(self.runs(&events, &strip.runs, days.len(), 3., cx))
+          .children(self.runs(&events, &strip.runs, &days, 3., cx))
           .children(Self::more_labels(&strip.more, &days, STRIP_LANES, 3., cx)),
       );
 
@@ -358,7 +393,7 @@ impl CalendarView {
         .absolute()
         .top(px(f32::from(hour).mul_add(HOUR_HEIGHT, -7.)))
         .right(px(8.))
-        .text_size(px(10.))
+        .text_size(FONT_XS)
         .text_color(rgb(MUTED))
         .child(hour_label(hour))
     });
@@ -410,7 +445,7 @@ impl CalendarView {
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_size(px(12.))
+        .text_size(FONT_SM)
         .cursor_pointer()
         .when(is_today, |number| number.bg(rgb(ACCENT)).text_color(rgb(BG)))
         .when(!is_today, |number| {
@@ -448,7 +483,7 @@ impl CalendarView {
       .border_t_1()
       .border_color(rgb(BORDER))
       .child(h_flex().size_full().children(cells))
-      .children(self.runs(events, &placed.runs, week.len(), DAY_NUMBER, cx))
+      .children(self.runs(events, &placed.runs, week, DAY_NUMBER, cx))
       .children(Self::more_labels(&placed.more, week, lanes, DAY_NUMBER, cx))
   }
 
@@ -467,7 +502,7 @@ impl CalendarView {
           .flex_1()
           .flex()
           .justify_center()
-          .text_size(px(11.))
+          .text_size(FONT_XS)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(MUTED))
           .child(day.strftime("%a").to_string().to_uppercase())
@@ -500,8 +535,8 @@ impl CalendarView {
               .px_2()
               .flex()
               .items_center()
-              .rounded(px(8.))
-              .text_size(px(14.))
+              .rounded(RADIUS_MD)
+              .text_size(FONT_LG)
               .font_weight(FontWeight::MEDIUM)
               .text_color(rgb(TEXT))
               .cursor_pointer()
@@ -525,10 +560,18 @@ impl CalendarView {
 
   // Schedule.
 
-  /// One event's line in the Schedule view.
-  fn agenda_event(&self, events: &Events, index: usize, now: Micros, cx: &Context<Self>) -> Option<Stateful<Div>> {
+  /// One event's line in the Schedule view, under `day`.
+  fn agenda_event(
+    &self,
+    events: &Events,
+    index: usize,
+    day: Date,
+    now: Micros,
+    cx: &Context<Self>,
+  ) -> Option<Stateful<Div>> {
     let event = events.get(index)?;
     let look = self.look(event, now);
+    let (tracker, opens) = self.card_opener(events, index, day, cx);
     let time = if is_banner(event) {
       "All day".to_string()
     } else {
@@ -541,11 +584,12 @@ impl CalendarView {
         .px_2()
         .gap_3()
         .items_center()
-        .rounded(px(8.))
+        .rounded(RADIUS_MD)
         .cursor_pointer()
         .hover(|style| style.bg(rgb(ROW_HOVER)))
         .when(look.past, |line| line.opacity(0.6))
-        .on_mouse_down(MouseButton::Left, Self::opens_card(events, index, cx))
+        .on_mouse_down(MouseButton::Left, opens)
+        .child(tracker)
         .child(
           div()
             .size(px(10.))
@@ -558,7 +602,7 @@ impl CalendarView {
           div()
             .w(px(124.))
             .flex_shrink_0()
-            .text_size(px(12.))
+            .text_size(FONT_SM)
             .text_color(rgb(MUTED))
             .child(time),
         )
@@ -567,7 +611,7 @@ impl CalendarView {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(px(13.))
+            .text_size(FONT_MD)
             .text_color(rgb(TEXT))
             .when(look.struck, gpui_kit::Styled::line_through)
             .child(event.title.clone()),
@@ -616,19 +660,21 @@ impl CalendarView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_size(px(17.))
+            .text_size(FONT_XL)
             .when(is_today, |number| number.bg(rgb(ACCENT)).text_color(rgb(BG)))
             .when(!is_today, |number| number.text_color(rgb(TEXT)))
             .child(day.day().to_string()),
         )
         .child(
           div()
-            .text_size(px(11.))
+            .text_size(FONT_XS)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if is_today { ACCENT } else { MUTED }))
             .child(day.strftime("%b, %a").to_string().to_uppercase()),
         );
-      let lines = held.into_iter().filter_map(|event| self.agenda_event(&events, event, now, cx));
+      let lines = held
+        .into_iter()
+        .filter_map(|event| self.agenda_event(&events, event, day, now, cx));
       list = list.child(
         h_flex()
           .id(("agenda", index))
