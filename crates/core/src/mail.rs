@@ -32,7 +32,7 @@ use wreq::cookie::Jar;
 use wreq::header::HeaderValue;
 
 use crate::browser::{self, Kind};
-use crate::http::{ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
+use crate::http::{Landing, ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
 use crate::model::{
   MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailForward, MailLabel, MailMessage, MailReply,
   MailSignature, MailThread, Mailbox, Micros,
@@ -766,10 +766,15 @@ impl Session {
       .timeout(Duration::from_secs(45))
       .pool_idle_timeout(Duration::from_secs(60))
       .build()?;
-    // Every mail call waits for the session while it opens: a page that does not come fails in `READ_TIMEOUT`.
-    let (landed, page) = open_page(&http, PAGE, "mail.google.com", Some(READ_TIMEOUT))
+    // Every mail call waits for the session while it opens: the page, with Google's hand-back and its redirects, comes
+    // in `READ_TIMEOUT` all told, or the open fails.
+    let landing = tokio::time::timeout(READ_TIMEOUT, open_page(&http, PAGE, "mail.google.com"))
       .await
+      .map_err(|_| late(READ_TIMEOUT))?
       .map_err(|error| too_slow(error, READ_TIMEOUT))?;
+    let Landing::Page { landed, text: page } = landing else {
+      bail!("Gmail did not open");
+    };
     if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
@@ -1139,10 +1144,15 @@ fn original_url(id_key: &str, message: &str) -> Result<String> {
 /// A request that failed: one that ran out of time says how long it waited, safe to show.
 fn too_slow(error: wreq::Error, limit: Duration) -> anyhow::Error {
   if error.is_timeout() {
-    anyhow!("Gmail did not answer in {} s", limit.as_secs())
+    late(limit)
   } else {
     anyhow::Error::new(error).context("Gmail did not answer")
   }
+}
+
+/// Gmail gave no answer in `limit`.
+fn late(limit: Duration) -> anyhow::Error {
+  anyhow!("Gmail did not answer in {} s", limit.as_secs())
 }
 
 /// What a session takes from the Gmail page.

@@ -102,6 +102,15 @@ jobs:
       - name: Install protoc
         run: choco install protoc --no-progress -y
 
+      # BoringSSL (wreq) builds its x64 assembly with NASM. Chocolatey's package does not put it on the PATH.
+      - name: Install NASM
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Check NASM
+        run: nasm -v
+
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -113,3 +122,31 @@ jobs:
         env:
           TZ: UTC
         run: cargo nextest run --workspace --no-tests=pass
+
+  # The release's Windows Arm64 build (publish.yml, scripts/package-windows.ps1), proved here before a tag: BoringSSL
+  # (wreq) builds without assembly there through scripts/boringssl-windows-arm64.cmake, and ring and BoringSSL's
+  # bindings take clang and libclang from the image's LLVM.
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ci-windows-arm64
+
+      - name: Install protoc
+        run: choco install protoc --no-progress -y
+
+      - name: Check clang and CMake
+        run: |
+          clang --version
+          cmake --version
+
+      - name: Build
+        run: |
+          $env:CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = (Resolve-Path scripts/boringssl-windows-arm64.cmake).Path.Replace('\', '/')
+          cargo build --locked -p working

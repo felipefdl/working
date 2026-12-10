@@ -241,12 +241,20 @@ jobs:
         run: choco install protoc --no-progress -y
 
       # ring compiles C with clang on arm64, and BoringSSL (wreq) builds with CMake and generates its bindings with
-      # libclang on both; the images put LLVM's and CMake's bin folders on PATH. BoringSSL builds without assembly on
-      # Windows, so it needs no NASM.
-      - name: Check clang and CMake
+      # libclang on both; the images put LLVM's and CMake's bin folders on PATH. On x64 BoringSSL builds its assembly
+      # with NASM, which Chocolatey's package does not put on the PATH; on arm64 it builds without assembly
+      # (scripts/package-windows.ps1 gives it scripts/boringssl-windows-arm64.cmake).
+      - name: Install NASM
+        if: matrix.arch == 'x64'
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Check clang, CMake, and NASM
         run: |
           clang --version
           cmake --version
+          if ('${{ matrix.arch }}' -eq 'x64') { nasm -v }
 
       - name: Cache cargo-packager
         id: cache-packager

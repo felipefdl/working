@@ -18,7 +18,8 @@ use prost::Message;
 use regex::Regex;
 use serde::Deserialize;
 use wreq::cookie::{CookieStore, Cookies, Jar};
-use wreq::header::HeaderValue;
+use wreq::header::{self, HeaderValue};
+use wreq::redirect::Policy;
 use wreq::{Method, StatusCode, Uri, Version};
 
 use crate::browser::{self, Kind};
@@ -182,48 +183,125 @@ pub(crate) fn asks_sign_in(url: &Uri) -> bool {
 }
 
 const ACCOUNTS: &str = "https://accounts.google.com";
+/// The redirects followed back to the service after the hand-back form, as many as a browser follows.
+const HAND_BACK_REDIRECTS: usize = 10;
 
-/// Loads a service's page (`page`, on the host `service`) as the user opening it in a tab: where the load ended and
-/// the page's text.
+/// Where opening a service's page ended.
+pub(crate) enum Landing {
+  /// The page the load ended on, and its text: the service's own, a sign-in page, or any other.
+  Page { landed: Uri, text: String },
+  /// Google answered with a page that hands the session back to the service, and the hand-back did not end on a
+  /// page: the page was not one this reads, or its redirects went where a browser would post the session's form
+  /// again or did not end. The session was not refused: the service did not open.
+  NotOpened,
+}
+
+/// Loads a service's page (`page`, on the host `service`) as the user opening it in a tab.
 ///
 /// A session that goes back to the service through Google's accounts comes to Safari as a page whose script posts a
 /// form to the service's `/accounts/SetOSID`, rather than as a redirect there. That page is passed as Safari passes it,
-/// once: its form is posted, and the answer the redirects end on is the load's. Any other page, a sign-in included, is
-/// the load's answer as it came.
-pub(crate) async fn open_page(
-  client: &wreq::Client,
-  page: &str,
-  service: &str,
-  timeout: Option<Duration>,
-) -> wreq::Result<(Uri, String)> {
-  let send = |request: wreq::RequestBuilder| match timeout {
-    Some(limit) => request.timeout(limit).send(),
-    None => request.send(),
-  };
-  let response = send(browser::get(client, Kind::Page, page)).await?;
+/// once: its form is posted, and the redirects back are followed here, each a new `GET` of the tab without the form's
+/// `origin` and body headers, its `sec-fetch-site` the whole chain's. Any other page, a sign-in included, is the load's
+/// answer as it came. The caller bounds the whole load in time.
+pub(crate) async fn open_page(client: &wreq::Client, page: &str, service: &str) -> wreq::Result<Landing> {
+  let response = browser::get(client, Kind::Page, page).send().await?;
   let landed = response.uri().clone();
   let text = response.text().await?;
-  if landed.host() != ACCOUNTS.strip_prefix("https://") {
-    return Ok((landed, text));
-  }
-  let Some(form) = set_osid_form(&text, service) else {
-    return Ok((landed, text));
+  let form = match hand_back(&landed, &text, service) {
+    HandBack::None => return Ok(Landing::Page { landed, text }),
+    HandBack::NotUnderstood => {
+      let lower = text.to_ascii_lowercase();
+      tracing::warn!(
+        "{service}: Google's page that hands the session back could not be read ({} forms, {} fields)",
+        lower.matches("<form").count(),
+        lower.matches("<input").count(),
+      );
+      return Ok(Landing::NotOpened);
+    },
+    HandBack::Post(form) => form,
   };
   let body = url::form_urlencoded::Serializer::new(String::new())
     .extend_pairs(&form.fields)
     .finish();
-  let request = browser::post(client, Kind::Form(ACCOUNTS), &form.action)
-    .header("content-type", "application/x-www-form-urlencoded")
-    .header("origin", ACCOUNTS)
-    .header("referer", format!("{ACCOUNTS}/"))
-    .body(body);
-  let response = send(request).await?;
-  let landed = response.uri().clone();
-  Ok((landed, response.text().await?))
+  let referrer = format!("{ACCOUNTS}/");
+  let mut response = browser::post(client, Kind::Form(ACCOUNTS), &form.action)
+    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    .header(header::ORIGIN, ACCOUNTS)
+    .header(header::REFERER, &referrer)
+    .redirect(Policy::none())
+    .body(body)
+    .send()
+    .await?;
+  let mut site = browser::site(ACCOUNTS, &form.action);
+  let mut redirects = 0;
+  loop {
+    let status = response.status();
+    if !status.is_redirection() {
+      let landed = response.uri().clone();
+      return Ok(Landing::Page { landed, text: response.text().await? });
+    }
+    if redirects == HAND_BACK_REDIRECTS {
+      tracing::warn!("{service}: the hand-back's redirects did not end");
+      return Ok(Landing::NotOpened);
+    }
+    redirects += 1;
+    // Only a redirect that turns the post into a `GET` is followed: a 307 or 308 would post the session's form again,
+    // wherever it points.
+    let next = [StatusCode::MOVED_PERMANENTLY, StatusCode::FOUND, StatusCode::SEE_OTHER]
+      .contains(&status)
+      .then(|| redirect_target(&response))
+      .flatten();
+    let Some(next) = next else {
+      tracing::warn!("{service}: the hand-back's redirect ({status}) was not followed");
+      return Ok(Landing::NotOpened);
+    };
+    site = site.max(browser::site(ACCOUNTS, &next));
+    response = browser::redirected(client, Kind::Form(ACCOUNTS), site, &next)
+      .header(header::REFERER, &referrer)
+      .redirect(Policy::none())
+      .send()
+      .await?;
+  }
+}
+
+/// Where a redirect answer sends the tab, when it is an HTTPS address.
+fn redirect_target(response: &wreq::Response) -> Option<String> {
+  let location = response.headers().get(header::LOCATION)?.to_str().ok()?;
+  let next = url::Url::parse(&response.uri().to_string()).ok()?.join(location).ok()?;
+  (next.scheme() == "https").then(|| next.into())
+}
+
+/// What Google's answer to a service's page load asks of the browser.
+#[derive(Debug, PartialEq, Eq)]
+enum HandBack {
+  /// Nothing: the answer is the load's (the service's page, a sign-in page, or any other).
+  None,
+  /// Post this form, which hands the session back to the service.
+  Post(SetOsidForm),
+  /// The answer is a page of Google's accounts that hands the session back, but not as `set_osid_form` reads it.
+  NotUnderstood,
+}
+
+/// What the page `page`, where a load of the service at the host `service` landed (`landed`), asks of the browser.
+#[expect(clippy::expect_used, reason = "a fixed pattern")]
+fn hand_back(landed: &Uri, page: &str, service: &str) -> HandBack {
+  static HANDS_BACK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)<form\b[^>]*/accounts/setosid|\bname\s*=\s*["']?osidt\b"#).expect("valid"));
+  if landed.host() != ACCOUNTS.strip_prefix("https://") {
+    return HandBack::None;
+  }
+  if let Some(form) = set_osid_form(page, service) {
+    return HandBack::Post(form);
+  }
+  if HANDS_BACK.is_match(page) {
+    HandBack::NotUnderstood
+  } else {
+    HandBack::None
+  }
 }
 
 /// The form of Google's page that hands a session back to a service.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct SetOsidForm {
   /// `https://<service>/accounts/SetOSID`, as the form names it.
   action: String,
@@ -231,8 +309,21 @@ struct SetOsidForm {
   fields: Vec<(String, String)>,
 }
 
+/// The action and the fields' names: the values are session material.
+impl std::fmt::Debug for SetOsidForm {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let names: Vec<&str> = self.fields.iter().map(|(name, _)| name.as_str()).collect();
+    formatter
+      .debug_struct("SetOsidForm")
+      .field("action", &self.action)
+      .field("fields", &names)
+      .finish_non_exhaustive()
+  }
+}
+
 /// The page's form when the page is exactly the one that hands the session back to `service`: one form, posted to
-/// `https://<service>/accounts/SetOSID`, carrying an `osidt` field. `None` for any other page.
+/// `https://<service>/accounts/SetOSID`, carrying an `osidt` field. `None` for any other page. The fields are the
+/// ones a script's `submit()` sends: no button, no disabled field.
 #[expect(clippy::expect_used, reason = "fixed patterns")]
 fn set_osid_form(page: &str, service: &str) -> Option<SetOsidForm> {
   static FORM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<form\b([^>]*)>(.*?)</form>").expect("valid"));
@@ -256,9 +347,10 @@ fn set_osid_form(page: &str, service: &str) -> Option<SetOsidForm> {
     let input = attributes(input.get(1)?.as_str());
     let kind = input.get("type").map_or("text", String::as_str);
     // A script's `submit()` sends no button.
-    if ["submit", "button", "image", "reset"]
-      .iter()
-      .any(|button| kind.eq_ignore_ascii_case(button))
+    if input.contains_key("disabled")
+      || ["submit", "button", "image", "reset"]
+        .iter()
+        .any(|button| kind.eq_ignore_ascii_case(button))
     {
       continue;
     }
@@ -273,20 +365,26 @@ fn set_osid_form(page: &str, service: &str) -> Option<SetOsidForm> {
     .then_some(SetOsidForm { action, fields })
 }
 
-/// A tag's double-quoted attributes by lowercase name, their values with character references decoded.
+/// A tag's attributes by lowercase name, as HTML reads them: double-quoted, single-quoted, unquoted, or bare (an
+/// empty value), the first of a repeated name kept, values with character references decoded.
 #[expect(clippy::expect_used, reason = "a fixed pattern")]
 fn attributes(tag: &str) -> std::collections::HashMap<String, String> {
-  static ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"([A-Za-z][A-Za-z0-9_-]*)\s*=\s*"([^"]*)""#).expect("valid"));
-  ATTRIBUTE
-    .captures_iter(tag)
-    .filter_map(|attribute| {
-      Some((
-        attribute.get(1)?.as_str().to_ascii_lowercase(),
-        unescape(attribute.get(2)?.as_str()),
-      ))
-    })
-    .collect()
+  static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|\s)([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#).expect("valid")
+  });
+  let mut found = std::collections::HashMap::new();
+  for attribute in ATTRIBUTE.captures_iter(tag) {
+    let Some(name) = attribute.get(1) else {
+      continue;
+    };
+    let value = attribute
+      .get(2)
+      .or_else(|| attribute.get(3))
+      .or_else(|| attribute.get(4))
+      .map_or_else(String::new, |value| unescape(value.as_str()));
+    found.entry(name.as_str().to_ascii_lowercase()).or_insert(value);
+  }
+  found
 }
 
 /// `text` with HTML's character references (`&amp;`, `&#61;`, `&#x3d;`, and the like) decoded; an unknown one stays.
@@ -297,20 +395,13 @@ fn unescape(text: &str) -> String {
     out.push_str(&rest[..start]);
     rest = &rest[start..];
     let decoded = rest.find(';').and_then(|end| {
-      let reference = &rest[1..end];
-      let character = match reference {
+      let character = match &rest[1..end] {
         "amp" => Some('&'),
         "lt" => Some('<'),
         "gt" => Some('>'),
         "quot" => Some('"'),
         "apos" => Some('\''),
-        _ => reference
-          .strip_prefix("#x")
-          .or_else(|| reference.strip_prefix("#X"))
-          .map(|hex| u32::from_str_radix(hex, 16))
-          .or_else(|| reference.strip_prefix('#').map(str::parse::<u32>))
-          .and_then(Result::ok)
-          .and_then(char::from_u32),
+        reference => numeric_reference(reference),
       }?;
       Some((character, end))
     });
@@ -324,6 +415,23 @@ fn unescape(text: &str) -> String {
   }
   out.push_str(rest);
   out
+}
+
+/// The character of a numeric reference (`#61`, `#x3d`) without its `&` and `;`. One that names no character (zero, a
+/// surrogate, or past U+10FFFF) reads as U+FFFD, as HTML reads it.
+fn numeric_reference(reference: &str) -> Option<char> {
+  let number = reference.strip_prefix('#')?;
+  let (digits, radix) = number.strip_prefix(['x', 'X']).map_or((number, 10), |hex| (hex, 16));
+  if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+    return None;
+  }
+  Some(
+    u32::from_str_radix(digits, radix)
+      .ok()
+      .filter(|&code| code != 0)
+      .and_then(char::from_u32)
+      .unwrap_or(char::REPLACEMENT_CHARACTER),
+  )
 }
 
 /// Adds a line to `session.log`, beside the session file at `cookie_path`: when `who` refused the session, and how
@@ -899,7 +1007,7 @@ mod tests {
   use wreq::cookie::{CookieStore, Cookies};
   use wreq::header::HeaderValue;
 
-  use super::{SessionJar, SetOsidForm, asks_sign_in, set_cookie, set_osid_form, unescape};
+  use super::{HandBack, SessionJar, SetOsidForm, asks_sign_in, attributes, hand_back, set_cookie, unescape};
 
   /// The `Cookie` header the jar sends to `url` over HTTP/1.1, when it sends one.
   fn sent(jar: &dyn CookieStore, url: &str) -> Option<String> {
@@ -909,56 +1017,118 @@ mod tests {
     }
   }
 
-  /// Google's hand-back page as Safari gets it, with made-up values.
-  const HAND_BACK: &str = r#"<!DOCTYPE html><html><head><title>Redirecting</title></head><body>
-<form id="f" method="POST" action="https://mail.google.com/accounts/SetOSID?authuser=0&amp;service=mail">
+  /// Google's hand-back page with the shape Safari gets (its tags, attributes, and fields, as read live), with
+  /// made-up values.
+  const HAND_BACK: &str = r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redirecting</title>
+<script nonce="made-up">var started = Date.now();</script></head><body>
+<form jsname="made-up" action="https://mail.google.com/accounts/SetOSID?authuser=0&amp;service=mail" method="POST" id="hiddenpost">
 <input type="hidden" name="authuser" value="0">
 <input type="hidden" name="continue" value="https://mail.google.com/mail/u/0/?a=1&amp;b=2">
 <input type="hidden" name="osidt" value="made-up&#61;token&#x2B;1">
-<noscript><input type="submit" name="nojssubmit" value="Continue"></noscript>
-</form><script>document.getElementById("f").submit();</script></body></html>"#;
+<noscript><input type="submit" name="nojssubmit" id="nojssubmit" value="Continue"></noscript>
+</form><script nonce="made-up">document.getElementById('hiddenpost').submit();</script></body></html>"#;
 
-  #[test]
-  fn the_hand_back_form_is_read_for_its_own_service() {
-    let form = set_osid_form(HAND_BACK, "mail.google.com").expect("the form");
-    assert_eq!(
-      form,
-      SetOsidForm {
-        action: "https://mail.google.com/accounts/SetOSID?authuser=0&service=mail".into(),
-        fields: vec![
-          ("authuser".into(), "0".into()),
-          ("continue".into(), "https://mail.google.com/mail/u/0/?a=1&b=2".into()),
-          ("osidt".into(), "made-up=token+1".into()),
-        ],
-      }
-    );
+  /// The page's form, as `hand_back` reads it at an address of Google's accounts.
+  fn at_accounts(page: &str, service: &str) -> HandBack {
+    let landed = "https://accounts.google.com/ServiceLogin?service=mail&passive=1209600&osid=1"
+      .parse()
+      .expect("url");
+    hand_back(&landed, page, service)
+  }
+
+  fn mail_form(osidt: &str) -> SetOsidForm {
+    SetOsidForm {
+      action: "https://mail.google.com/accounts/SetOSID?authuser=0&service=mail".into(),
+      fields: vec![
+        ("authuser".into(), "0".into()),
+        ("continue".into(), "https://mail.google.com/mail/u/0/?a=1&b=2".into()),
+        ("osidt".into(), osidt.into()),
+      ],
+    }
   }
 
   #[test]
-  fn any_other_page_is_no_hand_back() {
-    // Another service's form is never posted for this one.
-    assert_eq!(set_osid_form(HAND_BACK, "calendar.google.com"), None);
-    let elsewhere = HAND_BACK.replace("https://mail.google.com/accounts", "https://mail.example.com/accounts");
-    assert_eq!(set_osid_form(&elsewhere, "mail.google.com"), None);
-    let plain = HAND_BACK.replace("https://mail.google.com/accounts", "http://mail.google.com/accounts");
-    assert_eq!(set_osid_form(&plain, "mail.google.com"), None);
+  fn the_hand_back_form_is_posted_for_its_own_service() {
+    assert_eq!(
+      at_accounts(HAND_BACK, "mail.google.com"),
+      HandBack::Post(mail_form("made-up=token+1"))
+    );
+    // As HTML reads them: single quotes, the first of a repeated attribute, no disabled field.
+    let quoted = HAND_BACK
+      .replace(r#"method="POST""#, r#"method='POST' action="https://elsewhere.example.com/""#)
+      .replace(
+        r#"name="osidt" value="made-up&#61;token&#x2B;1""#,
+        "name='osidt' value='made-up'",
+      )
+      .replace("</form>", r#"<input type="hidden" name="extra" value="1" disabled></form>"#);
+    assert_eq!(at_accounts(&quoted, "mail.google.com"), HandBack::Post(mail_form("made-up")));
+  }
+
+  #[test]
+  fn a_hand_back_this_cannot_take_is_not_posted_and_not_a_refusal() {
+    let not_taken = [
+      // Another service's form is never posted for this one.
+      HAND_BACK.to_string(),
+      HAND_BACK.replace("https://mail.google.com/accounts", "https://mail.example.com/accounts"),
+      HAND_BACK.replace("https://mail.google.com/accounts", "http://mail.google.com/accounts"),
+      HAND_BACK.replace("POST", "GET"),
+      HAND_BACK.replace(r#"name="osidt""#, r#"name="other""#),
+      HAND_BACK.replace("</body>", r#"<form method="POST" action="/x"></form></body>"#),
+    ];
+    for (index, page) in not_taken.iter().enumerate() {
+      let service = if index == 0 {
+        "calendar.google.com"
+      } else {
+        "mail.google.com"
+      };
+      assert_eq!(at_accounts(page, service), HandBack::NotUnderstood, "page {index}");
+    }
     let other_path = HAND_BACK.replace("/accounts/SetOSID", "/accounts/Other");
-    assert_eq!(set_osid_form(&other_path, "mail.google.com"), None);
-    assert_eq!(set_osid_form(&HAND_BACK.replace("POST", "GET"), "mail.google.com"), None);
-    assert_eq!(set_osid_form(&HAND_BACK.replace("osidt", "other"), "mail.google.com"), None);
-    let two = HAND_BACK.replace("</body>", "<form method=\"POST\" action=\"/x\"></form></body>");
-    assert_eq!(set_osid_form(&two, "mail.google.com"), None);
-    // A sign-in page.
+    assert_eq!(at_accounts(&other_path, "mail.google.com"), HandBack::NotUnderstood);
+  }
+
+  #[test]
+  fn any_other_page_is_the_loads_answer() {
+    // A sign-in page: the caller's `asks_sign_in` refuses the session.
     let sign_in = r#"<form method="POST" action="https://accounts.google.com/v3/signin/identifier">
 <input type="email" name="identifier" value=""></form>"#;
-    assert_eq!(set_osid_form(sign_in, "mail.google.com"), None);
+    assert_eq!(at_accounts(sign_in, "mail.google.com"), HandBack::None);
+    assert_eq!(
+      at_accounts("<p>This service is not available.</p>", "mail.google.com"),
+      HandBack::None
+    );
+    // The service's own page is the answer, whatever it holds.
+    let service = "https://mail.google.com/mail/u/0/".parse().expect("url");
+    assert_eq!(hand_back(&service, HAND_BACK, "mail.google.com"), HandBack::None);
+  }
+
+  #[test]
+  fn the_form_shows_no_value_when_printed() {
+    let printed = format!("{:?}", mail_form("made-up-secret"));
+    assert!(printed.contains("osidt"));
+    assert!(!printed.contains("made-up-secret"));
+    assert!(!printed.contains("mail/u/0"));
+  }
+
+  #[test]
+  fn attributes_read_as_html_reads_them() {
+    let read = attributes(r#" Name="a" value='b&amp;c' NAME="later" checked id=plain data-x="1""#);
+    assert_eq!(read["name"], "a");
+    assert_eq!(read["value"], "b&c");
+    assert_eq!(read["checked"], "");
+    assert_eq!(read["id"], "plain");
+    // A name inside another attribute's value is not an attribute.
+    assert!(!attributes(r#" title="x action=y""#).contains_key("action"));
+    assert!(!read.contains_key("x"));
   }
 
   #[test]
   fn character_references_decode() {
     assert_eq!(unescape("a&amp;b&lt;&gt;&quot;&apos;&#61;&#x3D;&#X3d;"), "a&b<>\"'===");
     // Unknown or unfinished references stay as written.
-    assert_eq!(unescape("&nbsp;&bogus &#xZZ; &"), "&nbsp;&bogus &#xZZ; &");
+    assert_eq!(unescape("&nbsp;&bogus &#xZZ; &# ; &"), "&nbsp;&bogus &#xZZ; &# ; &");
+    // A reference to no character reads as U+FFFD, never as NUL.
+    assert_eq!(unescape("&#0;&#x0;&#xD800;&#1114112;&#99999999999;"), "\u{FFFD}".repeat(5));
   }
 
   #[test]

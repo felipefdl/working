@@ -119,7 +119,7 @@ What an agent sends is real: a chat message or an email reaches its recipients a
 
 ## Build from source
 
-You need Rust 1.100.0 or newer, `protoc`, CMake, libclang, and [just](https://github.com/casey/just). Each system's packages are listed under [build prerequisites](docs/platforms.md#build-prerequisites).
+You need Rust 1.100.0 or newer, `protoc`, CMake, libclang (and NASM on Windows x64), and [just](https://github.com/casey/just). Each system's packages are listed under [build prerequisites](docs/platforms.md#build-prerequisites).
 
 ```bash
 git clone https://github.com/felipefdl/working.git

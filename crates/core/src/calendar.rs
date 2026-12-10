@@ -26,7 +26,7 @@ use wreq::cookie::Jar;
 use wreq::{Method, StatusCode};
 
 use crate::browser::{self, Kind};
-use crate::http::{ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
+use crate::http::{Landing, ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
 use crate::model::{
   Calendar, CalendarAccess, CalendarEvent, EditScope, EventDraft, EventKind, Guest, Micros, Reminder, Repeat, Rsvp,
   Visibility,
@@ -250,9 +250,12 @@ impl Session {
       .connect_timeout(Duration::from_secs(15))
       .timeout(Duration::from_secs(45))
       .build()?;
-    let (landed, page) = open_page(&http, PAGE, "calendar.google.com", None)
+    let landing = open_page(&http, PAGE, "calendar.google.com")
       .await
       .context("Google Calendar did not answer")?;
+    let Landing::Page { landed, text: page } = landing else {
+      bail!("Google Calendar did not open");
+    };
     if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
