@@ -21,11 +21,12 @@ use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Timestamp, ZonedDateTime};
 use regex::Regex;
-use reqwest::Method;
-use reqwest::cookie::Jar;
 use serde_json::{Map, Value, json};
+use wreq::cookie::Jar;
+use wreq::{Method, StatusCode};
 
-use crate::http::{ServiceSession, SessionCookie, USER_AGENT, asks_sign_in, read_cookies};
+use crate::browser::{self, Kind};
+use crate::http::{ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
 use crate::model::{
   Calendar, CalendarAccess, CalendarEvent, EditScope, EventDraft, EventKind, Guest, Micros, Reminder, Repeat, Rsvp,
   Visibility,
@@ -229,7 +230,7 @@ impl Client {
 }
 
 struct Session {
-  http: reqwest::Client,
+  http: wreq::Client,
   key: String,
   /// The session's SAPISID cookies, by the label of their hash in the authorization header.
   apisids: Vec<(&'static str, String)>,
@@ -244,19 +245,18 @@ impl Session {
     if apisids.is_empty() {
       bail!("the Google session has no SAPISID cookie; sign in again");
     }
-    let http = reqwest::Client::builder()
-      .user_agent(USER_AGENT)
+    let http = browser::client()
       .cookie_provider(Arc::new(jar(&cookies)))
       .connect_timeout(Duration::from_secs(15))
       .timeout(Duration::from_secs(45))
       .build()?;
-    let response = http.get(PAGE).send().await.context("Google Calendar did not answer")?;
-    if asks_sign_in(response.url()) {
+    let (landed, page) = open_page(&http, PAGE, "calendar.google.com", None)
+      .await
+      .context("Google Calendar did not answer")?;
+    if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
-    let host = response.url().host_str().unwrap_or_default().to_string();
-    let page = response.text().await?;
-    if host != "calendar.google.com" {
+    if landed.host() != Some("calendar.google.com") {
       bail!("Google Calendar did not open");
     }
     let mut session = Self {
@@ -292,9 +292,7 @@ impl Session {
   }
 
   async fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Result<Value> {
-    let mut request = self
-      .http
-      .request(method, format!("{API}/{path}"))
+    let mut request = browser::request(&self.http, method, Kind::Fetch(ORIGIN), &format!("{API}/{path}"))
       .query(&[("key", self.key.as_str())])
       .query(query)
       .header("authorization", self.authorization())
@@ -307,7 +305,7 @@ impl Session {
     let response = request.send().await?;
     let status = response.status();
     let text = response.text().await?;
-    if status == reqwest::StatusCode::UNAUTHORIZED {
+    if status == StatusCode::UNAUTHORIZED {
       return Err(Refused.into());
     }
     if !status.is_success() {
@@ -585,7 +583,7 @@ fn jar(cookies: &[SessionCookie]) -> Jar {
     if host != "google.com" && !host.ends_with(".google.com") {
       continue;
     }
-    let Ok(url) = format!("https://{host}/").parse::<reqwest::Url>() else {
+    let Ok(url) = format!("https://{host}/").parse::<wreq::Uri>() else {
       continue;
     };
     // `__Host-` cookies and those of one host carry no Domain attribute.
@@ -594,7 +592,7 @@ fn jar(cookies: &[SessionCookie]) -> Jar {
     } else {
       format!("{}={}; Domain={host}; Path={}; Secure", cookie.name, cookie.value, cookie.path)
     };
-    jar.add_cookie_str(&line, &url);
+    jar.add(line.as_str(), &url);
   }
   jar
 }

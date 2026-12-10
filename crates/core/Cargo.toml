@@ -11,6 +11,7 @@ axum.workspace = true
 base64.workspace = true
 dirs.workspace = true
 flume.workspace = true
+http-body-util.workspace = true
 iana-time-zone.workspace = true
 jiff.workspace = true
 linkify.workspace = true
@@ -20,13 +21,15 @@ prost.workspace = true
 pulldown-cmark.workspace = true
 rand.workspace = true
 regex.workspace = true
-reqwest.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha1_smol.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 urlencoding.workspace = true
+wreq.workspace = true
+wreq-util.workspace = true
 
 [build-dependencies]
 prost-build.workspace = true

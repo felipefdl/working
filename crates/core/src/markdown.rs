@@ -344,7 +344,7 @@ mod tests {
     );
     // A file on this computer, by address or by path, stays an image: the send uploads it as an inline image.
     let path = std::env::temp_dir().join("c.png");
-    let url = reqwest::Url::from_file_path(&path).expect("absolute");
+    let url = url::Url::from_file_path(&path).expect("absolute");
     assert_eq!(
       email_html(&format!("![by address](<{url}>) ![by path](<{}>)", path.display())),
       format!(

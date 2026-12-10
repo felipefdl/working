@@ -7,7 +7,8 @@
 # The installer and the exe are not Authenticode-signed: the project has no Windows code-signing certificate.
 #
 # Release builds check for updates only when WORKING_UPDATES=1 is set for the build, as the release workflow does.
-# Needs the MSVC Rust toolchain, clang on the PATH (ring builds C with it on arm64), and cargo-packager 0.11.8:
+# Needs the MSVC Rust toolchain, CMake, LLVM on the PATH (ring builds C with clang on arm64; BoringSSL's bindings
+# come from libclang), and cargo-packager 0.11.8:
 #   cargo install cargo-packager --version 0.11.8 --locked
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)

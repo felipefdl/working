@@ -26,10 +26,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
-use reqwest::cookie::Jar;
 use serde_json::{Value, json};
+use wreq::StatusCode;
+use wreq::cookie::Jar;
+use wreq::header::HeaderValue;
 
-use crate::http::{ServiceSession, SessionCookie, USER_AGENT, asks_sign_in, read_cookies};
+use crate::browser::{self, Kind};
+use crate::http::{ServiceSession, SessionCookie, asks_sign_in, open_page, read_cookies};
 use crate::model::{
   MailAddress, MailAttachment, MailBody, MailCompose, MailDraft, MailForward, MailLabel, MailMessage, MailReply,
   MailSignature, MailThread, Mailbox, Micros,
@@ -731,7 +734,7 @@ struct Forwarded {
 }
 
 struct Session {
-  http: reqwest::Client,
+  http: wreq::Client,
   xsrf: String,
   /// The page's id key (`ik`), which Gmail's download addresses name.
   id_key: String,
@@ -756,35 +759,26 @@ struct Session {
 impl Session {
   async fn open(signed: &ServiceSession) -> Result<Self> {
     let cookies = read_cookies(signed.cookie_path())?;
-    let http = reqwest::Client::builder()
-      .user_agent(USER_AGENT)
+    // A connection Google or the network dropped while idle is found by a ping, not by a request that hangs on it.
+    let http = browser::pinging_client(Duration::from_secs(20), Duration::from_secs(10))
       .cookie_provider(Arc::new(jar(&cookies)))
       .connect_timeout(Duration::from_secs(15))
       .timeout(Duration::from_secs(45))
-      // A connection Google or the network dropped while idle is found by a ping, not by a request that hangs on it.
-      .http2_keep_alive_interval(Duration::from_secs(20))
-      .http2_keep_alive_timeout(Duration::from_secs(10))
-      .http2_keep_alive_while_idle(true)
       .pool_idle_timeout(Duration::from_secs(60))
       .build()?;
     // Every mail call waits for the session while it opens: a page that does not come fails in `READ_TIMEOUT`.
-    let response = http
-      .get(PAGE)
-      .timeout(READ_TIMEOUT)
-      .send()
+    let (landed, page) = open_page(&http, PAGE, "mail.google.com", Some(READ_TIMEOUT))
       .await
       .map_err(|error| too_slow(error, READ_TIMEOUT))?;
-    if asks_sign_in(response.url()) {
+    if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
-    let host = response.url().host_str().unwrap_or_default().to_string();
-    let page = response.text().await?;
-    if host != "mail.google.com" {
+    if landed.host() != Some("mail.google.com") {
       bail!("Gmail did not open");
     }
     let config = PageConfig::parse(&page)?;
     let offset_ms = i64::from(jiff::ZonedDateTime::now().offset().seconds()) * 1000;
-    let btai = config.btai(USER_AGENT, offset_ms, &crate::engine::device_time_zone());
+    let btai = config.btai(browser::user_agent(), offset_ms, &crate::engine::device_time_zone());
     let id_key = config.id_key;
     Ok(Self {
       http,
@@ -1001,9 +995,7 @@ impl Session {
     } else {
       READ_TIMEOUT
     };
-    let response = self
-      .http
-      .post(format!("{SYNC}/{kind}"))
+    let response = browser::post(&self.http, Kind::Fetch(ORIGIN), &format!("{SYNC}/{kind}"))
       .timeout(limit)
       .query(&[("hl", "en"), ("c", &count.to_string()), ("rt", "r"), ("pt", "ji")])
       .header("content-type", "application/json")
@@ -1018,7 +1010,7 @@ impl Session {
       .map_err(|error| too_slow(error, limit))?;
     let status = response.status();
     let text = response.text().await.map_err(|error| too_slow(error, limit))?;
-    if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::UNAUTHORIZED {
+    if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
       return Err(Refused.into());
     }
     let answer = parse_answer(&text);
@@ -1035,8 +1027,11 @@ impl Session {
   }
 
   async fn fetch(&self, url: &str) -> Result<Vec<u8>> {
-    let response = self.http.get(url).send().await.context("Gmail did not answer")?;
-    if response.url().host_str() == Some("accounts.google.com") {
+    let response = browser::get(&self.http, Kind::Image(ORIGIN), url)
+      .send()
+      .await
+      .context("Gmail did not answer")?;
+    if response.uri().host() == Some("accounts.google.com") {
       return Err(Refused.into());
     }
     let status = response.status();
@@ -1051,11 +1046,8 @@ impl Session {
   /// Gmail's token for the file, which the email's file entry carries (`FILE_TOKEN`).
   async fn upload(&self, message: &str, to: &[MailAddress], name: &str, mime: &str, bytes: Vec<u8>) -> Result<String> {
     let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
-    let file_name =
-      reqwest::header::HeaderValue::from_bytes(name.as_bytes()).context("the file's name cannot be sent")?;
-    let started = self
-      .http
-      .post(UPLOAD)
+    let file_name = HeaderValue::from_bytes(name.as_bytes()).context("the file's name cannot be sent")?;
+    let started = browser::post(&self.http, Kind::Fetch(ORIGIN), UPLOAD)
       .timeout(WRITE_TIMEOUT)
       .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
       .header("x-goog-upload-protocol", "resumable")
@@ -1070,8 +1062,7 @@ impl Session {
       .send()
       .await
       .map_err(|error| too_slow(error, WRITE_TIMEOUT))?;
-    if started.url().host_str() == Some("accounts.google.com") || started.status() == reqwest::StatusCode::UNAUTHORIZED
-    {
+    if started.uri().host() == Some("accounts.google.com") || started.status() == StatusCode::UNAUTHORIZED {
       return Err(Refused.into());
     }
     if !started.status().is_success() {
@@ -1083,9 +1074,7 @@ impl Session {
       .and_then(|url| url.to_str().ok())
       .context("Gmail gave no address to upload the file to")?
       .to_string();
-    let sent = self
-      .http
-      .post(url)
+    let sent = browser::post(&self.http, Kind::Fetch(ORIGIN), &url)
       .timeout(UPLOAD_TIMEOUT)
       .header("content-type", mime)
       .header("x-goog-upload-command", "upload, finalize")
@@ -1144,11 +1133,11 @@ fn original_url(id_key: &str, message: &str) -> Result<String> {
     ("disp", "comp"),
     ("safe", "1"),
   ];
-  Ok(reqwest::Url::parse_with_params(PAGE, params)?.into())
+  Ok(url::Url::parse_with_params(PAGE, params)?.into())
 }
 
 /// A request that failed: one that ran out of time says how long it waited, safe to show.
-fn too_slow(error: reqwest::Error, limit: Duration) -> anyhow::Error {
+fn too_slow(error: wreq::Error, limit: Duration) -> anyhow::Error {
   if error.is_timeout() {
     anyhow!("Gmail did not answer in {} s", limit.as_secs())
   } else {
@@ -1388,7 +1377,7 @@ fn jar(cookies: &[SessionCookie]) -> Jar {
     if !shared && host != "accounts.google.com" {
       continue;
     }
-    let Ok(url) = format!("https://{host}/").parse::<reqwest::Url>() else {
+    let Ok(url) = format!("https://{host}/").parse::<wreq::Uri>() else {
       continue;
     };
     // `__Host-` cookies and those of one host carry no Domain attribute.
@@ -1397,7 +1386,7 @@ fn jar(cookies: &[SessionCookie]) -> Jar {
     } else {
       format!("{}={}; Domain={host}; Path={}; Secure", cookie.name, cookie.value, cookie.path)
     };
-    jar.add_cookie_str(&line, &url);
+    jar.add(line.as_str(), &url);
   }
   jar
 }
@@ -2120,7 +2109,7 @@ fn replace_spans(html: &str, replaced: &[(Range<usize>, String)]) -> String {
 pub(crate) fn local_image_path(address: &str) -> Option<PathBuf> {
   let address = address.trim();
   if address.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
-    return reqwest::Url::parse(address).ok()?.to_file_path().ok();
+    return url::Url::parse(address).ok()?.to_file_path().ok();
   }
   let path = Path::new(address);
   (path.is_absolute() && !address.starts_with("//")).then(|| path.to_path_buf())
@@ -2163,7 +2152,7 @@ fn forwarded_images(html: &str, files: &[Value]) -> String {
   let replaced: Vec<(Range<usize>, String)> = img_sources(html)
     .into_iter()
     .filter_map(|(span, address)| {
-      let url = reqwest::Url::parse(&address).ok()?;
+      let url = url::Url::parse(&address).ok()?;
       let cid = url.query_pairs().find_map(|(key, value)| {
         inline
           .iter()
@@ -2834,7 +2823,7 @@ impl Arrivals {
 
 /// A URL only Gmail's own cookies open: an attachment, or an image inside an email.
 pub(crate) fn is_mail_url(url: &str) -> bool {
-  reqwest::Url::parse(url).is_ok_and(|url| url.host_str() == Some("mail.google.com"))
+  url::Url::parse(url).is_ok_and(|url| url.host_str() == Some("mail.google.com"))
 }
 
 /// The bytes start like a picture, so they belong in the image cache; other attachments stay out of it.
@@ -3480,7 +3469,8 @@ mod tests {
 
   #[test]
   fn jar_keeps_google_and_accounts_cookies_only() {
-    use reqwest::cookie::CookieStore;
+    use wreq::Version;
+    use wreq::cookie::{CookieStore, Cookies};
 
     let cookie = |name: &str, domain: &str| SessionCookie {
       name: name.into(),
@@ -3493,10 +3483,9 @@ mod tests {
       cookie("LSID", "accounts.google.com"),
       cookie("COMPASS", "chat.google.com"),
     ]);
-    let header = |url: &str| {
-      jar
-        .cookies(&url.parse().expect("url"))
-        .map_or_default(|value| value.to_str().unwrap_or_default().to_string())
+    let header = |url: &str| match jar.cookies(&url.parse().expect("url"), Version::HTTP_11) {
+      Cookies::Compressed(value) => value.to_str().unwrap_or_default().to_string(),
+      _ => String::new(),
     };
     assert_eq!(header("https://mail.google.com/"), "SID=v");
     let accounts = header("https://accounts.google.com/");
@@ -4382,7 +4371,7 @@ mod tests {
   fn local_images_become_inline_images_each_file_once() {
     let chart = std::env::temp_dir().join("chart.png");
     let logo = std::env::temp_dir().join("logo.png");
-    let url = reqwest::Url::from_file_path(&chart).expect("absolute");
+    let url = url::Url::from_file_path(&chart).expect("absolute");
     let html = format!(
       "<div><img src=\"{url}\" alt=\"chart\"><IMG alt='again' SRC='{}'><img src=\"{}\">\
        <img src=\"https://example.com/web.png\"><img src=\"//example.com/web.png\"><img src=\"cid:ii_9\">\

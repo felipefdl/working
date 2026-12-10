@@ -23,10 +23,9 @@ use crate::theme::{
 };
 use crate::webview;
 
-/// Meet and Google account pages accept Safari; a Chrome UA in a `WebKit` view (macOS `WKWebView`, Linux `WebKitGTK`)
-/// is often refused. Windows' `WebView2` is Chromium and keeps its own agent.
-#[cfg(not(target_os = "windows"))]
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
+// Meet and Google account pages accept Safari; a Chrome agent in a `WebKit` view (macOS `WKWebView`, Linux
+// `WebKitGTK`) is often refused, so sign-in presents `gchat_core::user_agent`, the engine's Safari agent. Windows'
+// `WebView2` is Chromium and keeps its own agent.
 const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?continue=https://chat.google.com/&hl=en";
 
 enum Nav {
@@ -108,7 +107,7 @@ impl WelcomeView {
     webview::build(
       move |builder| {
         #[cfg(not(target_os = "windows"))]
-        let builder = builder.with_user_agent(USER_AGENT);
+        let builder = builder.with_user_agent(gchat_core::user_agent());
         builder
           .with_background_color((r, g, b, 255))
           .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("about:"))

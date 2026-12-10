@@ -42,11 +42,9 @@ use crate::theme::{
 use crate::ui::{Icon, avatar, icon, switch};
 use crate::webview;
 
-/// Meet supports Safari; the default agent of macOS's `WKWebView` has no browser name and gets the "unsupported"
-/// page. Windows' `WebView2` is Chromium and keeps its own agent. Linux has no call window: meetings open in the
-/// browser there.
-#[cfg(not(target_os = "windows"))]
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
+// Meet supports Safari; the default agent of macOS's `WKWebView` has no browser name and gets the "unsupported"
+// page, so the call window presents the engine's Safari agent (`gchat_core::user_agent`). Windows' `WebView2`
+// is Chromium and keeps its own agent. Linux has no call window: meetings open in the browser there.
 
 /// How long a closing call window stays after its page was sent away, for the blank page to come in and the old
 /// one to tell Meet it left.
@@ -309,7 +307,7 @@ impl CallView {
           builder = builder.with_initialization_script(script);
         }
         #[cfg(not(target_os = "windows"))]
-        let builder = builder.with_user_agent(USER_AGENT);
+        let builder = builder.with_user_agent(gchat_core::user_agent());
         builder
           .with_autoplay(true)
           .with_background_color((0x13, 0x13, 0x14, 255))
