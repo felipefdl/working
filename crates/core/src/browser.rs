@@ -38,6 +38,10 @@ const LANGUAGES: &str = "en-US,en;q=0.9";
 /// `sec-fetch-user`, its own `accept` and `priority` values, and its order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
+  #[cfg_attr(
+    all(target_os = "windows", not(test)),
+    expect(dead_code, reason = "Windows presents Edge; only the tests build Safari's identity there")
+  )]
   Safari,
   Chromium,
 }
