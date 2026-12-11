@@ -17,6 +17,7 @@ mod mail;
 mod markdown;
 mod markup;
 pub mod mcp;
+pub mod meet;
 pub mod model;
 mod paths;
 mod proto;

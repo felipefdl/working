@@ -9,3 +9,7 @@ color = "auto"
 xclippy = "clippy --workspace --all-targets --all-features -- -D warnings"
 xtest = "nextest run --workspace"
 xdeny = "deny check"
+
+# libvpx is linked into the binary: the app must not need it installed.
+[env]
+VPX_STATIC = "1"

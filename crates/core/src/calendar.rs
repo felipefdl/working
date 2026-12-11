@@ -560,7 +560,7 @@ fn send_updates(notify: bool) -> String {
 }
 
 /// The SAPISID cookies of `.google.com`, by the label of their hash.
-fn apisids(cookies: &[SessionCookie]) -> Vec<(&'static str, String)> {
+pub(crate) fn apisids(cookies: &[SessionCookie]) -> Vec<(&'static str, String)> {
   let find = |name: &str| {
     cookies
       .iter()
@@ -579,7 +579,7 @@ fn apisids(cookies: &[SessionCookie]) -> Vec<(&'static str, String)> {
 
 /// Every Google cookie of the session, each for the host it was issued for, so the redirects through
 /// accounts.google.com can set the calendar's own.
-fn jar(cookies: &[SessionCookie]) -> Jar {
+pub(crate) fn jar(cookies: &[SessionCookie]) -> Jar {
   let jar = Jar::default();
   for cookie in cookies {
     let host = cookie.domain.trim_start_matches('.');

@@ -1,0 +1,15 @@
+# crates/meet
+
+`gchat-meet`: the media side of a Google Meet call without Meet's page. WebRTC, Opus, and VP8/VP9 live here; the calls Meet's page makes and the frames of its data channels are `gchat_core::meet`. No GPUI types, no devices: the caller feeds the microphone and the screen in and plays and draws what comes out.
+
+## Conventions
+
+- macOS only for now: the crate is empty elsewhere (`#![cfg(target_os = "macos")]` and target-specific dependencies), where meetings open in the browser.
+- `Call::join` runs a call on its own Tokio runtime and thread. Sound is 48 kHz mono in 20 ms frames (`FRAME` samples); a decoded picture is BGRA (`Picture`); a screen to send is I420 (`Screen`). Sound and pictures go through bounded channels and are dropped when their reader is late: a call never waits for its window.
+- A person is one device on one connection (`call::Link`); a shared screen is a second device of the same person on a second connection, with a token of its own (`Room::second`). A link's sections are added in the page's order, because Meet tells a stream by its section: the voice it sends, the screen for a share, three voices to receive, and for a person one picture to receive.
+- Meet's servers never send a session description: `MediaSession::answer` writes it. A watched picture comes under its sender's own SSRC, so watching one renegotiates the connection with that SSRC in the answer (`call::watch`).
+- Meet mixes voices into three streams (SSRC 6666 and up) and names the speakers in each packet's contributing sources, with the loudness extension: that is who speaks (`call::hear`).
+- `voice::Player` is the jitter buffer: a stream starts once it holds 60 ms, a missing packet is rebuilt from the next one's error correction or guessed by the decoder, and a stream a quarter second behind skips ahead. Its counts tell what it did.
+- `picture::Assembler` puts a stream's packets back into frames; after a lost frame nothing is shown until a whole picture comes, which `call::view` asks for once a second.
+- libvpx comes from the system at build time (`brew install libvpx`) and is linked into the binary (`VPX_STATIC=1` in `.cargo/config.toml`); libopus is built from source by the `opus` crate.
+- `examples/call.rs` joins a meeting for real with the saved session and prints counts and shapes: never names, message text, or tokens.

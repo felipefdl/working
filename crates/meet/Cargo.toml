@@ -1,0 +1,25 @@
+[package]
+name = "gchat-meet"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+flume.workspace = true
+gchat-core.workspace = true
+opus.workspace = true
+rand.workspace = true
+rtc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+vpx-rs.workspace = true
+webrtc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+flume.workspace = true
+
+[lints]
+workspace = true
