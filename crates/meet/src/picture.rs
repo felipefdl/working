@@ -203,8 +203,9 @@ pub struct Encoder {
 }
 
 impl Encoder {
-  /// An encoder for pictures of one size, at 2.5 Mbit/s.
-  pub fn new(width: u32, height: u32) -> Result<Self> {
+  /// An encoder for pictures of one size: a screen at 2.5 Mbit/s, tuned for text and flat color, or a camera at
+  /// 1.2 Mbit/s.
+  pub fn new(width: u32, height: u32, screen: bool) -> Result<Self> {
     let (one, thousand) = (NonZero::new(1_u32).context("one")?, NonZero::new(1000_u32).context("thousand")?);
     let mut config = vpx_rs::EncoderConfig::<u8>::new(
       vpx_rs::enc::CodecId::VP8,
@@ -212,13 +213,15 @@ impl Encoder {
       height,
       // Times are in milliseconds.
       vpx_rs::Timebase { num: one, den: thousand },
-      vpx_rs::RateControl::ConstantBitRate(2500),
+      vpx_rs::RateControl::ConstantBitRate(if screen { 2500 } else { 1200 }),
     )?;
     config.lag_in_frames = 0;
     config.threads = 4;
     let mut inner = vpx_rs::Encoder::new(config)?;
     inner.codec_control_set(EncoderControlSet::CpuUsed(8))?;
-    inner.codec_control_set(EncoderControlSet::Vp8ScreenContentMode(Vp8ScreenContentMode::On))?;
+    if screen {
+      inner.codec_control_set(EncoderControlSet::Vp8ScreenContentMode(Vp8ScreenContentMode::On))?;
+    }
     Ok(Self { inner, size: (width, height) })
   }
 
@@ -277,7 +280,7 @@ mod tests {
 
   #[test]
   fn a_screen_survives_the_trip() {
-    let mut encoder = Encoder::new(320, 240).unwrap();
+    let mut encoder = Encoder::new(320, 240, true).unwrap();
     let mut assembler = Assembler::default();
     let mut decoder = Decoder::default();
     let frames = encoder.encode(&screen(320, 240, 200), 0, 100, true).unwrap();
@@ -312,7 +315,7 @@ mod tests {
 
   #[test]
   fn a_frame_with_a_packet_missing_is_lost() {
-    let mut encoder = Encoder::new(320, 240).unwrap();
+    let mut encoder = Encoder::new(320, 240, true).unwrap();
     let mut assembler = Assembler::default();
     let first = packets(encoder.encode(&screen(320, 240, 90), 0, 100, true).unwrap().first().unwrap());
     for (index, payload) in first.iter().enumerate().skip(1) {

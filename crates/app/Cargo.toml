@@ -29,6 +29,7 @@ tracing-subscriber.workspace = true
 gchat-meet.workspace = true
 objc2.workspace = true
 objc2-audio-toolbox.workspace = true
+objc2-av-foundation.workspace = true
 objc2-core-audio.workspace = true
 objc2-core-audio-types.workspace = true
 objc2-core-foundation.workspace = true

@@ -34,6 +34,7 @@ use crate::theme::{
 use crate::ui::{Icon, icon, switch};
 
 #[cfg(target_os = "macos")]
+pub const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
 #[cfg(target_os = "macos")]
 const MICROPHONE_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 #[cfg(target_os = "macos")]
@@ -179,6 +180,7 @@ impl Access {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Allowed {
+  camera: Status,
   microphone: Status,
   notifications: Option<Status>,
 }
@@ -451,6 +453,7 @@ impl SettingsView {
   #[cfg(target_os = "macos")]
   fn read_allowed() -> Allowed {
     Allowed {
+      camera: permissions::camera(),
       microphone: permissions::microphone(),
       notifications: None,
     }
@@ -1544,16 +1547,27 @@ impl SettingsView {
 
   #[cfg(target_os = "macos")]
   fn permissions(&self) -> Div {
-    let Allowed { microphone, notifications } = self.allowed;
+    let Allowed { camera, microphone, notifications } = self.allowed;
     Self::group(
       "macOS permissions",
       Self::card()
+        .child(Self::permission(
+          "camera",
+          "Camera",
+          "Your video in calls.",
+          Some(camera),
+          true,
+          move |cx: &mut App| match camera {
+            Status::NotAsked => permissions::request_camera(),
+            _ => cx.open_url(CAMERA_PANE),
+          },
+        ))
         .child(Self::permission(
           "microphone",
           "Microphone",
           "Your voice in calls.",
           Some(microphone),
-          true,
+          false,
           move |cx: &mut App| match microphone {
             Status::NotAsked => permissions::request_microphone(),
             _ => cx.open_url(MICROPHONE_PANE),
@@ -1917,7 +1931,7 @@ impl SettingsView {
         // Only macOS has a call window, and so a call to act in.
         if cfg!(target_os = "macos") {
           "Agents make new meetings, list your events with a Meet link in the next 7 days, and act in the call you \
-           are in: mute, raise your hand, write in its chat, let people in, and leave."
+           are in: mute, turn the camera on or off, raise your hand, write in its chat, let people in, and leave."
         } else {
           "Agents make new meetings and list your events with a Meet link in the next 7 days."
         }

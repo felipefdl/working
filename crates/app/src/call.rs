@@ -5,8 +5,7 @@
 //! and the speaker (`call_audio.rs`), the screen picker (`screen.rs`), and what is drawn, from what the call
 //! tells: the people and who speaks, the screen someone shares, the chat, and the controls.
 //!
-//! The user's own camera is not sent. A button in the top bar moves the meeting to the default browser for
-//! that, and a meeting that cannot be joined here goes there by itself.
+//! A button in the top bar moves the meeting to the default browser, for whatever this window does not do, and a meeting that cannot be joined here goes there by itself.
 //!
 //! While the window is open its call is the live one of `gchat_core::meet::live`, so the MCP tools see it and
 //! press the same controls.
@@ -25,6 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::call_audio::{self, Audio, Devices, Route};
+use crate::call_camera::Camera;
 use crate::call_chat::{Chat, ChatMessage};
 use crate::call_people::{self, Guest, Person, Roster};
 use crate::chrome;
@@ -72,7 +72,18 @@ const HINT_MIN_WIDTH: f32 = 168.0;
 /// in it.
 pub const KEY_CONTEXT: &str = "Call";
 
-actions!(call, [ToggleMic, ToggleAudio, ShareScreen, ToggleHand, ToggleChat, LeaveCall]);
+actions!(
+  call,
+  [
+    ToggleMic,
+    ToggleAudio,
+    ToggleCamera,
+    ShareScreen,
+    ToggleHand,
+    ToggleChat,
+    LeaveCall
+  ]
+);
 
 /// A button of the call's controls.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +91,7 @@ pub enum Control {
   Mic,
   /// The Audio panel: which microphone and speaker, and how the voice is processed.
   Audio,
+  Camera,
   Share,
   Hand,
   Chat,
@@ -87,13 +99,22 @@ pub enum Control {
 }
 
 impl Control {
-  pub const ALL: [Self; 6] = [Self::Mic, Self::Audio, Self::Share, Self::Hand, Self::Chat, Self::Leave];
+  pub const ALL: [Self; 7] = [
+    Self::Mic,
+    Self::Audio,
+    Self::Camera,
+    Self::Share,
+    Self::Hand,
+    Self::Chat,
+    Self::Leave,
+  ];
 
   /// The key that presses it.
   pub const fn keys(self) -> &'static str {
     match self {
       Self::Mic => keys::call::MIC,
       Self::Audio => keys::call::AUDIO,
+      Self::Camera => keys::call::CAMERA,
       Self::Share => keys::call::SHARE,
       Self::Hand => keys::call::HAND,
       Self::Chat => keys::call::CHAT,
@@ -106,6 +127,7 @@ impl Control {
     match self {
       Self::Mic => Box::new(ToggleMic),
       Self::Audio => Box::new(ToggleAudio),
+      Self::Camera => Box::new(ToggleCamera),
       Self::Share => Box::new(ShareScreen),
       Self::Hand => Box::new(ToggleHand),
       Self::Chat => Box::new(ToggleChat),
@@ -120,6 +142,8 @@ impl Control {
       Self::Mic => "Turn on microphone",
       Self::Audio if audio_shown => "Hide audio settings",
       Self::Audio => "Audio settings",
+      Self::Camera if state.camera => "Turn off camera",
+      Self::Camera => "Turn on camera",
       Self::Share if state.presenting => "Stop presenting",
       Self::Share => "Share screen",
       Self::Hand if state.hand => "Lower hand",
@@ -158,6 +182,8 @@ struct CallState {
   phase: Phase,
   /// The microphone is on.
   mic: bool,
+  /// The camera is on.
+  camera: bool,
   hand: bool,
   /// The user is sharing their screen.
   presenting: bool,
@@ -229,6 +255,14 @@ struct CallView {
   /// The screen share, from the macOS picker to its end, with the tasks that pass its pictures to the call and
   /// hear its end.
   share: Option<(Share, Task<()>, Task<()>)>,
+  /// The camera, while it is on, with the task that shows the user their own picture.
+  camera: Option<(Camera, Task<()>)>,
+  /// The user's own camera as they see it, mirrored.
+  mirror: Option<Arc<RenderImage>>,
+  /// macOS was asked to let the app see the camera and has not answered: the camera goes on once it says yes.
+  camera_asked: bool,
+  /// Why the camera is not on, said on the stage until the next press of its button.
+  camera_error: Option<SharedString>,
   /// This call's place as the live one, which the MCP tools read and act on.
   live: live::Registration,
   _events: Task<()>,
@@ -329,6 +363,7 @@ impl CallView {
     let state = CallState {
       phase: Phase::Joining,
       mic: true,
+      camera: false,
       hand: false,
       presenting: false,
       voice: 0,
@@ -391,6 +426,10 @@ impl CallView {
       _preview_reset: None,
       notified: Vec::new(),
       share: None,
+      camera: None,
+      mirror: None,
+      camera_asked: false,
+      camera_error: None,
       live,
       _events: events,
       _pictures: pictures,
@@ -480,6 +519,12 @@ impl CallView {
       tracing::info!("call audio: the devices changed, opening them again");
       self.start_audio(cx);
     }
+    if self.camera_asked && permissions::camera() != permissions::Status::NotAsked {
+      self.camera_asked = false;
+      if permissions::camera() == permissions::Status::Allowed {
+        self.set_camera(true, cx);
+      }
+    }
     if self.audio_shown {
       let devices = call_audio::devices();
       if devices != self.devices {
@@ -550,6 +595,7 @@ impl CallView {
       (Mark::Muted, !self.state.mic),
       (Mark::Hand, self.state.hand),
       (Mark::Presenting, self.state.presenting),
+      (Mark::Camera, self.state.camera),
     ];
     let mine: Vec<Mark> = mine.into_iter().filter_map(|(mark, on)| on.then_some(mark)).collect();
     self.people = self.roster.people(&mine);
@@ -586,6 +632,7 @@ impl CallView {
     match ask {
       Ask::Mute(muted) => self.set_mic(!muted, cx),
       Ask::Hand(raised) => self.set_hand(raised, cx),
+      Ask::Camera(on) => self.set_camera(on, cx),
       Ask::Say(text) => self.call.say(&text),
       Ask::Admit(name, admit) => {
         if let Some(guest) = self.roster.waiting().iter().find(|guest| guest.name.as_ref() == name) {
@@ -828,11 +875,83 @@ impl CallView {
     match control {
       Control::Mic => self.set_mic(!self.state.mic, cx),
       Control::Audio => self.toggle_audio(window, cx),
+      Control::Camera => self.set_camera(!self.state.camera, cx),
       Control::Share => self.toggle_share(cx),
       Control::Hand => self.set_hand(!self.state.hand, cx),
       Control::Chat => self.toggle_chat(window, cx),
       Control::Leave => self.close(window, cx),
     }
+  }
+
+  /// Turns the camera on or off. On, the call gets its pictures and the user sees their own, mirrored, in their
+  /// tile; the first time, macOS asks whether the app may see the camera, and the camera goes on with its yes.
+  fn set_camera(&mut self, on: bool, cx: &mut Context<Self>) {
+    self.camera_error = None;
+    if !on {
+      if self.camera.take().is_some() {
+        self.call.camera_off();
+      }
+      self.state.camera = false;
+      if let Some(old) = self.mirror.take() {
+        cx.drop_image(old, None);
+      }
+      self.refresh(cx);
+      return;
+    }
+    if self.camera.is_some() {
+      return;
+    }
+    match permissions::camera() {
+      permissions::Status::Allowed => {},
+      permissions::Status::NotAsked => {
+        permissions::request_camera();
+        self.camera_asked = true;
+        return;
+      },
+      permissions::Status::Denied => {
+        self.camera_error = Some("Working may not use the camera: allow it in System Settings.".into());
+        cx.open_url(crate::settings_view::CAMERA_PANE);
+        cx.notify();
+        return;
+      },
+    }
+    // One picture of slack each way: the camera skips what the call or the window has not taken.
+    let (frame_tx, frame_rx) = flume::bounded(1);
+    let (mirror_tx, mirror_rx) = flume::bounded::<Picture>(1);
+    let camera = match Camera::start(frame_tx, mirror_tx) {
+      Ok(camera) => camera,
+      Err(error) => {
+        tracing::warn!("call camera: {error}");
+        self.camera_error = Some(format!("No camera: {error}.").into());
+        cx.notify();
+        return;
+      },
+    };
+    self.call.camera(frame_rx);
+    let mirror = cx.spawn(async move |this, cx| {
+      while let Ok(picture) = mirror_rx.recv_async().await {
+        let Ok(room) = this.update(cx, |this, _| this.room("")) else {
+          break;
+        };
+        let image = cx.background_executor().spawn(async move { render_image(picture, room) }).await;
+        let shown = this.update(cx, |this, cx| {
+          // A picture that was on its way when the camera went off.
+          if this.camera.is_some() {
+            // The picture it replaces goes back to GPUI, which would keep every one it drew.
+            if let Some(old) = std::mem::replace(&mut this.mirror, image) {
+              cx.drop_image(old, None);
+            }
+            cx.notify();
+          }
+        });
+        if shown.is_err() {
+          break;
+        }
+      }
+    });
+    self.camera = Some((camera, mirror));
+    self.state.camera = true;
+    self.refresh(cx);
   }
 
   /// Starts sharing a screen, from the macOS picker, or stops the share there is. The call hears of the share
@@ -1322,6 +1441,7 @@ impl CallView {
       return;
     }
     self.share = None;
+    self.camera = None;
     self.audio = None;
     self.call.leave();
     self.closing = Some(cx.spawn_in(window, async move |_, cx| {
@@ -1468,7 +1588,12 @@ impl CallView {
     let url = (!person.avatar.is_empty()).then_some(person.avatar.as_ref());
     let mark = |mark: Mark, name: Icon, tone: Tone| person.has(mark).then(|| icon(name, 13., tone));
     let speaking = person.has(Mark::Speaking);
-    let face = self.picture(&person.id).map_or_else(
+    let camera = if person.me {
+      self.mirror.as_ref()
+    } else {
+      self.picture(&person.id)
+    };
+    let face = camera.map_or_else(
       || {
         div()
           .p(px(3.))
@@ -1555,6 +1680,12 @@ impl CallView {
             .gap_5()
             .justify_center()
             .children(self.people.iter().map(|person| self.tile(person, images, cx))),
+        )
+        .children(
+          self
+            .camera_error
+            .clone()
+            .map(|error| div().text_size(FONT_MD).text_color(rgb(ACCENT)).child(error)),
         )
         .children(self.state.presenting.then(|| note("You are sharing your screen")))
         .children((self.people.len() < 2).then(|| note("Nobody else is here"))),
@@ -1703,6 +1834,15 @@ impl Render for CallView {
           cx,
         ))
         .child(Self::named(Self::mic(state), Control::Mic, cx))
+        .child(Self::named(
+          if state.camera {
+            Self::control("camera", Icon::Video, FIELD)
+          } else {
+            Self::control("camera", Icon::VideoOff, OFF_BG)
+          },
+          Control::Camera,
+          cx,
+        ))
         // The picker for a shared screen needs macOS 14.
         .children(screen::available().then(|| {
           Self::named(
@@ -1781,6 +1921,7 @@ impl Render for CallView {
       .when(native, |root| root.key_context(KEY_CONTEXT))
       .on_action(cx.listener(|this, _: &ToggleMic, window, cx| this.press(Control::Mic, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleAudio, window, cx| this.press(Control::Audio, window, cx)))
+      .on_action(cx.listener(|this, _: &ToggleCamera, window, cx| this.press(Control::Camera, window, cx)))
       .on_action(cx.listener(|this, _: &ShareScreen, window, cx| this.press(Control::Share, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleHand, window, cx| this.press(Control::Hand, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.press(Control::Chat, window, cx)))

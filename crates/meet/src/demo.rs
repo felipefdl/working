@@ -128,7 +128,8 @@ impl Demo {
           self.voice(GUEST.0, false);
         }
       },
-      Order::Hand(_) | Order::Admit(..) => {},
+      // The camera's own picture is the window's to show: the demo has nobody to send it to.
+      Order::Hand(_) | Order::Admit(..) | Order::Camera(_) => {},
       Order::Leave => return false,
     }
     true

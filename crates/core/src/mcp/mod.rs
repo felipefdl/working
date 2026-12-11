@@ -609,6 +609,7 @@ mod tests {
         "meet_call",
         "meet_call_mute",
         "meet_call_hand",
+        "meet_call_camera",
         "meet_call_say",
         "meet_call_admit",
         "meet_call_deny",

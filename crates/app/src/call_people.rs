@@ -204,6 +204,7 @@ impl Roster {
         .iter()
         .any(|screen| screen.presentation && screen.name == member.name && !self.is_own(&screen.device));
       let marks = [
+        (Mark::Camera, self.shows(&member.device)),
         (Mark::Speaking, self.speaking.contains(&member.device)),
         (Mark::Muted, muted),
         (Mark::Hand, self.hands.iter().any(|(_, device)| *device == member.device)),

@@ -61,6 +61,8 @@ pub enum Icon {
   Video,
   /// The call window's controls, which only macOS has a call window for.
   #[cfg(target_os = "macos")]
+  VideoOff,
+  #[cfg(target_os = "macos")]
   Mic,
   #[cfg(target_os = "macos")]
   MicOff,
@@ -202,6 +204,10 @@ impl Icon {
       ),
       Self::Video => lucide!(
         r#"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>"#
+      ),
+      #[cfg(target_os = "macos")]
+      Self::VideoOff => lucide!(
+        r#"<path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m2 2 20 20"/>"#
       ),
       #[cfg(target_os = "macos")]
       Self::Mic => lucide!(

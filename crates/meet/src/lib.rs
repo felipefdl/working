@@ -141,6 +141,16 @@ impl Call {
     let _ = self.orders.send(Order::Share(None));
   }
 
+  /// Turns the camera on: `pictures` gives what it sees, until [`Call::camera_off`] or `pictures` closes.
+  pub fn camera(&self, pictures: flume::Receiver<Screen>) {
+    let _ = self.orders.send(Order::Camera(Some(pictures)));
+  }
+
+  /// Turns the camera off.
+  pub fn camera_off(&self) {
+    let _ = self.orders.send(Order::Camera(None));
+  }
+
   /// Answers `device`, which asks to be let in (a `Change::Device` that is `waiting`): admits it, or denies it.
   pub fn admit(&self, device: &str, admit: bool) {
     let _ = self.orders.send(Order::Admit(device.to_owned(), admit));

@@ -52,7 +52,7 @@ function Mac(): VNode {
           <li>Posts to Notification Center for new messages, new mail, and event reminders.</li>
           <li>
             Runs calls in their own window, with the system's voice processing on the microphone, the
-            call's chat, and screen sharing through the macOS picker. Your own camera is not sent.
+            camera, the call's chat, and screen sharing through the macOS picker.
           </li>
           <li>
             Follows the system between a light theme and a dark one, and previews themes with ⌘⇧T.

@@ -17,17 +17,18 @@ use crate::model::CalendarEvent;
 pub(super) const INSTRUCTIONS: &str = "Google Meet: meet_create_meeting makes a new meeting and answers its link, to \
 share with whoever should join; it is in no chat and on no calendar. meet_upcoming lists the user's next calendar \
 events that have a Meet link. While the user is in a call in Working, meet_call says who is in it, who speaks, whose \
-hand is up, who asks to be let in, and its chat; meet_call_mute, meet_call_hand, and meet_call_say act in it as the \
-user, meet_call_admit and meet_call_deny answer someone who asks to be let in, and meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
+hand is up, who asks to be let in, and its chat; meet_call_mute, meet_call_camera, meet_call_hand, and meet_call_say act in it as \
+the user, meet_call_admit and meet_call_deny answer someone who asks to be let in, and meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
 a call only from its own window.";
 
 /// Every Meet tool.
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 10] = [
   "meet_create_meeting",
   "meet_upcoming",
   "meet_call",
   "meet_call_mute",
   "meet_call_hand",
+  "meet_call_camera",
   "meet_call_say",
   "meet_call_admit",
   "meet_call_deny",
@@ -110,6 +111,19 @@ fn call_tools() -> Vec<Value> {
       "annotations": writes(false, true),
     }),
     json!({
+      "name": "meet_call_camera",
+      "title": "Turn the camera on or off in the call",
+      "description": "Turn the user's camera on or off in the call they are in. On, everyone in the call sees \
+    the user: turn it on only when the user asked for it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "on": { "type": "boolean", "description": "true turns the camera on." } },
+        "required": ["on"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
+    }),
+    json!({
       "name": "meet_call_say",
       "title": "Write in the call's chat",
       "description": "Write a message in the chat of the call the user is in, as the user. Everyone in the call \
@@ -166,6 +180,7 @@ pub(super) async fn call(engine: &Arc<Engine>, name: &str, arguments: Value) -> 
     "meet_call" => no_arguments(name, &arguments).and_then(|()| call_status()),
     "meet_call_mute" => parse::<MuteArgs>(arguments).and_then(|args| act(engine, Ask::Mute(args.muted))),
     "meet_call_hand" => parse::<HandArgs>(arguments).and_then(|args| act(engine, Ask::Hand(args.raised))),
+    "meet_call_camera" => parse::<CameraArgs>(arguments).and_then(|args| act(engine, Ask::Camera(args.on))),
     "meet_call_say" => parse::<SayArgs>(arguments).and_then(|args| say(engine, &args.text)),
     "meet_call_admit" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, true)),
     "meet_call_deny" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, false)),
@@ -192,6 +207,12 @@ struct MuteArgs {
 #[serde(deny_unknown_fields)]
 struct HandArgs {
   raised: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CameraArgs {
+  on: bool,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +281,8 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
     Ask::Mute(false) => "The microphone is on.",
     Ask::Hand(true) => "The hand is up.",
     Ask::Hand(false) => "The hand is down.",
+    Ask::Camera(true) => "The camera is turning on.",
+    Ask::Camera(false) => "The camera is off.",
     Ask::Say(_) => "Sent to the call's chat.",
     Ask::Admit(_, true) => "Admitted.",
     Ask::Admit(_, false) => "Denied.",

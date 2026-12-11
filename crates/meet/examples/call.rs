@@ -1,9 +1,9 @@
 //! Joins a meeting with the saved session and says what the call tells: counts and shapes, never names or text.
-//! `cargo run -p gchat-meet --example call -- <meeting code> [seconds] [act] [big]`
+//! `cargo run -p gchat-meet --example call -- <meeting code> [seconds] [act] [big] [cam]`
 //!
 //! It joins the meeting for real, as the signed-in person, with a tone for a voice. With `act` it also raises its
 //! hand, writes one chat message, shares a moving test picture (the size of a Retina screen with `big`), mutes, and
-//! unmutes. This binary prints
+//! unmutes. With `cam` its camera is on, with a drawn picture that moves. This binary prints
 //! diagnostics on purpose.
 
 #![allow(
@@ -30,8 +30,12 @@ fn main() {
   let mut args = std::env::args().skip(1);
   let code = args.next().expect("usage: call <meeting code> [seconds] [act]");
   let seconds: u64 = args.next().and_then(|text| text.parse().ok()).unwrap_or(30);
-  let act = args.next().is_some_and(|word| word == "act");
-  let big = args.next().is_some_and(|word| word == "big");
+  let words: Vec<String> = args.collect();
+  let (act, big, cam) = (
+    words.iter().any(|word| word == "act"),
+    words.iter().any(|word| word == "big"),
+    words.iter().any(|word| word == "cam"),
+  );
   let short = |name: &str| name.rsplit('/').next().unwrap_or_default().to_owned();
 
   let call = Call::join(&code, false).expect("the call starts");
@@ -53,6 +57,33 @@ fn main() {
       std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
   });
+
+  // The camera: a 640×360 picture whose bands of grey move, ten times a second.
+  if cam {
+    let (camera, camera_rx) = flume::bounded::<Screen>(2);
+    call.camera(camera_rx);
+    std::thread::spawn(move || {
+      let mut step = 0_usize;
+      loop {
+        step += 4;
+        let mut i420 = vec![0_u8; 640 * 360];
+        for (row, line) in i420.chunks_mut(640).enumerate() {
+          for (column, pixel) in line.iter_mut().enumerate() {
+            *pixel = if ((column + row + step) / 40).is_multiple_of(2) {
+              200
+            } else {
+              70
+            };
+          }
+        }
+        i420.extend(vec![128_u8; 640 * 360 / 2]);
+        if camera.send(Screen { width: 640, height: 360, i420 }).is_err() {
+          break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+      }
+    });
+  }
 
   let (screens, screen_rx) = flume::bounded::<Screen>(2);
   let mut steps: Vec<(u64, &str)> = if act {

@@ -40,6 +40,8 @@ mod call;
 #[cfg(target_os = "macos")]
 mod call_audio;
 #[cfg(target_os = "macos")]
+mod call_camera;
+#[cfg(target_os = "macos")]
 mod call_chat;
 #[cfg(target_os = "macos")]
 mod call_people;

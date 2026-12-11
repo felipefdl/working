@@ -13,6 +13,8 @@ pub enum Ask {
   Mute(bool),
   /// Raise or lower the hand.
   Hand(bool),
+  /// Turn the camera on or off.
+  Camera(bool),
   /// Write a message in the call's chat.
   Say(String),
   /// Answer someone who asks to be let in, by their name: admit them, or deny them.
@@ -32,6 +34,8 @@ pub enum Mark {
   Hand,
   /// They are sharing their screen.
   Presenting,
+  /// Their camera is on.
+  Camera,
 }
 
 impl Mark {
@@ -42,6 +46,7 @@ impl Mark {
       Self::Muted => "microphone off",
       Self::Hand => "hand up",
       Self::Presenting => "sharing a screen",
+      Self::Camera => "camera on",
     }
   }
 }

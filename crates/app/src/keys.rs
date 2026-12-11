@@ -98,6 +98,7 @@ pub mod call {
   /// The Audio panel, which Meet has no key for: beside its keys for the hand and the chat, and not a key another
   /// meeting app mutes with.
   pub const AUDIO: &str = "ctrl-cmd-a";
+  pub const CAMERA: &str = "secondary-e";
   pub const SHARE: &str = "secondary-shift-s";
   /// Control-Command, as Meet has it.
   pub const HAND: &str = "ctrl-cmd-h";

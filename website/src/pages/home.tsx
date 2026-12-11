@@ -141,7 +141,7 @@ const parts: Part[] = [
       ],
       [
         "Calls in their own window",
-        "On macOS: your voice through the system's own voice processing, screen sharing, and the call's chat. On Linux and Windows, meetings open in your browser.",
+        "On macOS: your voice through the system's own voice processing, cameras, screen sharing, and the call's chat. On Linux and Windows, meetings open in your browser.",
       ],
       [
         "Call from a chat",

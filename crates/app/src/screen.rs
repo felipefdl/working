@@ -306,7 +306,7 @@ fn screen(buffer: &CVPixelBuffer, shown: Size) -> Option<Screen> {
 
 /// BGRA rows of `stride` bytes as planar YUV 4:2:0 in video range (BT.601), cut to even sides. `None` for a
 /// picture with no pixels.
-fn i420(bgra: &[u8], stride: usize, size: Size) -> Option<Screen> {
+pub fn i420(bgra: &[u8], stride: usize, size: (usize, usize)) -> Option<Screen> {
   let (width, height) = (size.0 & !1, size.1 & !1);
   if width == 0 || height == 0 || bgra.len() < stride * (height - 1) + width * 4 {
     return None;

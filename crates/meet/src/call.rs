@@ -84,6 +84,8 @@ pub(crate) enum Order {
   Share(Option<flume::Receiver<Screen>>),
   /// Admits the device that asks to be let in, or denies it.
   Admit(String, bool),
+  /// Turns the camera on, with where its pictures come from, or off.
+  Camera(Option<flume::Receiver<Screen>>),
   Leave,
 }
 
@@ -350,9 +352,11 @@ struct Link {
   dcrpc: Arc<dyn DataChannel>,
   /// The call's chat, where Meet has one.
   messages: Option<Arc<dyn DataChannel>>,
-  /// What this link sends, and its SSRC: a voice, or a screen.
+  /// What this link sends, and its SSRC: a person's voice, or a share's screen.
   track: Arc<TrackLocalStaticSample>,
   ssrc: u32,
+  /// A person's camera, which sends only while it is on: its track and SSRC. A share has none.
+  camera: Option<(Arc<TrackLocalStaticSample>, u32)>,
   /// The next sequence number of a `dcrpc` frame: the two opening ones were 1 and 2.
   sequence: AtomicU64,
   /// The next sequence number of a chat request.
@@ -421,14 +425,16 @@ const COMMON: [&str; 3] = [
 
 /// A connection with its sections in the page's order, since a stream is announced by its section's number: the
 /// voice it sends first, then for a share the screen, then three voices to receive and, for a person, a picture.
+/// A track this client sends on, and its SSRC.
+type Sending = (Arc<TrackLocalStaticSample>, u32);
+
 async fn connection(
-  share: bool,
   (ufrag, pwd): (&str, &str),
   shared: &Arc<Shared>,
 ) -> Result<(
   Arc<dyn PeerConnection>,
-  Arc<TrackLocalStaticSample>,
-  u32,
+  Sending,
+  Sending,
   mpsc::UnboundedReceiver<RTCPeerConnectionState>,
 )> {
   let mut media = MediaEngine::default();
@@ -437,9 +443,7 @@ async fn connection(
   media.register_codec(opus.clone(), RtpCodecKind::Audio)?;
   media.register_codec(codec("audio/red", 48000, 2, "111/111", 63), RtpCodecKind::Audio)?;
   media.register_codec(vp8.clone(), RtpCodecKind::Video)?;
-  if !share {
-    media.register_codec(codec(MIME_TYPE_VP9, 90000, 0, "profile-id=0", VP9), RtpCodecKind::Video)?;
-  }
+  media.register_codec(codec(MIME_TYPE_VP9, 90000, 0, "profile-id=0", VP9), RtpCodecKind::Video)?;
   for uri in std::iter::once(LEVEL).chain(COMMON) {
     media.register_header_extension(
       RTCRtpHeaderExtensionCapability { uri: uri.to_owned() },
@@ -476,11 +480,12 @@ async fn connection(
     .build();
   let pc: Arc<dyn PeerConnection> = Arc::new(Box::pin(built).await?);
 
-  let mut wanted = vec![("voice", RtpCodecKind::Audio, opus.rtp_codec)];
-  if share {
-    wanted.push(("screen", RtpCodecKind::Video, vp8.rtp_codec));
-  }
-  let mut sending = None;
+  // The page's own order: the voice it sends, then the picture it sends, a camera or a screen.
+  let wanted = [
+    ("voice", RtpCodecKind::Audio, opus.rtp_codec),
+    ("picture", RtpCodecKind::Video, vp8.rtp_codec),
+  ];
+  let mut sending = Vec::new();
   for (name, kind, codec) in wanted {
     let ssrc: u32 = rand_ssrc();
     let track = Arc::new(TrackLocalStaticSample::new(
@@ -499,8 +504,7 @@ async fn connection(
     )?);
     let local: Arc<dyn TrackLocal> = track.clone();
     pc.add_track(local).await?;
-    // A share's voice section stays silent: its screen is what it sends.
-    sending = Some((track, ssrc));
+    sending.push((track, ssrc));
   }
   let receive = |kind| {
     pc.add_transceiver_from_kind(
@@ -514,15 +518,17 @@ async fn connection(
   for _ in 0..3 {
     receive(RtpCodecKind::Audio).await?;
   }
-  if !share {
-    for _ in 0..PICTURES {
-      receive(RtpCodecKind::Video).await?;
-    }
+  for _ in 0..PICTURES {
+    receive(RtpCodecKind::Video).await?;
   }
   // The page makes one channel of its own before the ones Meet names.
   pc.create_data_channel("ignored", None).await?;
-  let (track, ssrc) = sending.context("a connection sends something")?;
-  Ok((pc, track, ssrc, state_changes))
+  let mut sending = sending.into_iter();
+  let (voice, picture) = (
+    sending.next().context("a connection sends a voice")?,
+    sending.next().context("a connection sends a picture")?,
+  );
+  Ok((pc, voice, picture, state_changes))
 }
 
 /// An SSRC for a stream this client sends: any number that leaves room for the retransmission stream after it.
@@ -583,7 +589,14 @@ async fn link(
   shared: &Arc<Shared>,
 ) -> Result<(Link, mpsc::UnboundedReceiver<RTCPeerConnectionState>)> {
   let (ufrag, pwd) = ice_credentials();
-  let (pc, track, ssrc, mut states) = Box::pin(connection(share, (&ufrag, &pwd), shared)).await?;
+  let (pc, voice, picture, mut states) = Box::pin(connection((&ufrag, &pwd), shared)).await?;
+  // A person speaks on the voice section and may turn the camera on; a share sends its screen on the picture
+  // section, and its voice section stays silent.
+  let ((track, ssrc), camera) = if share {
+    (picture, None)
+  } else {
+    (voice, Some(picture))
+  };
   let offer = pc.create_offer(None).await?;
   let offer_sdp = offer.sdp.clone();
   pc.set_local_description(offer).await?;
@@ -647,6 +660,7 @@ async fn link(
       messages,
       track,
       ssrc,
+      camera,
       sequence: AtomicU64::new(3),
       said: AtomicU64::new(1),
     },
@@ -754,23 +768,23 @@ async fn watch(link: Arc<Link>, shared: Arc<Shared>) {
 }
 
 /// Sends this person's screen: each picture as VP8, a still one again once a second, and a whole one every three.
-async fn present(link: Arc<Link>, screens: flume::Receiver<Screen>) -> Result<()> {
+async fn present((track, ssrc): Sending, screens: flume::Receiver<Screen>, screen: bool) -> Result<()> {
   let started = Instant::now();
   let mut encoder: Option<ScreenEncoder> = None;
   let (mut last, mut last_whole, mut last_sent) = (None::<Screen>, None::<Instant>, started);
   loop {
     match tokio::time::timeout(STILL, screens.recv_async()).await {
-      Ok(Ok(screen)) => last = Some(screen),
+      Ok(Ok(picture)) => last = Some(picture),
       Ok(Err(_)) => break,
       Err(_) => {},
     }
-    let Some(screen) = &last else { continue };
+    let Some(picture) = &last else { continue };
     let now = Instant::now();
     let resized = encoder
       .as_ref()
-      .is_none_or(|encoder| encoder.size() != (screen.width, screen.height));
+      .is_none_or(|encoder| encoder.size() != (picture.width, picture.height));
     if resized {
-      encoder = Some(ScreenEncoder::new(screen.width, screen.height)?);
+      encoder = Some(ScreenEncoder::new(picture.width, picture.height, screen)?);
     }
     let Some(encoder) = encoder.as_mut() else {
       continue;
@@ -779,10 +793,9 @@ async fn present(link: Arc<Link>, screens: flume::Receiver<Screen>) -> Result<()
     let since = now.duration_since(last_sent).max(Duration::from_millis(1));
     let at = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let lasting = u64::try_from(since.as_millis()).unwrap_or(1);
-    for data in tokio::task::block_in_place(|| encoder.encode(screen, at, lasting, whole))? {
-      link
-        .track
-        .sample_writer(link.ssrc, VP8)
+    for data in tokio::task::block_in_place(|| encoder.encode(picture, at, lasting, whole))? {
+      track
+        .sample_writer(ssrc, VP8)
         .write_sample(&Sample {
           data: bytes::Bytes::from(data),
           duration: since,
@@ -810,9 +823,9 @@ async fn start_share(main: &Link, screens: flume::Receiver<Screen>, shared: &Arc
   let link = Arc::new(link);
   link.announce(true, false).await?;
   main.room.present(&link.device).await?;
-  let sender = link.clone();
+  let picture = (link.track.clone(), link.ssrc);
   let sending = tokio::spawn(async move {
-    if let Err(error) = present(sender, screens).await {
+    if let Err(error) = present(picture, screens, true).await {
       tracing::warn!("meet: the screen stopped: {error}");
     }
   });
@@ -826,6 +839,9 @@ struct Running {
   muted: Arc<AtomicBool>,
   hand: Option<String>,
   share: Option<Share>,
+  /// The task that sends the camera, while it is on, and whether the meeting was told of the camera's stream.
+  camera: Option<tokio::task::JoinHandle<()>>,
+  camera_told: bool,
 }
 
 impl Running {
@@ -866,9 +882,43 @@ impl Running {
         tracing::debug!("meet: answered someone at the door, {} changes back", told.len());
         self.shared.tell(told);
       },
+      Order::Camera(pictures) => self.camera(pictures).await?,
       Order::Leave => return Ok(false),
     }
     Ok(true)
+  }
+
+  /// Turns the camera on or off. The meeting hears of the camera's stream the first time it goes on, and from
+  /// then only that it is on or off.
+  async fn camera(&mut self, pictures: Option<flume::Receiver<Screen>>) -> Result<()> {
+    if let Some(sending) = self.camera.take() {
+      sending.abort();
+    }
+    let camera = self.main.camera.clone().context("this connection has no camera")?;
+    let main = &self.main;
+    let Some(pictures) = pictures else {
+      if self.camera_told {
+        main
+          .send(frames::set_off(main.next(), &main.who, main.sent(true), true))
+          .await?;
+      }
+      return Ok(());
+    };
+    if !self.camera_told {
+      main
+        .send(frames::announce(main.next(), &main.who, main.sent(true), camera.1))
+        .await?;
+      self.camera_told = true;
+    }
+    main
+      .send(frames::set_off(main.next(), &main.who, main.sent(true), false))
+      .await?;
+    self.camera = Some(tokio::spawn(async move {
+      if let Err(error) = present(camera, pictures, false).await {
+        tracing::warn!("meet: the camera stopped: {error}");
+      }
+    }));
+    Ok(())
   }
 
   async fn stop_share(&mut self) {
@@ -941,6 +991,8 @@ async fn call(mut start: Start) -> Result<()> {
     muted,
     hand: None,
     share: None,
+    camera: None,
+    camera_told: false,
   };
   let mut sync = tokio::time::interval_at(tokio::time::Instant::now() + SYNC_EVERY, SYNC_EVERY);
   let mut speaking_tick = tokio::time::interval(Duration::from_millis(200));
