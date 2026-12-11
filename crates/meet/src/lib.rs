@@ -41,7 +41,7 @@ impl Call {
     // Sound and pictures are dropped when nobody takes them in time: a call never waits for its window.
     let (microphone, microphone_rx) = flume::bounded(25);
     let (speaker_tx, speaker) = flume::bounded(25);
-    let (picture_tx, pictures) = flume::bounded(2);
+    let (picture_tx, pictures) = flume::bounded(8);
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .worker_threads(2)
       .thread_name("meet")
@@ -75,7 +75,7 @@ impl Call {
     let (event_tx, events) = flume::unbounded();
     let (microphone, microphone_rx) = flume::bounded(25);
     let (speaker_tx, speaker) = flume::bounded(25);
-    let (picture_tx, pictures) = flume::bounded(2);
+    let (picture_tx, pictures) = flume::bounded(8);
     let ends = demo::Ends {
       orders: order_rx,
       events: event_tx,
@@ -111,7 +111,7 @@ impl Call {
     &self.speaker
   }
 
-  /// The picture being watched, someone's shared screen, as it changes.
+  /// The pictures being watched, shared screens and cameras, each as it changes and under its device.
   pub const fn pictures(&self) -> &flume::Receiver<Picture> {
     &self.pictures
   }
@@ -139,6 +139,11 @@ impl Call {
   /// Stops sharing the screen.
   pub fn stop_sharing(&self) {
     let _ = self.orders.send(Order::Share(None));
+  }
+
+  /// Answers `device`, which asks to be let in (a `Change::Device` that is `waiting`): admits it, or denies it.
+  pub fn admit(&self, device: &str, admit: bool) {
+    let _ = self.orders.send(Order::Admit(device.to_owned(), admit));
   }
 
   /// Leaves the meeting.

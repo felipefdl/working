@@ -26,6 +26,8 @@ pub const VP9: u8 = 108;
 /// A decoded picture, top row first, four bytes a pixel: blue, green, red, alpha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
+  /// The device that sends it: `spaces/<id>/devices/<n>`, a person's camera or a shared screen.
+  pub device: String,
   /// Pixels across.
   pub width: u32,
   /// Pixels down.
@@ -187,6 +189,7 @@ fn bgra(image: &vpx_rs::DecodedImage) -> Result<Picture> {
     }
   }
   Ok(Picture {
+    device: String::new(),
     width: width as u32,
     height: height as u32,
     bgra: out,

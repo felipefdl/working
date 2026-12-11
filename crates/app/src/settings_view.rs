@@ -1917,7 +1917,7 @@ impl SettingsView {
         // Only macOS has a call window, and so a call to act in.
         if cfg!(target_os = "macos") {
           "Agents make new meetings, list your events with a Meet link in the next 7 days, and act in the call you \
-           are in: mute, raise your hand, write in its chat, and leave."
+           are in: mute, raise your hand, write in its chat, let people in, and leave."
         } else {
           "Agents make new meetings and list your events with a Meet link in the next 7 days."
         }

@@ -53,8 +53,13 @@ const STILL: Duration = Duration::from_secs(1);
 const WHOLE_EVERY: Duration = Duration::from_secs(3);
 /// Someone speaks while a loud packet of theirs came within this long.
 const SPEAKING: Duration = Duration::from_millis(600);
-/// The size a watched picture is asked for at.
-const WATCH_SIZE: (u32, u32) = (1920, 1080);
+/// The size a shared screen is asked for at, and a camera.
+const SCREEN_SIZE: (u32, u32) = (1920, 1080);
+const CAMERA_SIZE: (u32, u32) = (640, 360);
+/// How many pictures a call watches at once: so many receiving video sections its connection has.
+const PICTURES: usize = 6;
+/// How long a picture stream may be silent before its reader checks whether it is still watched.
+const IDLE: Duration = Duration::from_secs(5);
 
 /// What a call tells whoever shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +82,8 @@ pub(crate) enum Order {
   Hand(bool),
   Say(String),
   Share(Option<flume::Receiver<Screen>>),
+  /// Admits the device that asks to be let in, or denies it.
+  Admit(String, bool),
   Leave,
 }
 
@@ -101,6 +108,8 @@ struct Shared {
   own: Mutex<Vec<String>>,
   /// The devices in the meeting that are shared screens, in the order they came.
   screens: Mutex<Vec<String>>,
+  /// The SSRC each receiving video section of the connection is given, in the sections' order.
+  slots: Mutex<[Option<u32>; PICTURES]>,
   /// When each voice stream was last loud.
   loud: Mutex<HashMap<u32, Instant>>,
   /// Woken when the streams changed.
@@ -144,16 +153,25 @@ impl Shared {
     }
   }
 
-  /// The picture to watch: the screen shared last that is on and not this person's own. A camera is not a screen.
-  fn picture(&self) -> Option<Stream> {
+  /// The pictures to watch, at most `PICTURES`, each with whether it is a shared screen: the screens that are on
+  /// and not this person's own, the one shared last first, then the cameras that are on.
+  fn wanted(&self) -> Vec<(Stream, bool)> {
     let own = locked(&self.own).clone();
     let screens = locked(&self.screens).clone();
-    locked(&self.streams)
+    let mut wanted: Vec<(Option<usize>, Stream)> = locked(&self.streams)
       .values()
       .filter(|stream| stream.video && !stream.off && !own.contains(&stream.device))
-      .filter_map(|stream| Some((screens.iter().position(|screen| *screen == stream.device)?, stream)))
-      .max_by_key(|(place, stream)| (*place, stream.ssrc))
-      .map(|(_, stream)| stream.clone())
+      .map(|stream| (screens.iter().position(|screen| *screen == stream.device), stream.clone()))
+      .collect();
+    // A screen's place counts from the newest; a camera has none and comes after every screen.
+    wanted.sort_by_key(|(place, stream)| (place.map_or(usize::MAX, |place| screens.len() - place), stream.ssrc));
+    wanted.truncate(PICTURES);
+    wanted.into_iter().map(|(place, stream)| (stream, place.is_some())).collect()
+  }
+
+  /// The device that sends the picture stream `ssrc`.
+  fn sender(&self, ssrc: u32) -> Option<String> {
+    locked(&self.streams).get(&ssrc).map(|stream| stream.device.clone())
   }
 
   /// The devices that speak now.
@@ -267,7 +285,14 @@ async fn view(shared: Arc<Shared>, track: Arc<dyn TrackRemote>) {
   let mut asked: Option<Instant> = None;
   let mut size = (0, 0);
   tracing::info!("meet: a picture stream opened");
-  while let Some(event) = track.poll().await {
+  loop {
+    let event = match tokio::time::timeout(IDLE, track.poll()).await {
+      Ok(Some(event)) => event,
+      Ok(None) => break,
+      // A section given to another picture gets a new track: this one's reader goes.
+      Err(_) if !locked(&shared.slots).contains(&Some(ssrc)) => break,
+      Err(_) => continue,
+    };
     let TrackRemoteEvent::OnRtpPacket(packet) = event else {
       continue;
     };
@@ -285,8 +310,12 @@ async fn view(shared: Arc<Shared>, track: Arc<dyn TrackRemote>) {
     need_whole |= assembler.take_lost() > 0;
     if let Some(frame) = frame.filter(|frame| !need_whole || frame.key) {
       match tokio::task::block_in_place(|| decoder.decode(&frame)) {
-        Ok(Some(picture)) => {
+        Ok(Some(mut picture)) => {
           need_whole = false;
+          let Some(device) = shared.sender(ssrc) else {
+            continue;
+          };
+          picture.device = device;
           if size != (picture.width, picture.height) {
             size = (picture.width, picture.height);
             let codec = if kind == VP9 { "VP9" } else { "VP8" };
@@ -486,7 +515,9 @@ async fn connection(
     receive(RtpCodecKind::Audio).await?;
   }
   if !share {
-    receive(RtpCodecKind::Video).await?;
+    for _ in 0..PICTURES {
+      receive(RtpCodecKind::Video).await?;
+    }
   }
   // The page makes one channel of its own before the ones Meet names.
   pc.create_data_channel("ignored", None).await?;
@@ -582,7 +613,7 @@ async fn link(
   let session = room.media_session(&offered, share).await?;
   let device = room.create_device(&session).await?;
   locked(&shared.own).push(device.name.clone());
-  pc.set_remote_description(RTCSessionDescription::answer(session.answer(&offer_sdp, None))?)
+  pc.set_remote_description(RTCSessionDescription::answer(session.answer(&offer_sdp, &[]))?)
     .await?;
   let who = room.identity();
   let (dcrpc, messages) = open_channels(&pc, &session, &who, share, shared).await?;
@@ -667,22 +698,38 @@ async fn play(mut heard: mpsc::UnboundedReceiver<Heard>, speaker: flume::Sender<
   }
 }
 
-/// Watches someone's picture: whenever the streams change, the one to watch is asked for and given the
-/// connection's video section by its own SSRC.
+/// Watches the pictures of the call: whenever the streams change, each new one to watch is asked for and given a
+/// receiving video section of the connection, by its own SSRC. A picture keeps its section while it is watched:
+/// moving one would make its stream start over.
 async fn watch(link: Arc<Link>, shared: Arc<Shared>) {
-  let mut watching = None;
+  let mut watching = [None; PICTURES];
   loop {
-    let picture = shared.picture();
-    let wanted = picture.as_ref().map(|picture| picture.ssrc);
-    if wanted != watching {
+    let wanted = shared.wanted();
+    let mut slots = watching;
+    for slot in &mut slots {
+      if slot.is_some_and(|ssrc| !wanted.iter().any(|(stream, _)| stream.ssrc == ssrc)) {
+        *slot = None;
+      }
+    }
+    let mut asked = Vec::new();
+    for (stream, screen) in &wanted {
+      if !slots.contains(&Some(stream.ssrc))
+        && let Some(free) = slots.iter_mut().find(|slot| slot.is_none())
+      {
+        *free = Some(stream.ssrc);
+        asked.push((stream, *screen));
+      }
+    }
+    if slots != watching {
       let changed: Result<()> = async {
-        if let Some(picture) = &picture {
+        for (stream, screen) in asked {
+          let size = if screen { SCREEN_SIZE } else { CAMERA_SIZE };
           link
-            .send(frames::watch(link.next(), &link.who, link.sent(true), picture, WATCH_SIZE))
+            .send(frames::watch(link.next(), &link.who, link.sent(true), stream, size))
             .await?;
         }
         let offer = link.pc.create_offer(None).await?;
-        let answer = link.session.answer(&offer.sdp, wanted);
+        let answer = link.session.answer(&offer.sdp, &slots);
         link.pc.set_local_description(offer).await?;
         link.pc.set_remote_description(RTCSessionDescription::answer(answer)?).await?;
         Ok(())
@@ -690,17 +737,15 @@ async fn watch(link: Arc<Link>, shared: Arc<Shared>) {
       .await;
       match changed {
         Ok(()) => {
+          let screens = wanted.iter().filter(|(_, screen)| *screen).count();
           tracing::info!(
-            "meet: watching {}",
-            if wanted.is_some() {
-              "a shared screen"
-            } else {
-              "nothing"
-            }
+            "meet: watching {screens} shared screens and {} cameras",
+            slots.iter().flatten().count().saturating_sub(screens)
           );
-          watching = wanted;
+          watching = slots;
+          *locked(&shared.slots) = slots;
         },
-        Err(error) => tracing::warn!("meet: the picture could not be watched: {error}"),
+        Err(error) => tracing::warn!("meet: the pictures could not be watched: {error}"),
       }
     }
     // Woken by a change, or after a while to try again what failed.
@@ -816,6 +861,11 @@ impl Running {
           self.share = Some(share);
         }
       },
+      Order::Admit(device, admit) => {
+        let told = self.main.room.admit(&device, admit).await?;
+        tracing::debug!("meet: answered someone at the door, {} changes back", told.len());
+        self.shared.tell(told);
+      },
       Order::Leave => return Ok(false),
     }
     Ok(true)
@@ -862,6 +912,7 @@ async fn call(mut start: Start) -> Result<()> {
     streams: Mutex::default(),
     own: Mutex::default(),
     screens: Mutex::default(),
+    slots: Mutex::default(),
     loud: Mutex::default(),
     changed: Notify::new(),
   });

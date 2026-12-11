@@ -17,18 +17,20 @@ use crate::model::CalendarEvent;
 pub(super) const INSTRUCTIONS: &str = "Google Meet: meet_create_meeting makes a new meeting and answers its link, to \
 share with whoever should join; it is in no chat and on no calendar. meet_upcoming lists the user's next calendar \
 events that have a Meet link. While the user is in a call in Working, meet_call says who is in it, who speaks, whose \
-hand is up, and its chat; meet_call_mute, meet_call_hand, and meet_call_say act in it as the user, and \
-meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
+hand is up, who asks to be let in, and its chat; meet_call_mute, meet_call_hand, and meet_call_say act in it as the \
+user, meet_call_admit and meet_call_deny answer someone who asks to be let in, and meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
 a call only from its own window.";
 
 /// Every Meet tool.
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 9] = [
   "meet_create_meeting",
   "meet_upcoming",
   "meet_call",
   "meet_call_mute",
   "meet_call_hand",
   "meet_call_say",
+  "meet_call_admit",
+  "meet_call_deny",
   "meet_call_leave",
 ];
 
@@ -65,6 +67,15 @@ pub(super) fn list() -> Vec<Value> {
       },
       "annotations": read_only(),
     }),
+  ]
+  .into_iter()
+  .chain(call_tools())
+  .collect()
+}
+
+/// The tools that act in the call the user is in.
+fn call_tools() -> Vec<Value> {
+  vec![
     json!({
       "name": "meet_call",
       "title": "The call the user is in",
@@ -112,6 +123,32 @@ pub(super) fn list() -> Vec<Value> {
       "annotations": writes(false, false),
     }),
     json!({
+      "name": "meet_call_admit",
+      "title": "Let someone into the call",
+      "description": "Admit someone who asks to be let into the call the user is in, by the name meet_call lists \
+    them under, such as Jordan Park. They join at once: admit only who the user asked for.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "name": { "type": "string", "description": "Who to admit, as meet_call names them." } },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
+    }),
+    json!({
+      "name": "meet_call_deny",
+      "title": "Refuse someone at the call's door",
+      "description": "Deny someone who asks to be let into the call the user is in, by the name meet_call lists \
+    them under. They are told they were not let in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "name": { "type": "string", "description": "Who to deny, as meet_call names them." } },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "annotations": writes(true, true),
+    }),
+    json!({
       "name": "meet_call_leave",
       "title": "Leave the call",
       "description": "Leave the call the user is in and close its window. The others see the user leave.",
@@ -130,6 +167,8 @@ pub(super) async fn call(engine: &Arc<Engine>, name: &str, arguments: Value) -> 
     "meet_call_mute" => parse::<MuteArgs>(arguments).and_then(|args| act(engine, Ask::Mute(args.muted))),
     "meet_call_hand" => parse::<HandArgs>(arguments).and_then(|args| act(engine, Ask::Hand(args.raised))),
     "meet_call_say" => parse::<SayArgs>(arguments).and_then(|args| say(engine, &args.text)),
+    "meet_call_admit" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, true)),
+    "meet_call_deny" => parse::<GuestArgs>(arguments).and_then(|args| answer_guest(engine, &args.name, false)),
     "meet_call_leave" => no_arguments(name, &arguments).and_then(|()| act(engine, Ask::Leave)),
     _ => return None,
   };
@@ -161,6 +200,12 @@ struct SayArgs {
   text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestArgs {
+  name: String,
+}
+
 const NO_CALL: &str = "The user is in no call in Working right now.";
 
 /// The live call as lines: its people, then its chat.
@@ -178,6 +223,12 @@ fn status_lines(status: &Status) -> String {
       format!(" ({})", notes.join(", "))
     };
     let _ = writeln!(out, "- {}{notes}", person.name);
+  }
+  if !status.waiting.is_empty() {
+    out.push_str("Asking to be let in:\n");
+    for name in &status.waiting {
+      let _ = writeln!(out, "- {name}");
+    }
   }
   if status.messages.is_empty() {
     out.push_str("Chat: no messages.\n");
@@ -210,6 +261,8 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
     Ask::Hand(true) => "The hand is up.",
     Ask::Hand(false) => "The hand is down.",
     Ask::Say(_) => "Sent to the call's chat.",
+    Ask::Admit(_, true) => "Admitted.",
+    Ask::Admit(_, false) => "Denied.",
     Ask::Leave => "Left the call.",
   };
   if live::ask(ask) {
@@ -217,6 +270,23 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
   } else {
     Err(NO_CALL.into())
   }
+}
+
+/// Admits or denies whoever asks to be let in under `name`: one of the names the live call says are waiting.
+fn answer_guest(engine: &Arc<Engine>, name: &str, admit: bool) -> Result<String, String> {
+  let status = live::status().ok_or(NO_CALL)?;
+  let wanted = name.trim().to_lowercase();
+  let Some(guest) = status.waiting.iter().find(|guest| guest.to_lowercase() == wanted) else {
+    return Err(if status.waiting.is_empty() {
+      "Nobody is asking to be let into the call.".into()
+    } else {
+      format!(
+        "Nobody called {name} is asking to be let in. Waiting: {}.",
+        status.waiting.join(", ")
+      )
+    });
+  };
+  act(engine, Ask::Admit(guest.clone(), admit))
 }
 
 fn say(engine: &Arc<Engine>, text: &str) -> Result<String, String> {
@@ -315,6 +385,7 @@ mod tests {
           marks: vec![Mark::Speaking, Mark::Hand],
         },
       ],
+      waiting: vec!["Morgan Diaz".into()],
       messages: vec![
         ("Jordan Park".into(), "ready when you are".into()),
         (String::new(), "one minute".into()),
@@ -322,8 +393,8 @@ mod tests {
     };
     assert_eq!(
       status_lines(&status),
-      "Call abc-defg-hij\n- Sam Lee (the user, microphone off)\n- Jordan Park (speaking, hand up)\nChat:\n  Jordan Park: \
-       ready when you are\n  the user: one minute\n"
+      "Call abc-defg-hij\n- Sam Lee (the user, microphone off)\n- Jordan Park (speaking, hand up)\nAsking to be let in:\n- Morgan \
+       Diaz\nChat:\n  Jordan Park: ready when you are\n  the user: one minute\n"
     );
     assert!(status_lines(&Status::default()).ends_with("(joining)\nChat: no messages.\n"));
   }

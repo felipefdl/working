@@ -24,6 +24,16 @@ impl Person {
   }
 }
 
+/// Someone asking to be let into the meeting, whom a person in it admits or denies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guest {
+  /// Meet's name for the device they ask from.
+  pub id: SharedString,
+  pub name: SharedString,
+  /// The address of their picture; empty when Meet has none.
+  pub avatar: SharedString,
+}
+
 /// A device in the call.
 struct Member {
   device: String,
@@ -46,6 +56,8 @@ pub struct Roster {
   hands: Vec<(String, String)>,
   /// The devices heard right now.
   speaking: Vec<String>,
+  /// The people asking to be let in, in the order they asked.
+  waiting: Vec<Guest>,
   /// The name and picture of devices as the call told of them, in the meeting or not: every device until the call
   /// is joined, then the user's own alone. Meet does not always say that the device a call joined as is in it.
   seen: Vec<(String, String, String)>,
@@ -88,8 +100,17 @@ impl Roster {
         person,
         picture,
         here,
+        waiting,
         presentation,
       } => {
+        self.waiting.retain(|guest| guest.id.as_ref() != name.as_str());
+        if *waiting {
+          self.waiting.push(Guest {
+            id: name.clone().into(),
+            name: person.clone().into(),
+            avatar: picture.clone().into(),
+          });
+        }
         // Told before the call is joined too, when which device is the user's own is not known yet.
         if !*presentation && (self.own.is_empty() || *name == self.own) {
           self.seen.retain(|(device, ..)| device != name);
@@ -133,17 +154,33 @@ impl Roster {
     !self.own.is_empty() && (device == self.own || self.own_screen.as_deref() == Some(device))
   }
 
+  /// The people asking to be let in.
+  pub fn waiting(&self) -> &[Guest] {
+    &self.waiting
+  }
+
   /// Whether the user's own hand is up.
   pub fn own_hand(&self) -> bool {
     self.hands.iter().any(|(_, device)| *device == self.own)
   }
 
-  /// Whether someone else shows a picture: a shared screen or a camera that is on.
-  pub fn watching(&self) -> bool {
+  /// Whether `device` shows a picture the window draws: someone else's shared screen, or their camera, that is on.
+  pub fn shows(&self, device: &str) -> bool {
+    !self.is_own(device)
+      && self
+        .streams
+        .iter()
+        .any(|stream| stream.video && !stream.off && stream.device == device)
+  }
+
+  /// The shared screens that are on, other people's, in the order they came.
+  pub fn screens(&self) -> Vec<&str> {
     self
-      .streams
+      .members
       .iter()
-      .any(|stream| stream.video && !stream.off && !self.is_own(&stream.device))
+      .filter(|member| member.presentation && self.shows(&member.device))
+      .map(|member| member.device.as_str())
+      .collect()
   }
 
   /// The people in the order the window shows them: the user first, then the others as they joined. A shared
@@ -208,6 +245,7 @@ mod tests {
       person: person.into(),
       picture: String::new(),
       here: true,
+      waiting: false,
       presentation,
     }
   }
@@ -231,6 +269,7 @@ mod tests {
       person: "Sam Lee".into(),
       picture: String::new(),
       here: false,
+      waiting: false,
       presentation: false,
     });
     roster.joined("spaces/a/devices/2".into());
@@ -274,22 +313,27 @@ mod tests {
   #[test]
   fn a_shared_screen_marks_its_person_and_is_watched() {
     let mut roster = roster();
-    assert!(!roster.watching());
+    assert_eq!(roster.screens(), [] as [&str; 0]);
     roster.apply(&device(4, "Riley Brooks", true));
     roster.apply(&stream(4, true, false));
+    // A camera shows too, and is not a screen.
+    roster.apply(&stream(1, true, false));
+    assert!(roster.shows("spaces/a/devices/1"));
+    assert!(!roster.shows("spaces/a/devices/3"));
     let people = roster.people(&[]);
     assert_eq!(people.len(), 3);
     assert!(people[2].has(Mark::Presenting));
-    assert!(roster.watching());
+    assert_eq!(roster.screens(), ["spaces/a/devices/4"]);
     // The screen's device leaves: its picture goes with it.
     roster.apply(&Change::Device {
       name: "spaces/a/devices/4".into(),
       person: "Riley Brooks".into(),
       picture: String::new(),
       here: false,
+      waiting: false,
       presentation: true,
     });
-    assert!(!roster.watching());
+    assert_eq!(roster.screens(), [] as [&str; 0]);
     assert!(!roster.people(&[])[2].has(Mark::Presenting));
   }
 
@@ -301,17 +345,40 @@ mod tests {
     roster.apply(&stream(5, true, false));
     assert!(roster.is_own("spaces/a/devices/5"));
     assert!(!roster.is_own("spaces/a/devices/1"));
-    assert!(!roster.watching());
+    assert_eq!(roster.screens(), [] as [&str; 0]);
     // The screen they share from another computer in the same meeting is watched like anyone's.
     roster.apply(&device(6, "Sam Lee", true));
     roster.apply(&stream(6, true, false));
-    assert!(roster.watching());
+    assert_eq!(roster.screens(), ["spaces/a/devices/6"]);
     roster.apply(&Change::StreamEnded(61));
     roster.apply(&Change::HandRaised {
       name: "spaces/a/handRaises/2".into(),
       device: "spaces/a/devices/2".into(),
     });
     assert!(roster.own_hand());
+  }
+
+  #[test]
+  fn a_guest_waits_until_answered() {
+    let mut roster = roster();
+    let guest = |here: bool, waiting: bool| Change::Device {
+      name: "spaces/a/devices/9".into(),
+      person: "Morgan Diaz".into(),
+      picture: String::new(),
+      here,
+      waiting,
+      presentation: false,
+    };
+    roster.apply(&guest(false, true));
+    // Told twice, they wait once, and are not in the call.
+    roster.apply(&guest(false, true));
+    let names: Vec<_> = roster.waiting().iter().map(|guest| guest.name.as_ref()).collect();
+    assert_eq!(names, ["Morgan Diaz"]);
+    assert_eq!(roster.people(&[]).len(), 3);
+    // Admitted: in the call, and no longer waiting. Denied would be gone from both.
+    roster.apply(&guest(true, false));
+    assert_eq!(roster.waiting(), []);
+    assert_eq!(roster.people(&[]).len(), 4);
   }
 
   #[test]

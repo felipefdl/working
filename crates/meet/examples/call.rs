@@ -1,8 +1,9 @@
 //! Joins a meeting with the saved session and says what the call tells: counts and shapes, never names or text.
-//! `cargo run -p gchat-meet --example call -- <meeting code> [seconds] [act]`
+//! `cargo run -p gchat-meet --example call -- <meeting code> [seconds] [act] [big]`
 //!
 //! It joins the meeting for real, as the signed-in person, with a tone for a voice. With `act` it also raises its
-//! hand, writes one chat message, shares a moving test picture, mutes, and unmutes. This binary prints
+//! hand, writes one chat message, shares a moving test picture (the size of a Retina screen with `big`), mutes, and
+//! unmutes. This binary prints
 //! diagnostics on purpose.
 
 #![allow(
@@ -30,6 +31,7 @@ fn main() {
   let code = args.next().expect("usage: call <meeting code> [seconds] [act]");
   let seconds: u64 = args.next().and_then(|text| text.parse().ok()).unwrap_or(30);
   let act = args.next().is_some_and(|word| word == "act");
+  let big = args.next().is_some_and(|word| word == "big");
   let short = |name: &str| name.rsplit('/').next().unwrap_or_default().to_owned();
 
   let call = Call::join(&code, false).expect("the call starts");
@@ -69,6 +71,7 @@ fn main() {
   steps.reverse();
   let mut screen_rx = Some(screen_rx);
   let (mut sharing, mut heard, mut loudest, mut pictures, mut size) = (false, 0_u64, Level(127), 0_u64, (0, 0));
+  let mut senders = std::collections::BTreeMap::new();
   let mut shade = 0_u8;
   let mut last_screen = Instant::now();
   loop {
@@ -97,13 +100,35 @@ fn main() {
         _ => call.mute(false),
       }
     }
-    // The shared picture: a 640×360 grey that gets lighter, five times a second.
+    // The shared picture, five times a second: a page of fine dark strokes in lines, as text is, with a bar that
+    // moves. `big` makes it the size of a Retina screen.
     if sharing && last_screen.elapsed() >= Duration::from_millis(200) {
       last_screen = Instant::now();
       shade = shade.wrapping_add(8);
-      let mut i420 = vec![shade; 640 * 360];
-      i420.extend(vec![128_u8; 640 * 360 / 2]);
-      let _ = screens.try_send(Screen { width: 640, height: 360, i420 });
+      let (width, height) = if big {
+        (2880_usize, 1620_usize)
+      } else {
+        (640, 360)
+      };
+      let mut i420 = vec![235_u8; width * height];
+      for (row, line) in i420.chunks_mut(width).enumerate() {
+        let text = row % 28 < 14 && row > 60;
+        for (column, pixel) in line.iter_mut().enumerate() {
+          let stroke = (column / 2 + (row / 28) * 7) % 5 < 2 && column % 97 > 12;
+          if text && stroke && column > 80 && column < width - 80 {
+            *pixel = 30;
+          }
+          if row < 40 && column / 8 % 64 == usize::from(shade) / 4 {
+            *pixel = 90;
+          }
+        }
+      }
+      i420.extend(vec![128_u8; width * height / 2]);
+      let _ = screens.try_send(Screen {
+        width: width as u32,
+        height: height as u32,
+        i420,
+      });
     }
     while let Ok(frame) = call.speaker().try_recv() {
       heard += 1;
@@ -112,14 +137,28 @@ fn main() {
     while let Ok(picture) = call.pictures().try_recv() {
       pictures += 1;
       size = (picture.width, picture.height);
+      *senders.entry(short(&picture.device)).or_insert(0_u64) += 1;
     }
     match call.events().recv_timeout(Duration::from_millis(20)) {
       Ok(Event::Joined(device)) => println!("joined as …/devices/{}", short(&device)),
       Ok(Event::Changed(change)) => match change {
-        Change::Device { name, here, presentation, person, .. } => println!(
+        Change::Device {
+          name,
+          here,
+          waiting,
+          presentation,
+          person,
+          ..
+        } => println!(
           "device {} {}{}, name of {} characters",
           short(&name),
-          if here { "here" } else { "gone" },
+          if here {
+            "here"
+          } else if waiting {
+            "asking to join"
+          } else {
+            "gone"
+          },
           if presentation {
             " (a presentation)"
           } else {
@@ -152,8 +191,11 @@ fn main() {
     }
   }
   println!(
-    "heard {heard} frames (loudest -{} dB), {pictures} pictures (last {}x{})",
-    loudest.0, size.0, size.1
+    "heard {heard} frames (loudest -{} dB), {pictures} pictures (last {}x{}) from {} devices: {senders:?}",
+    loudest.0,
+    size.0,
+    size.1,
+    senders.len()
   );
   call.leave();
   while let Ok(event) = call.events().recv_timeout(Duration::from_secs(8)) {

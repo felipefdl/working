@@ -15,6 +15,8 @@ pub enum Ask {
   Hand(bool),
   /// Write a message in the call's chat.
   Say(String),
+  /// Answer someone who asks to be let in, by their name: admit them, or deny them.
+  Admit(String, bool),
   /// Leave the meeting.
   Leave,
 }
@@ -64,6 +66,8 @@ pub struct Status {
   pub joined: bool,
   /// Everyone in the call, the signed-in person first.
   pub people: Vec<Person>,
+  /// The names of the people asking to be let in.
+  pub waiting: Vec<String>,
   /// The chat's messages, oldest first: who wrote each (empty for the signed-in person) and its text.
   pub messages: Vec<(String, String)>,
 }

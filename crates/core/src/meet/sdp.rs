@@ -32,8 +32,10 @@ fn sends(section: &str) -> bool {
 }
 
 /// Meet's side of each section of `offer`, in its order: a section the client sends on is received, a voice it
-/// receives comes under the SSRCs 6666 and up that Meet mixes into, and a picture it receives is `watching`'s.
-pub(super) fn answer(session: &MediaSession, offer: &str, watching: Option<u32>) -> String {
+/// receives comes under the SSRCs 6666 and up that Meet mixes into, and the pictures it receives are `watching`'s:
+/// each receiving video section takes the SSRC at its place there, and is inactive without one.
+pub(super) fn answer(session: &MediaSession, offer: &str, watching: &[Option<u32>]) -> String {
+  let mut pictures = watching.iter().copied();
   let sections: Vec<&str> = offer.split("\r\nm=").skip(1).collect();
   let mids: Vec<&str> = sections
     .iter()
@@ -69,7 +71,7 @@ pub(super) fn answer(session: &MediaSession, offer: &str, watching: Option<u32>)
     } else if section.starts_with("video") {
       let kept = extensions(section, &["abs-send-time", "transport-wide-cc"]);
       let _ = write!(sdp, "m=video 9 UDP/TLS/RTP/SAVPF 104 108\r\n{head}");
-      let _ = match watching {
+      let _ = match pictures.next().flatten() {
         Some(ssrc) => write!(
           sdp,
           "a=sendonly\r\n{kept}{PICTURE}a=msid:{ssrc} {ssrc}\r\na=ssrc:{ssrc} cname:{ssrc}\r\na=ssrc:{ssrc} msid:{ssrc} {ssrc}\r\n"
@@ -123,7 +125,7 @@ mod tests {
 
   #[test]
   fn each_section_gets_meets_side() {
-    let sdp = answer(&session(), OFFER, None);
+    let sdp = answer(&session(), OFFER, &[]);
     assert!(sdp.contains("a=group:BUNDLE 0 1 2 3 4\r\n"));
     let sections: Vec<&str> = sdp.split("\r\nm=").skip(1).collect();
     assert_eq!(sections.len(), 5);
@@ -142,9 +144,18 @@ mod tests {
 
   #[test]
   fn a_watched_picture_comes_under_its_own_ssrc() {
-    let sdp = answer(&session(), OFFER, Some(1_755_113_953));
+    let sdp = answer(&session(), OFFER, &[Some(1_755_113_953)]);
     assert!(sdp.contains("a=sendonly\r\na=rtpmap:104 VP8/90000"));
     assert!(sdp.contains("a=ssrc:1755113953 cname:1755113953\r\n"));
     assert!(!sdp.contains("a=inactive"));
+    // Each receiving video section takes the SSRC at its place; one without is inactive.
+    let two = OFFER.replace(
+      "m=application",
+      "m=video 9 UDP/TLS/RTP/SAVPF 104\r\na=mid:5\r\na=recvonly\r\nm=application",
+    );
+    let sdp = answer(&session(), &two, &[None, Some(77)]);
+    let sections: Vec<&str> = sdp.split("m=").collect();
+    assert!(sections[4].starts_with("video") && sections[4].contains("a=inactive"));
+    assert!(sections[5].starts_with("video") && sections[5].contains("a=ssrc:77 cname:77"));
   }
 }

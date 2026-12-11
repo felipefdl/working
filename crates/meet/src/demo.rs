@@ -18,6 +18,8 @@ const SPACE: &str = "spaces/demo";
 const OWN: &str = "spaces/demo/devices/1";
 /// The others: their device number and name.
 const OTHERS: [(u32, &str); 3] = [(2, "Jordan Park"), (3, "Riley Brooks"), (4, "Alex Kim")];
+/// Someone who asks to be let in a while into the call.
+const GUEST: (u32, &str) = (6, "Morgan Diaz");
 /// The device the person's own shared screen is.
 const OWN_SCREEN: u32 = 9;
 /// The device a shared screen is, and whose.
@@ -62,7 +64,20 @@ impl Demo {
       person: person.into(),
       picture: String::new(),
       here,
+      waiting: false,
       presentation,
+    });
+  }
+
+  /// Someone from outside asks to be let in.
+  fn knock(&self) {
+    self.tell(Change::Device {
+      name: device(GUEST.0),
+      person: GUEST.1.into(),
+      picture: String::new(),
+      here: false,
+      waiting: true,
+      presentation: false,
     });
   }
 
@@ -100,7 +115,6 @@ impl Demo {
           Change::HandLowered(name)
         });
       },
-      Order::Hand(_) => {},
       Order::Say(text) => {
         self.message(1, "You", &text);
         self.message(2, OTHERS[0].1, "Got it, thanks.");
@@ -108,6 +122,13 @@ impl Demo {
       Order::Share(screens) => {
         let _ = self.ends.events.send(Event::Sharing(screens.map(|_| device(OWN_SCREEN))));
       },
+      Order::Admit(name, admit) if name == device(GUEST.0) => {
+        self.person(GUEST.0, GUEST.1, false, admit);
+        if admit {
+          self.voice(GUEST.0, false);
+        }
+      },
+      Order::Hand(_) | Order::Admit(..) => {},
       Order::Leave => return false,
     }
     true
@@ -142,6 +163,7 @@ impl Demo {
         device: device(4),
       }),
       90 => self.message(3, OTHERS[1].1, "Sharing the roadmap now."),
+      110 => self.knock(),
       _ => {},
     }
     if tick >= 40 && tick.is_multiple_of(5) {
@@ -176,7 +198,12 @@ fn screen(step: u64) -> Picture {
     fill(640 + bar as u32 * 92, 620 - height, 60, height, [16, 163, 127]);
   }
   fill(620, 620, 580, 4, [60, 64, 72]);
-  Picture { width: WIDTH, height: HEIGHT, bgra }
+  Picture {
+    device: device(SCREEN.0),
+    width: WIDTH,
+    height: HEIGHT,
+    bgra,
+  }
 }
 
 /// Runs the made-up call until it is left or its handle is dropped.

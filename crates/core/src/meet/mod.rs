@@ -134,8 +134,9 @@ impl MediaSession {
   }
 
   /// The session description to answer `offer` with: Meet's side of each of its sections, in its order.
-  /// `watching` is the SSRC of the picture the offer's receiving video section takes, which is inactive without.
-  pub fn answer(&self, offer: &str, watching: Option<u32>) -> String {
+  /// `watching` is the SSRCs of the pictures the offer's receiving video sections take, in their order: a
+  /// section with none is inactive.
+  pub fn answer(&self, offer: &str, watching: &[Option<u32>]) -> String {
     sdp::answer(self, offer, watching)
   }
 }
@@ -294,14 +295,31 @@ impl Room {
 
   /// Takes the device out of the meeting, which everyone else sees at once.
   pub async fn leave(&self, device: &Device) -> Result<()> {
-    let state = [bytes(1, device.name.as_bytes()), varint(4, 6)].concat();
-    self
+    self.set_state(&device.name, frames::LEFT).await?;
+    Ok(())
+  }
+
+  /// Answers the device `name` (`spaces/<id>/devices/<n>`) that asks to be let in: admits it, or denies it. What
+  /// comes back is how the device is now: Meet tells the others of it, and the one who answered only here.
+  pub async fn admit(&self, name: &str, admit: bool) -> Result<Vec<Change>> {
+    let state = if admit {
+      frames::JOINED
+    } else {
+      frames::DENIED
+    };
+    self.set_state(name, state).await
+  }
+
+  /// Sets the state of a device in the meeting, as Meet numbers them, and gives what Meet answers of the device.
+  async fn set_state(&self, name: &str, state: u64) -> Result<Vec<Change>> {
+    let device = [bytes(1, name.as_bytes()), varint(4, state)].concat();
+    let (answer, _) = self
       .call(
         "MeetingDeviceService/UpdateMeetingDevice",
-        &[bytes(1, &state), bytes(2, &bytes(1, b"join_state"))].concat(),
+        &[bytes(1, &device), bytes(2, &bytes(1, b"join_state"))].concat(),
       )
       .await?;
-    Ok(())
+    Ok(frames::changes(&answer))
   }
 
   /// Tells the meeting that `device`, a second device, is presenting.

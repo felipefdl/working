@@ -5,8 +5,8 @@
 //! and the speaker (`call_audio.rs`), the screen picker (`screen.rs`), and what is drawn, from what the call
 //! tells: the people and who speaks, the screen someone shares, the chat, and the controls.
 //!
-//! There is no camera: nobody's video is sent or shown. A button in the top bar moves the meeting to the default
-//! browser for that, and a meeting that cannot be joined here goes there by itself.
+//! The user's own camera is not sent. A button in the top bar moves the meeting to the default browser for
+//! that, and a meeting that cannot be joined here goes there by itself.
 //!
 //! While the window is open its call is the live one of `gchat_core::meet::live`, so the MCP tools see it and
 //! press the same controls.
@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use crate::call_audio::{self, Audio, Devices, Route};
 use crate::call_chat::{Chat, ChatMessage};
-use crate::call_people::{self, Person, Roster};
+use crate::call_people::{self, Guest, Person, Roster};
 use crate::chrome;
 use crate::images::Images;
 use crate::keys;
@@ -49,6 +49,8 @@ const SEND: Duration = Duration::from_secs(8);
 const METER: Duration = Duration::from_millis(100);
 /// A person's picture on the stage, where nobody shares a screen.
 const TILE_SIZE: f32 = 72.0;
+/// A person's camera on the stage, in their picture's place.
+const CAMERA_TILE: (f32, f32) = (256.0, 144.0);
 
 const TOP_BAR_HEIGHT: f32 = 44.0;
 const CONTROLS_HEIGHT: f32 = 68.0;
@@ -132,6 +134,10 @@ impl Control {
 /// What the notification of a chat message is filed under, before the meeting's code: a click on it comes back
 /// with this key (`show_chat`).
 const CHAT_KEY: &str = "meet-chat/";
+/// What the notification of someone asking to be let in is filed under: a click on it brings the call forward.
+const DOOR_KEY: &str = "meet-door/";
+/// The height of the line that says someone asks to be let in.
+const GUEST_HEIGHT: f32 = 48.0;
 
 /// The open call windows, where a clicked chat notification finds its call.
 #[derive(Default)]
@@ -200,8 +206,12 @@ struct CallView {
   people: Vec<Person>,
   /// The microphone hears the user speak.
   speaking: bool,
-  /// The screen someone shares, as last decoded.
-  picture: Option<Arc<RenderImage>>,
+  /// The pictures of the call, each under the device that sends it and as last decoded: the screens people
+  /// share and their cameras.
+  pictures: Vec<(String, Arc<RenderImage>)>,
+  /// The room the stage has, in device pixels, and how many of those a point is, as last drawn.
+  stage: (u32, u32),
+  scale: f32,
   /// Redraws when a person's picture arrives.
   _images: Subscription,
   chat_scroll: ScrollHandle,
@@ -234,9 +244,29 @@ struct CallView {
   closing: Option<Task<()>>,
 }
 
-/// A decoded picture as GPUI draws one. Its bytes are already in the order GPUI keeps them.
-fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
-  let pixels = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
+/// The size a picture of `size` is drawn at in `room`, both in device pixels: `None` when it fits as it is, or
+/// nearly. A bigger one is made smaller here, with a filter that keeps text readable: drawn as it comes, GPUI
+/// would skip pixels, and a shared Retina screen reads jagged.
+fn fitted(size: (u32, u32), room: (u32, u32)) -> Option<(u32, u32)> {
+  if size.0 == 0 || size.1 == 0 || room.0 == 0 || room.1 == 0 {
+    return None;
+  }
+  let scale = (f64::from(room.0) / f64::from(size.0)).min(f64::from(room.1) / f64::from(size.1));
+  // Close to its own size the picture stays as it came: a filter would only soften it.
+  if scale > 0.9 {
+    return None;
+  }
+  let side = |length: u32| (f64::from(length) * scale).round().max(1.) as u32;
+  Some((side(size.0), side(size.1)))
+}
+
+/// A decoded picture as GPUI draws one, made to fit `room` (device pixels) when it is bigger. Its bytes are
+/// already in the order GPUI keeps them.
+fn render_image(picture: Picture, room: (u32, u32)) -> Option<Arc<RenderImage>> {
+  let mut pixels = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
+  if let Some((width, height)) = fitted((picture.width, picture.height), room) {
+    pixels = image::imageops::resize(&pixels, width, height, image::imageops::FilterType::CatmullRom);
+  }
   Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
 
@@ -265,10 +295,16 @@ impl CallView {
     let pictures = call.pictures().clone();
     let pictures = cx.spawn_in(window, async move |this, cx| {
       while let Ok(picture) = pictures.recv_async().await {
-        let Some(image) = render_image(picture) else {
+        let device = picture.device.clone();
+        let Ok(room) = this.update(cx, |this, _| this.room(&device)) else {
+          break;
+        };
+        // Off the main thread: a Retina screen is millions of pixels to filter.
+        let image = cx.background_executor().spawn(async move { render_image(picture, room) }).await;
+        let Some(image) = image else {
           continue;
         };
-        cx.update(|window, cx| this.update(cx, |this, cx| this.show(Some(image), window, cx)))
+        cx.update(|window, cx| this.update(cx, |this, cx| this.show(device, image, window, cx)))
           .ok();
       }
     });
@@ -330,7 +366,9 @@ impl CallView {
       roster: Roster::default(),
       people: Vec::new(),
       speaking: false,
-      picture: None,
+      pictures: Vec::new(),
+      stage: (0, 0),
+      scale: 1.,
       _images: cx.observe(&cx.global::<Images>().tick().clone(), |_, _, cx| cx.notify()),
       closing: None,
       url: url.to_string(),
@@ -468,14 +506,17 @@ impl CallView {
       },
       Event::Changed(change) => {
         let hand = self.roster.own_hand();
+        let waiting = self.roster.waiting().len();
         self.roster.apply(&change);
+        // Someone new asks to be let in: said aloud when the user is not looking at the call.
+        if let Some(guest) = self.roster.waiting().get(waiting).cloned() {
+          self.knocked(&guest, window, cx);
+        }
         // The hand follows the call where the call says otherwise: someone else can lower it.
         if self.roster.own_hand() != hand {
           self.state.hand = !hand;
         }
-        if !self.roster.watching() {
-          self.show(None, window, cx);
-        }
+        self.prune(window, cx);
       },
       Event::Speaking(devices) => self.roster.speaking(devices),
       Event::Sharing(screen) => {
@@ -521,6 +562,7 @@ impl CallView {
     self.live.set(live::Status {
       code: self.code.to_string(),
       joined: self.state.phase == Phase::Call,
+      waiting: self.roster.waiting().iter().map(|guest| guest.name.to_string()).collect(),
       people: self
         .people
         .iter()
@@ -545,8 +587,79 @@ impl CallView {
       Ask::Mute(muted) => self.set_mic(!muted, cx),
       Ask::Hand(raised) => self.set_hand(raised, cx),
       Ask::Say(text) => self.call.say(&text),
+      Ask::Admit(name, admit) => {
+        if let Some(guest) = self.roster.waiting().iter().find(|guest| guest.name.as_ref() == name) {
+          self.call.admit(&guest.id, admit);
+        }
+      },
       Ask::Leave => self.close(window, cx),
     }
+  }
+
+  /// Someone asks to be let in while the call's window is in the background: a notification says so, unless do
+  /// not disturb is on. A click on it brings the window forward, where the line with Admit and Deny is.
+  fn knocked(&mut self, guest: &Guest, window: &Window, cx: &App) {
+    if window.is_window_active() || crate::status::quiet(cx) {
+      return;
+    }
+    let thread = format!("{DOOR_KEY}{}", self.code);
+    let id = format!("{thread}/{}", guest.id);
+    let sound = cx.global::<Settings>().sound.resolved();
+    crate::notify::post(&id, &thread, &guest.name, Some("Meeting"), "Wants to join the call", sound);
+    self.notified.push(id);
+  }
+
+  /// The line of someone who asks to be let in: who, and the buttons that admit and deny them.
+  fn guest(guest: &Guest, images: &Images, cx: &mut Context<Self>) -> Div {
+    let url = (!guest.avatar.is_empty()).then_some(guest.avatar.as_ref());
+    let button = |id: &'static str, label: &'static str, background: Tone, foreground: Tone, admit: bool| {
+      let device = guest.id.clone();
+      div()
+        .id(ElementId::Name(format!("{id}-{}", guest.id).into()))
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .bg(rgb(background))
+        .text_size(FONT_SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(foreground))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .on_click(cx.listener(move |this, _, _, _| this.call.admit(&device, admit)))
+        .child(label)
+    };
+    let (deny, admit) = (
+      button("deny", "Deny", FIELD, TEXT, false),
+      button("admit", "Admit", ACCENT, BG, true),
+    );
+    h_flex()
+      .h(px(GUEST_HEIGHT))
+      .w_full()
+      .flex_shrink_0()
+      .px_4()
+      .gap_3()
+      .items_center()
+      .border_b_1()
+      .border_color(rgb(BORDER))
+      .child(avatar(images, cx, url, None, &guest.name, 28.))
+      .child(
+        h_flex()
+          .flex_1()
+          .min_w_0()
+          .gap_1()
+          .text_size(FONT_MD)
+          .child(
+            div()
+              .min_w_0()
+              .truncate()
+              .font_weight(FontWeight::SEMIBOLD)
+              .text_color(rgb(TEXT))
+              .child(guest.name.clone()),
+          )
+          .child(div().flex_shrink_0().text_color(rgb(MUTED)).child("wants to join")),
+      )
+      .child(deny)
+      .child(admit)
   }
 
   fn set_mic(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -565,18 +678,50 @@ impl CallView {
     }
   }
 
-  /// Shows the screen someone shares, or takes it away. The picture it replaces is given back to GPUI, which
-  /// would keep every one it ever drew.
-  fn show(&mut self, picture: Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
-    // A picture that was still on its way when the share ended.
-    let picture = picture.filter(|_| self.roster.watching());
-    if picture.is_none() && self.picture.is_none() {
+  /// The room the picture `device` sends is drawn in, in device pixels: a shared screen has the stage, split
+  /// between the screens there are; a camera has its tile.
+  fn room(&self, device: &str) -> (u32, u32) {
+    let screens = self.roster.screens();
+    if screens.contains(&device) {
+      let count = u32::try_from(screens.len()).unwrap_or(1).max(1);
+      return (self.stage.0 / count, self.stage.1);
+    }
+    let side = |length: f32| (length * self.scale).round() as u32;
+    (side(CAMERA_TILE.0), side(CAMERA_TILE.1))
+  }
+
+  /// Shows the newest picture `device` sent. The one it replaces is given back to GPUI, which would keep every
+  /// picture it ever drew.
+  fn show(&mut self, device: String, picture: Arc<RenderImage>, window: &mut Window, cx: &mut Context<Self>) {
+    // A picture that was still on its way when its screen or camera went off.
+    if !self.roster.shows(&device) {
       return;
     }
-    if let Some(old) = std::mem::replace(&mut self.picture, picture) {
-      cx.drop_image(old, Some(window));
+    if let Some((_, shown)) = self.pictures.iter_mut().find(|(sender, _)| *sender == device) {
+      cx.drop_image(std::mem::replace(shown, picture), Some(window));
+    } else {
+      self.pictures.push((device, picture));
     }
     cx.notify();
+  }
+
+  /// Takes away the pictures of screens and cameras that went off.
+  fn prune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pictures)
+      .into_iter()
+      .partition(|(device, _)| self.roster.shows(device));
+    self.pictures = kept;
+    for (_, picture) in gone {
+      cx.drop_image(picture, Some(window));
+    }
+  }
+
+  fn picture(&self, device: &str) -> Option<&Arc<RenderImage>> {
+    self
+      .pictures
+      .iter()
+      .find(|(sender, _)| sender == device)
+      .map(|(_, picture)| picture)
   }
 
   /// A chat message the call told of; `sender` is empty for the user's own. While the panel shows, every
@@ -1317,19 +1462,18 @@ impl CallView {
     })
   }
 
-  /// A person on the stage: their picture with a ring while they speak, their name, and what they are doing.
-  fn tile(person: &Person, images: &Images, cx: &App) -> Div {
+  /// A person on the stage: their camera when it is on, else their picture, with a ring while they speak; their
+  /// name; and what they are doing.
+  fn tile(&self, person: &Person, images: &Images, cx: &App) -> Div {
     let url = (!person.avatar.is_empty()).then_some(person.avatar.as_ref());
     let mark = |mark: Mark, name: Icon, tone: Tone| person.has(mark).then(|| icon(name, 13., tone));
-    v_flex()
-      .w(px(132.))
-      .gap_2()
-      .items_center()
-      .child(
+    let speaking = person.has(Mark::Speaking);
+    let face = self.picture(&person.id).map_or_else(
+      || {
         div()
           .p(px(3.))
           .rounded_full()
-          .when(person.has(Mark::Speaking), |ring| ring.bg(rgb(ACCENT)))
+          .when(speaking, |ring| ring.bg(rgb(ACCENT)))
           .child(div().p(px(2.)).rounded_full().bg(rgb(BG)).child(avatar(
             images,
             cx,
@@ -1337,40 +1481,62 @@ impl CallView {
             None,
             &person.name,
             TILE_SIZE,
-          ))),
-      )
-      .child(
-        h_flex()
-          .max_w_full()
-          .gap_1()
-          .items_center()
+          )))
+      },
+      |camera| {
+        div()
+          .p(px(3.))
+          .rounded(RADIUS_XL)
+          .when(speaking, |ring| ring.bg(rgb(ACCENT)))
           .child(
-            div()
-              .min_w_0()
-              .truncate()
-              .text_size(FONT_MD)
-              .text_color(rgb(TEXT))
-              .child(if person.me {
-                SharedString::from("You")
-              } else {
-                person.name.clone()
-              }),
+            img(ImageSource::Render(camera.clone()))
+              .w(px(CAMERA_TILE.0))
+              .h(px(CAMERA_TILE.1))
+              .rounded(RADIUS_MD)
+              .object_fit(ObjectFit::Cover),
           )
-          .children(mark(Mark::Muted, Icon::MicOff, MUTED))
-          .children(mark(Mark::Hand, Icon::Hand, ACCENT))
-          .children(mark(Mark::Presenting, Icon::ScreenShare, ACCENT)),
-      )
+      },
+    );
+    v_flex().min_w(px(132.)).gap_2().items_center().child(face).child(
+      h_flex()
+        .max_w_full()
+        .gap_1()
+        .items_center()
+        .child(
+          div()
+            .min_w_0()
+            .truncate()
+            .text_size(FONT_MD)
+            .text_color(rgb(TEXT))
+            .child(if person.me {
+              SharedString::from("You")
+            } else {
+              person.name.clone()
+            }),
+        )
+        .children(mark(Mark::Muted, Icon::MicOff, MUTED))
+        .children(mark(Mark::Hand, Icon::Hand, ACCENT))
+        .children(mark(Mark::Presenting, Icon::ScreenShare, ACCENT)),
+    )
   }
 
-  /// What the middle of the window shows: the screen someone shares, else the people.
+  /// What the middle of the window shows: the screens people share, side by side, else the people.
   fn stage(&self, cx: &App) -> Div {
     let stage = div().flex_1().min_w_0().h_full().flex().items_center().justify_center();
-    if let Some(picture) = &self.picture {
-      return stage.child(
-        img(ImageSource::Render(picture.clone()))
-          .size_full()
-          .object_fit(ObjectFit::Contain),
-      );
+    let screens: Vec<_> = self
+      .roster
+      .screens()
+      .into_iter()
+      .filter_map(|device| self.picture(device))
+      .collect();
+    if !screens.is_empty() {
+      return stage.gap_1().children(screens.into_iter().map(|screen| {
+        div().flex_1().min_w_0().h_full().child(
+          img(ImageSource::Render(screen.clone()))
+            .size_full()
+            .object_fit(ObjectFit::Contain),
+        )
+      }));
     }
     let note = |text: &'static str| div().text_size(FONT_MD).text_color(rgb(MUTED)).child(text);
     if self.state.phase == Phase::Joining {
@@ -1388,7 +1554,7 @@ impl CallView {
             .flex_wrap()
             .gap_5()
             .justify_center()
-            .children(self.people.iter().map(|person| Self::tile(person, images, cx))),
+            .children(self.people.iter().map(|person| self.tile(person, images, cx))),
         )
         .children(self.state.presenting.then(|| note("You are sharing your screen")))
         .children((self.people.len() < 2).then(|| note("Nobody else is here"))),
@@ -1591,6 +1757,21 @@ impl Render for CallView {
     } else {
       None
     };
+    // What is left of the window for the stage, in the screen's own pixels: a shared screen is fitted to it.
+    let room = |length: f32| (length.max(0.) * window.scale_factor()).round() as u32;
+    let viewport = window.viewport_size();
+    self.scale = window.scale_factor();
+    // The people asking to be let in, each on a line of their own over the stage.
+    let waiting = self.roster.waiting().to_vec();
+    let guests: Vec<Div> = {
+      let images = cx.global::<Images>().clone();
+      waiting.iter().map(|guest| Self::guest(guest, &images, cx)).collect()
+    };
+    let doors = GUEST_HEIGHT * waiting.len() as f32;
+    self.stage = (
+      room(width - if side.is_some() { panel } else { 0. }),
+      room(viewport.height.as_f32() - TOP_BAR_HEIGHT - doors - if native { CONTROLS_HEIGHT } else { 0. }),
+    );
     v_flex()
       .size_full()
       .bg(rgb(BG))
@@ -1605,6 +1786,7 @@ impl Render for CallView {
       .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.press(Control::Chat, window, cx)))
       .on_action(cx.listener(|this, _: &LeaveCall, window, cx| this.press(Control::Leave, window, cx)))
       .child(chrome::top_bar(bar, TOP_BAR_HEIGHT))
+      .children(guests)
       .child(
         h_flex()
           .flex_1()
@@ -1702,10 +1884,14 @@ pub fn close_window(window: AnyWindowHandle, cx: &mut App) -> bool {
 }
 
 /// A notification was clicked: when `key` is the one of a call's chat, that call's window comes forward with its
-/// chat panel showing. Says whether the key was a call's.
+/// chat panel showing; when it is the one of someone asking to be let in, the window comes forward as it is. Says
+/// whether the key was a call's.
 pub fn show_chat(key: &str, cx: &mut App) -> bool {
-  let Some(code) = key.strip_prefix(CHAT_KEY) else {
-    return false;
+  // Someone at the door: the window comes forward as it is, with their line on it.
+  let (code, chat) = match (key.strip_prefix(CHAT_KEY), key.strip_prefix(DOOR_KEY)) {
+    (Some(code), _) => (code, true),
+    (None, Some(code)) => (code, false),
+    (None, None) => return false,
   };
   let call = cx.try_global::<Calls>().and_then(|calls| {
     calls
@@ -1720,7 +1906,7 @@ pub fn show_chat(key: &str, cx: &mut App) -> bool {
         cx.activate(true);
         window.activate_window();
         view.update(cx, |this, cx| {
-          if !this.chat_shown {
+          if chat && !this.chat_shown {
             this.toggle_chat(window, cx);
           }
         });
@@ -1732,7 +1918,20 @@ pub fn show_chat(key: &str, cx: &mut App) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::code_of;
+  use super::{code_of, fitted};
+
+  #[test]
+  fn a_big_picture_is_fitted_to_the_stage() {
+    // A Retina screen in a stage half its size: scaled to fit, keeping its shape.
+    assert_eq!(fitted((3078, 1684), (1600, 1200)), Some((1600, 875)));
+    // The height is what is short.
+    assert_eq!(fitted((1920, 1080), (1920, 540)), Some((960, 540)));
+    // Fits, nearly fits, or is smaller: left as it came.
+    assert_eq!(fitted((1920, 1050), (1920, 1080)), None);
+    assert_eq!(fitted((1920, 1050), (1800, 1000)), None);
+    assert_eq!(fitted((640, 360), (2200, 1300)), None);
+    assert_eq!(fitted((0, 0), (100, 100)), None);
+  }
 
   #[test]
   fn the_code_is_the_end_of_the_links_path() {

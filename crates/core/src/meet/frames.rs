@@ -232,6 +232,12 @@ pub struct Stream {
   pub off: bool,
 }
 
+/// A device's states in a meeting, as Meet numbers them: in it, asking to be let in, refused, and gone.
+pub(super) const JOINED: u64 = 1;
+const WAITING: u64 = 3;
+pub(super) const DENIED: u64 = 4;
+pub(super) const LEFT: u64 = 6;
+
 /// One thing a call told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -245,6 +251,8 @@ pub enum Change {
     picture: String,
     /// In the call, rather than gone.
     here: bool,
+    /// Asking to be let in: someone in the call admits or denies them.
+    waiting: bool,
     /// The second device a person's shared screen is.
     presentation: bool,
   },
@@ -328,7 +336,8 @@ fn shape(fields: &Fields) -> Option<Change> {
       return Some(Change::Device {
         person: wire::text(fields, 2).unwrap_or_default(),
         picture: wire::text(fields, 3).unwrap_or_default(),
-        here: wire::number(fields, 4) == 1,
+        here: wire::number(fields, 4) == JOINED,
+        waiting: wire::number(fields, 4) == WAITING,
         presentation: wire::number(fields, 25) == 2,
         name,
       });
@@ -439,6 +448,7 @@ mod tests {
         person: "Jordan Park".into(),
         picture: "https://example.com/p".into(),
         here: true,
+        waiting: false,
         presentation: true,
       }]
     );
