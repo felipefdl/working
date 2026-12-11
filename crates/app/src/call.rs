@@ -24,7 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::call_audio::{self, Audio, Devices, Route};
-use crate::call_camera::Camera;
+use crate::call_camera::{self, Camera, Cameras};
 use crate::call_chat::{Chat, ChatMessage};
 use crate::call_people::{self, Guest, Person, Roster};
 use crate::chrome;
@@ -33,7 +33,7 @@ use crate::keys;
 use crate::permissions;
 use crate::root::ShowMain;
 use crate::screen::{self, End, Share};
-use crate::settings::{CallAudio, Settings};
+use crate::settings::{CallAudio, CallCamera, Settings};
 use crate::theme::{
   self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_XS, GREEN, HANGUP, MUTED, OFF_BG,
   RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT, Tone, WHITE, rgb,
@@ -141,7 +141,7 @@ impl Control {
       Self::Mic if state.mic => "Turn off microphone",
       Self::Mic => "Turn on microphone",
       Self::Audio if audio_shown => "Hide audio settings",
-      Self::Audio => "Audio settings",
+      Self::Audio => "Audio and camera settings",
       Self::Camera if state.camera => "Turn off camera",
       Self::Camera => "Turn on camera",
       Self::Share if state.presenting => "Stop presenting",
@@ -255,6 +255,10 @@ struct CallView {
   /// The screen share, from the macOS picker to its end, with the tasks that pass its pictures to the call and
   /// hear its end.
   share: Option<(Share, Task<()>, Task<()>)>,
+  /// The cameras there are, for the panel.
+  cameras: Cameras,
+  /// The camera `camera` was asked for: the chosen one, or none for the system's own.
+  camera_choice: Option<String>,
   /// The camera, while it is on, with the task that shows the user their own picture.
   camera: Option<(Camera, Task<()>)>,
   /// The user's own camera as they see it, mirrored.
@@ -426,6 +430,8 @@ impl CallView {
       _preview_reset: None,
       notified: Vec::new(),
       share: None,
+      cameras: Cameras::default(),
+      camera_choice: None,
       camera: None,
       mirror: None,
       camera_asked: false,
@@ -436,16 +442,32 @@ impl CallView {
       _asks: asks,
       _meter: meter,
       _settings: cx.observe_global::<Settings>(|this, cx| {
-        if cx.global::<Settings>().call_audio != this.audio_choice {
+        let settings = cx.global::<Settings>();
+        let (audio, no_camera, camera) = (
+          settings.call_audio != this.audio_choice,
+          settings.call_camera == CallCamera::AlwaysOff,
+          settings.camera.clone(),
+        );
+        if audio {
           this.start_audio(cx);
         }
+        if this.camera.is_some() {
+          if no_camera {
+            this.set_camera(false, cx);
+          } else if camera != this.camera_choice {
+            // Another camera was chosen: the call goes on sending, from that one.
+            this.camera = None;
+            this.open_camera(cx);
+          }
+        }
+        this.publish(cx);
         cx.notify();
       }),
       _draft: draft_events,
       _main: cx.observe_global::<crate::Main>(|_, cx| cx.notify()),
     };
     this.start_audio(cx);
-    this.publish();
+    this.publish(cx);
     this
   }
 
@@ -526,9 +548,10 @@ impl CallView {
       }
     }
     if self.audio_shown {
-      let devices = call_audio::devices();
-      if devices != self.devices {
+      let (devices, cameras) = (call_audio::devices(), call_camera::cameras());
+      if devices != self.devices || cameras != self.cameras {
         self.devices = devices;
+        self.cameras = cameras;
         cx.notify();
       }
     }
@@ -540,6 +563,9 @@ impl CallView {
       Event::Joined(device) => {
         self.roster.joined(device);
         self.state.phase = Phase::Call;
+        if cx.global::<Settings>().call_camera == CallCamera::StartOn {
+          self.set_camera(true, cx);
+        }
       },
       Event::Changed(Change::Message { name, device, person, text, seconds }) => {
         let sender = if self.roster.is_own(&device) {
@@ -599,15 +625,16 @@ impl CallView {
     ];
     let mine: Vec<Mark> = mine.into_iter().filter_map(|(mark, on)| on.then_some(mark)).collect();
     self.people = self.roster.people(&mine);
-    self.publish();
+    self.publish(cx);
     cx.notify();
   }
 
   /// Says what the call looks like now to whoever reads the live call (the MCP tools).
-  fn publish(&self) {
+  fn publish(&self, cx: &App) {
     self.live.set(live::Status {
       code: self.code.to_string(),
       joined: self.state.phase == Phase::Call,
+      no_camera: cx.global::<Settings>().call_camera == CallCamera::AlwaysOff,
       waiting: self.roster.waiting().iter().map(|guest| guest.name.to_string()).collect(),
       people: self
         .people
@@ -853,6 +880,7 @@ impl CallView {
     self.audio_shown.toggle();
     if self.audio_shown {
       self.devices = call_audio::devices();
+      self.cameras = call_camera::cameras();
     }
     cx.notify();
   }
@@ -898,7 +926,7 @@ impl CallView {
       self.refresh(cx);
       return;
     }
-    if self.camera.is_some() {
+    if self.camera.is_some() || cx.global::<Settings>().call_camera == CallCamera::AlwaysOff {
       return;
     }
     match permissions::camera() {
@@ -915,15 +943,23 @@ impl CallView {
         return;
       },
     }
+    self.open_camera(cx);
+  }
+
+  /// Opens the chosen camera and gives the call its pictures, in place of the camera there was.
+  fn open_camera(&mut self, cx: &mut Context<Self>) {
+    self.camera_choice = cx.global::<Settings>().camera.clone();
     // One picture of slack each way: the camera skips what the call or the window has not taken.
     let (frame_tx, frame_rx) = flume::bounded(1);
     let (mirror_tx, mirror_rx) = flume::bounded::<Picture>(1);
-    let camera = match Camera::start(frame_tx, mirror_tx) {
+    let camera = match Camera::start(self.camera_choice.as_deref(), frame_tx, mirror_tx) {
       Ok(camera) => camera,
       Err(error) => {
         tracing::warn!("call camera: {error}");
         self.camera_error = Some(format!("No camera: {error}.").into());
-        cx.notify();
+        // The camera this one was to replace is gone too.
+        self.set_camera(false, cx);
+        self.camera_error = Some(format!("No camera: {error}.").into());
         return;
       },
     };
@@ -1253,7 +1289,7 @@ impl CallView {
                    names: &[SharedString],
                    chosen: Option<&String>,
                    in_use: Option<SharedString>,
-                   slot: fn(&mut CallAudio) -> &mut Option<String>,
+                   slot: fn(&mut Settings) -> &mut Option<String>,
                    cx: &mut Context<Self>| {
       let open = self.device_list == Some(title);
       let text = |name: SharedString, note: Option<SharedString>| {
@@ -1313,7 +1349,7 @@ impl CallView {
           .on_click(cx.listener(move |this, _, _, cx| {
             this.device_list = None;
             let choice = choice.clone();
-            Settings::update(cx, |settings| *slot(&mut settings.call_audio) = choice);
+            Settings::update(cx, |settings| *slot(settings) = choice);
             cx.notify();
           }))
           .child(
@@ -1351,7 +1387,7 @@ impl CallView {
       &names(&self.devices.mics),
       audio.mic.as_ref(),
       standing(&self.devices.default_mic),
-      |audio| &mut audio.mic,
+      |settings| &mut settings.call_audio.mic,
       cx,
     );
     let speakers = section(
@@ -1359,13 +1395,27 @@ impl CallView {
       &names(&self.devices.speakers),
       audio.speaker.as_ref(),
       standing(&self.devices.default_speaker),
-      |audio| &mut audio.speaker,
+      |settings| &mut settings.call_audio.speaker,
       cx,
     );
+    let settings = cx.global::<Settings>();
+    let (no_camera, camera) = (settings.call_camera == CallCamera::AlwaysOff, settings.camera.clone());
+    // "Camera always off" leaves no camera to choose.
+    let cameras = (!no_camera).then(|| {
+      section(
+        "Camera",
+        &names(&self.cameras.names),
+        camera.as_ref(),
+        standing(&self.cameras.default),
+        |settings| &mut settings.camera,
+        cx,
+      )
+    });
     let list = v_flex()
       .w_full()
       .child(microphones)
       .child(speakers)
+      .children(cameras)
       .child(label("Processing"))
       .child(toggle(
         "voice-processing",
@@ -1411,7 +1461,7 @@ impl CallView {
       .border_l_1()
       .border_color(rgb(BORDER))
       .child(Self::panel_head(
-        "Audio",
+        "Audio and camera",
         "audio-close",
         cx.listener(|this, _, window, cx| this.toggle_audio(window, cx)),
       ))
@@ -1834,15 +1884,18 @@ impl Render for CallView {
           cx,
         ))
         .child(Self::named(Self::mic(state), Control::Mic, cx))
-        .child(Self::named(
-          if state.camera {
-            Self::control("camera", Icon::Video, FIELD)
-          } else {
-            Self::control("camera", Icon::VideoOff, OFF_BG)
-          },
-          Control::Camera,
-          cx,
-        ))
+        // "Camera always off": no camera button anywhere.
+        .children((cx.global::<Settings>().call_camera != CallCamera::AlwaysOff).then(|| {
+          Self::named(
+            if state.camera {
+              Self::control("camera", Icon::Video, FIELD)
+            } else {
+              Self::control("camera", Icon::VideoOff, OFF_BG)
+            },
+            Control::Camera,
+            cx,
+          )
+        }))
         // The picker for a shared screen needs macOS 14.
         .children(screen::available().then(|| {
           Self::named(

@@ -17,6 +17,18 @@ use crate::theme::{self, ACCENT, ACCENT_BG, BORDER, MUTED, POPOVER, ROW_HOVER, R
 const MCP_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const MCP_PORT: u16 = 3021;
 
+/// The camera at the start of a call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallCamera {
+  /// Off until its button turns it on.
+  #[default]
+  StartOff,
+  /// On as soon as the call is joined.
+  StartOn,
+  /// Calls never get the camera, and have no camera button.
+  AlwaysOff,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Appearance {
   /// Follows the system appearance.
@@ -491,6 +503,10 @@ pub struct Settings {
   /// Order of each Google Chat sidebar section, by `Section::key`. A section without an entry uses its own
   /// default: A to Z for people, newest first elsewhere, as the web app does.
   pub section_sort: BTreeMap<String, Sort>,
+  /// The camera at the start of a call, or never.
+  pub call_camera: CallCamera,
+  /// The camera of a call, by the name the system gives it. Absent is the system's own.
+  pub camera: Option<String>,
   /// Open Google Meet in Working's call window. Off opens the link in the browser.
   pub meet_builtin: bool,
   /// After the call button posts a meeting, join it. Off only posts the link.
@@ -583,6 +599,8 @@ impl Default for Settings {
       list_window: ListWindow::default(),
       thread_view: ThreadView::default(),
       section_sort: BTreeMap::new(),
+      call_camera: CallCamera::default(),
+      camera: None,
       meet_builtin: true,
       meet_auto_open: true,
       call_audio: CallAudio::default(),

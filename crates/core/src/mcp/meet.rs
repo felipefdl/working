@@ -276,6 +276,9 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
   if engine.readonly() {
     return Err("Working runs in read-only mode: nothing was changed in the call.".into());
   }
+  if ask == Ask::Camera(true) && live::status().is_some_and(|status| status.no_camera) {
+    return Err("Camera always off is on in Working's settings: the camera stays off.".into());
+  }
   let done = match &ask {
     Ask::Mute(true) => "The microphone is off.",
     Ask::Mute(false) => "The microphone is on.",
@@ -394,6 +397,7 @@ mod tests {
   #[test]
   fn a_call_reads_as_its_people_and_its_chat() {
     let status = Status {
+      no_camera: false,
       code: "abc-defg-hij".into(),
       joined: true,
       people: vec![

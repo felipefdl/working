@@ -23,8 +23,8 @@ use crate::notify;
 use crate::permissions::{self, Status};
 use crate::rewrite::{self, Model};
 use crate::settings::{
-  self, ActivityStatus, Appearance, DEFAULT_REWRITE_INSTRUCTION, Layout, ListWindow, McpState, MessageStyle,
-  RewriteChoice, RewriteTool, Settings, SidebarMode, SidebarSide, Sound, ThreadView,
+  self, ActivityStatus, Appearance, CallCamera, DEFAULT_REWRITE_INSTRUCTION, Layout, ListWindow, McpState,
+  MessageStyle, RewriteChoice, RewriteTool, Settings, SidebarMode, SidebarSide, Sound, ThreadView,
 };
 use crate::status::{self, DndState};
 use crate::theme::{
@@ -1160,42 +1160,77 @@ impl SettingsView {
   fn calls(settings: Settings) -> Div {
     // Only macOS has a call window (elsewhere meetings open in the browser), so its switch shows only there.
     let call_window = cfg!(target_os = "macos");
-    v_flex().gap_5().child(Self::group(
-      "Meet",
-      Self::card()
-        .when(call_window, |card| {
-          card.child(
-            Self::row(
-              "Built-in Google Meet",
-              if settings.meet {
-                "Open meetings in Working. Off opens them in the browser.".to_string()
-              } else {
-                format!("Meetings open in the browser. {}", feature_off("Meet"))
-              },
-              true,
+    v_flex()
+      .gap_5()
+      .child(Self::group(
+        "Meet",
+        Self::card()
+          .when(call_window, |card| {
+            card.child(
+              Self::row(
+                "Built-in Google Meet",
+                if settings.meet {
+                  "Open meetings in Working. Off opens them in the browser.".to_string()
+                } else {
+                  format!("Meetings open in the browser. {}", feature_off("Meet"))
+                },
+                true,
+              )
+              .child(Self::gated_toggle(
+                "meet-builtin",
+                settings.meet_builtin,
+                settings.meet,
+                |settings| {
+                  settings.meet_builtin.toggle();
+                },
+              )),
             )
-            .child(Self::gated_toggle(
-              "meet-builtin",
-              settings.meet_builtin,
-              settings.meet,
-              |settings| {
-                settings.meet_builtin.toggle();
-              },
-            )),
-          )
-        })
-        .child(
-          Self::row(
-            "Open meetings automatically",
-            "After you start a meeting, join it. Off only posts the link.",
-            !call_window,
-          )
+          })
           .child(
-            Self::toggle("meet-auto-open", settings.meet_auto_open)
-              .on_click(|_, _, cx| Settings::update(cx, |settings| settings.meet_auto_open.toggle())),
+            Self::row(
+              "Open meetings automatically",
+              "After you start a meeting, join it. Off only posts the link.",
+              !call_window,
+            )
+            .child(
+              Self::toggle("meet-auto-open", settings.meet_auto_open)
+                .on_click(|_, _, cx| Settings::update(cx, |settings| settings.meet_auto_open.toggle())),
+            ),
           ),
-        ),
-    ))
+      ))
+      .when(call_window, |calls| {
+        let options = [
+          (
+            CallCamera::StartOff,
+            "camera-start-off",
+            "Off when a call starts",
+            "The camera button turns it on.",
+          ),
+          (
+            CallCamera::StartOn,
+            "camera-start-on",
+            "On when a call starts",
+            "The others see you as soon as you join.",
+          ),
+          (
+            CallCamera::AlwaysOff,
+            "camera-always-off",
+            "Always off",
+            "Calls never get the camera, and have no camera button.",
+          ),
+        ];
+        let mut choices = Self::card();
+        for (ix, (value, id, title, detail)) in options.into_iter().enumerate() {
+          choices = choices.child(
+            Self::row(title, detail, ix == 0)
+              .id(id)
+              .cursor_pointer()
+              .on_click(move |_, _, cx| Settings::update(cx, |settings| settings.call_camera = value))
+              .child(Self::radio(value == settings.call_camera)),
+          );
+        }
+        calls.child(Self::group("Camera", choices))
+      })
   }
 
   fn radio(selected: bool) -> Div {

@@ -73,6 +73,8 @@ pub struct Status {
   pub people: Vec<Person>,
   /// The names of the people asking to be let in.
   pub waiting: Vec<String>,
+  /// The person's settings keep the camera off in every call.
+  pub no_camera: bool,
   /// The chat's messages, oldest first: who wrote each (empty for the signed-in person) and its text.
   pub messages: Vec<(String, String)>,
 }
