@@ -4,7 +4,8 @@
 //! user sees is ours: `call.js` strips the page down to the video tiles and joins by itself, with the camera
 //! kept away from the page until the camera button here turns it on,
 //! and this window draws the top bar and the controls, which click Meet's own buttons through that script. A
-//! button in the top bar brings Google's interface back, for anything the stripped view hides.
+//! button in the top bar moves the meeting to the default browser, for anything the stripped view hides, and a
+//! meeting the script finds nothing to join in goes there by itself.
 //!
 //! The call's chat is Meet's too: the script reads the messages out of Meet's chat panel and writes into its
 //! field, and the panel beside the tiles here draws them.
@@ -179,8 +180,6 @@ struct CallState {
   mic: Option<bool>,
   camera: Option<bool>,
   hand: bool,
-  /// Our stripped view is showing (the default), rather than Meet's own web interface.
-  custom: bool,
   /// The user is sharing their screen.
   presenting: bool,
   /// How loud the microphone is right now, 0 (silent or muted) to 4.
@@ -188,7 +187,7 @@ struct CallState {
 }
 
 impl CallState {
-  /// Parses the script's `phase|mic|camera|hand|custom|presenting|voice` report.
+  /// Parses the script's `phase|mic|camera|hand|presenting|voice` report.
   fn parse(report: &str) -> Option<Self> {
     let mut parts = report.split('|');
     let phase = match parts.next()? {
@@ -205,7 +204,6 @@ impl CallState {
     let mic = device(parts.next()?);
     let camera = device(parts.next()?);
     let hand = parts.next()? == "1";
-    let custom = parts.next()? == "1";
     let presenting = parts.next()? == "1";
     let voice = parts.next()?.parse().ok()?;
     Some(Self {
@@ -213,7 +211,6 @@ impl CallState {
       mic,
       camera,
       hand,
-      custom,
       presenting,
       voice,
     })
@@ -337,6 +334,12 @@ impl CallView {
           this.update(cx, |this, cx| this.send_audio(cx)).ok();
           continue;
         }
+        // Nothing to join by itself (a blocked meeting, an error page): the browser has Google's whole page.
+        if report == "browser" {
+          cx.update(|window, cx| this.update(cx, |this, cx| this.open_in_browser(window, cx)))
+            .ok();
+          continue;
+        }
         if let Some(devices) = report.strip_prefix("audio|") {
           if let Ok(devices) = serde_json::from_str::<Devices>(devices) {
             this
@@ -417,7 +420,6 @@ impl CallView {
       mic: None,
       camera: None,
       hand: false,
-      custom: true,
       presenting: false,
       voice: 0,
     };
@@ -1078,6 +1080,12 @@ impl CallView {
       )
   }
 
+  /// Moves the meeting to the default browser: opens it there and closes this window.
+  fn open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    cx.open_url(&self.url);
+    self.close(window, cx);
+  }
+
   fn on_report(&mut self, state: CallState, window: &mut Window, cx: &mut Context<Self>) {
     if state.phase == Phase::Ended {
       self.close(window, cx);
@@ -1282,7 +1290,6 @@ impl Render for CallView {
     let state = self.state;
     // "Camera always off": no camera button anywhere, so the page never gets the real camera.
     let camera_off = cx.global::<Settings>().camera_off;
-    let custom = state.custom;
 
     let bar = h_flex()
       .w_full()
@@ -1301,75 +1308,48 @@ impl Render for CallView {
           .child("Meeting"),
       )
       .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(self.code.clone()))
-      // A fallback for when the stripped view breaks or hides something: Meet's own web interface.
+      // For anything the stripped view hides: the meeting in the default browser, and this window closed.
       .child(
         div()
-          .id("toggle-interface")
+          .id("open-in-browser")
           .occlude()
           .px_2()
           .rounded(RADIUS_SM)
-          .bg(rgb(if custom { FIELD } else { ACCENT_BG }))
+          .bg(rgb(FIELD))
           .text_size(FONT_XS)
-          .text_color(rgb(if custom { MUTED } else { TEXT }))
+          .text_color(rgb(MUTED))
           .cursor_pointer()
           .hover(|s| s.opacity(0.85))
           .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-          .on_click(cx.listener(move |this, _, _, cx| {
-            this.run(if custom { "setCustom(false)" } else { "setCustom(true)" }, cx);
-          }))
-          .child("WebUI"),
+          .on_click(cx.listener(|this, _, window, cx| this.open_in_browser(window, cx)))
+          .child("Open in browser"),
       )
       .child(self.people_row(width, cx));
     // Under this width the bar has no room for the button's words beside the others.
     #[cfg(target_os = "macos")]
     let bar = bar.children(Self::main_button(width >= 720., window, cx));
-    let bar = bar
-      .child(
-        h_flex()
-          .id("copy-link")
-          .occlude()
-          .gap_1p5()
-          .px_3()
-          .py_1()
-          .items_center()
-          .rounded_full()
-          .bg(rgb(FIELD))
-          .text_size(FONT_SM)
-          .text_color(rgb(TEXT))
-          .cursor_pointer()
-          .hover(|s| s.opacity(0.85))
-          .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-          .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
-          .child(icon(Icon::Copy, 13., TEXT))
-          .child(if self.copied { "Copied" } else { "Copy link" }),
-      )
-      // The web interface hides our controls, but its camera button only works once this switch is on.
-      .children((!custom && !camera_off).then(|| {
-        let on = state.camera == Some(true);
-        h_flex()
-          .id("camera-switch")
-          .occlude()
-          .gap_1p5()
-          .px_3()
-          .py_1()
-          .items_center()
-          .rounded_full()
-          .bg(rgb(if on { FIELD } else { OFF_BG }))
-          .text_size(FONT_SM)
-          .text_color(rgb(TEXT))
-          .cursor_pointer()
-          .hover(|s| s.opacity(0.85))
-          .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-          .on_click(cx.listener(move |this, _, _, cx| {
-            this.run(if on { "setCamera(false)" } else { "setCamera(true)" }, cx);
-          }))
-          .child(icon(if on { Icon::Video } else { Icon::VideoOff }, 13., TEXT))
-          .child(if on { "Camera on" } else { "Camera off" })
-      }));
+    let bar = bar.child(
+      h_flex()
+        .id("copy-link")
+        .occlude()
+        .gap_1p5()
+        .px_3()
+        .py_1()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(FIELD))
+        .text_size(FONT_SM)
+        .text_color(rgb(TEXT))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
+        .child(icon(Icon::Copy, 13., TEXT))
+        .child(if self.copied { "Copied" } else { "Copy link" }),
+    );
 
-    // The controls are the app's only in its own view of a call: Google's interface has its own, and the lobby
-    // passes by itself.
-    let native = custom && state.phase == Phase::Call;
+    // The controls show in a call: the lobby passes by itself.
+    let native = state.phase == Phase::Call;
     if !native {
       self.hint = None;
     }
@@ -1495,7 +1475,7 @@ impl Render for CallView {
         ))
     });
 
-    // The chat belongs to the stripped view: Google's interface has its own panel.
+    // The chat is part of a call.
     let panel = (width * CHAT_SHARE).clamp(*CHAT_WIDTH.start(), *CHAT_WIDTH.end());
     let side = if !native {
       None
@@ -1511,7 +1491,7 @@ impl Render for CallView {
       .bg(rgb(BG))
       .font_family(theme::sans())
       .track_focus(&self.focus)
-      // Only with the app's controls on screen: in Google's interface the keys are Meet's.
+      // Only with the app's controls on screen.
       .when(native, |root| root.key_context(KEY_CONTEXT))
       .on_action(cx.listener(|this, _: &ToggleMic, window, cx| this.press(Control::Mic, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleAudio, window, cx| this.press(Control::Audio, window, cx)))
@@ -1654,17 +1634,16 @@ mod tests {
 
   #[test]
   fn parse_report() {
-    let state = CallState::parse("call|1|0|1|1|0|3").expect("shape");
+    let state = CallState::parse("call|1|0|1|0|3").expect("shape");
     assert_eq!(state.phase, Phase::Call);
     assert_eq!(state.mic, Some(true));
     assert_eq!(state.camera, Some(false));
     assert!(state.hand);
-    assert!(state.custom);
     assert!(!state.presenting);
     assert_eq!(state.voice, 3);
     assert!(CallState::parse("call|1|0").is_none());
-    assert!(CallState::parse("nope|1|0|0|0|0|0").is_none());
-    let lobby = CallState::parse("lobby|-|-|0|1|0|0").expect("none devices");
+    assert!(CallState::parse("nope|1|0|0|0|0").is_none());
+    let lobby = CallState::parse("lobby|-|-|0|0|0").expect("none devices");
     assert_eq!(lobby.phase, Phase::Lobby);
     assert_eq!(lobby.mic, None);
     assert_eq!(lobby.camera, None);

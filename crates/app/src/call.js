@@ -73,7 +73,8 @@
     html.working-min.working-call.working-stage.working-stage-alone main > div[data-working="stage"] { right: 6px; }
   `;
 
-  let custom = true;
+  // Set once the meeting was handed to the browser, for a page with nothing to join.
+  let gaveUp = false;
   // While the stripped view shows, the keyboard is the app's: its control bar has a key for every button. Meet's own
   // shortcuts (Cmd+D, Cmd+E, the space bar that unmutes while held, ...) would act on controls nobody sees, so no
   // key reaches Meet's code or a focused button of its hidden interface. This runs before Meet's code, so these
@@ -82,7 +83,6 @@
     window.addEventListener(
       type,
       (event) => {
-        if (!custom) return;
         event.stopImmediatePropagation();
         event.preventDefault();
       },
@@ -174,10 +174,12 @@
     if (inCall) joined = true;
     const phase = inCall ? 'call' : joined ? 'ended' : 'lobby';
 
-    if (phase === 'lobby' && custom) {
+    if (phase === 'lobby') {
       const allow = byText(/^Allow microphone and camera$/);
-      // Also "Join now without camera", which Meet shows when it has no camera to offer.
-      const join = byText(/^(Join now|Ask to join|Switch here)/);
+      // Also "Join now without camera", which Meet shows when it has no camera to offer. A button Meet keeps
+      // disabled (a guest's, until they give a name) is not a way in.
+      const found = byText(/^(Join now|Ask to join|Switch here)/);
+      const join = found && !found.disabled && found.getAttribute('aria-disabled') !== 'true' ? found : null;
       if (allow) {
         click(allow);
       } else if (join && Date.now() - joinClickedAt > 2500) {
@@ -185,8 +187,11 @@
         joinClickedAt = Date.now();
         click(join);
       }
-      // Nothing to join automatically (a blocked meeting, an error page): show Google's page as it is.
-      if (!joinClickedAt && Date.now() - started > 20000) custom = false;
+      // Nothing to join automatically (a blocked meeting, an error page): the app moves the meeting to the browser.
+      if (!joinClickedAt && !gaveUp && Date.now() - started > 20000) {
+        gaveUp = true;
+        window.ipc.postMessage('browser');
+      }
     }
     // With the switch off, Meet's own camera toggle is kept off too, so nobody sees a black tile. Meet's
     // label lags a click, hence the pause between tries.
@@ -222,7 +227,7 @@
     }
 
     const sharing = !!stopPresenting();
-    root.classList.toggle('working-min', custom);
+    root.classList.add('working-min');
     root.classList.toggle('working-lobby', phase === 'lobby');
     root.classList.toggle('working-call', phase === 'call');
     root.classList.toggle('working-stage', staged > 0);
@@ -235,7 +240,7 @@
     const raised = /^lower hand/i.test(label(hand())) ? '1' : '0';
     const camera = !cam() ? '-' : cameraAllowed && isOn(cam()) === '1' ? '1' : '0';
     const presenting = sharing ? '1' : '0';
-    summary = [phase, micState(), camera, raised, custom ? '1' : '0', presenting].join('|');
+    summary = [phase, micState(), camera, raised, presenting].join('|');
     report();
     if (phase === 'call' && micLost() && Date.now() - micNudged > 3000) nudgeMic();
     if (window.__workingTrace) {
@@ -251,7 +256,7 @@
     // the messages are, and an open panel is what Meet keeps up to date.
     if (phase === 'call') {
       const button = chatButton();
-      if (custom && button && button.getAttribute('aria-expanded') !== 'true' && Date.now() - chatNudged > 1500) {
+      if (button && button.getAttribute('aria-expanded') !== 'true' && Date.now() - chatNudged > 1500) {
         chatNudged = Date.now();
         click(button);
       }
@@ -303,7 +308,7 @@
     }
   }
 
-  // The state the app's window draws from: `phase|mic|camera|hand|custom|presenting|voice`.
+  // The state the app's window draws from: `phase|mic|camera|hand|presenting|voice`.
   function report() {
     const state = `${summary}|${voice}`;
     if (summary && state !== sent) {
@@ -371,10 +376,6 @@
   }
 
   window.__working = {
-    setCustom(on) {
-      custom = on;
-      tick();
-    },
     toggleMic: () => (micLost() ? nudgeMic() : click(mic())),
     // The camera's master switch. Turning it on makes Meet ask for the camera again, this time for real.
     setCamera(on) {
