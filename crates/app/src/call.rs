@@ -24,7 +24,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::call_audio::{self, Audio, Devices};
+use crate::call_audio::{self, Audio, Devices, Route};
 use crate::call_chat::{Chat, ChatMessage};
 use crate::call_people::{self, Person, Roster};
 use crate::chrome;
@@ -167,6 +167,9 @@ struct CallView {
   audio_error: Option<SharedString>,
   /// The audio settings `audio` was opened with.
   audio_choice: CallAudio,
+  /// The devices `audio` was opened on, or none after it could not be opened: when the call's route is another
+  /// (headphones connected or gone, the system's output changed), the devices are opened again.
+  route: Route,
   /// macOS was asked to let the app hear the microphone and has not answered: the devices open again once it
   /// says yes.
   mic_asked: bool,
@@ -320,6 +323,7 @@ impl CallView {
       audio: None,
       audio_error: None,
       audio_choice: CallAudio::default(),
+      route: Route::default(),
       mic_asked: false,
       focus,
       hint: None,
@@ -372,7 +376,7 @@ impl CallView {
   fn start_audio(&mut self, cx: &mut Context<Self>) {
     // The old unit goes before the new one opens the same devices.
     self.audio = None;
-    self.audio_error = None;
+    let failed = self.audio_error.take();
     self.audio_choice = cx.global::<Settings>().call_audio.clone();
     // The demo's call is silent, and where it is shown there may be no devices at all.
     if gchat_core::demo_mode() {
@@ -391,11 +395,21 @@ impl CallView {
         );
       },
     }
+    // Read before the unit opens, so a change while it opens is seen on the next tick.
+    let route = call_audio::route(&self.audio_choice);
     match Audio::start(&self.audio_choice, self.call.microphone().clone(), self.call.speaker().clone()) {
-      Ok(audio) => self.audio = Some(audio),
+      Ok(audio) => {
+        self.audio = Some(audio);
+        self.route = route;
+      },
       Err(error) => {
-        tracing::warn!("call audio: {error}");
-        self.audio_error = Some(format!("No sound: {error}.").into());
+        // No route is kept, so the next tick tries again: a device that just connected may not be ready yet.
+        self.route = Route::default();
+        let error: SharedString = format!("No sound: {error}.").into();
+        if failed.as_ref() != Some(&error) {
+          tracing::warn!("call audio: {error}");
+        }
+        self.audio_error = Some(error);
       },
     }
     cx.notify();
@@ -420,6 +434,12 @@ impl CallView {
     }
     if self.mic_asked && permissions::microphone() != permissions::Status::NotAsked {
       self.mic_asked = false;
+      self.start_audio(cx);
+    } else if !gchat_core::demo_mode() && self.closing.is_none() && call_audio::route(&self.audio_choice) != self.route
+    {
+      // Headphones connected or went, the chosen device was unplugged or is back, or the system's own input or
+      // output changed: the unit keeps the devices it was opened with, so it is opened again on the new ones.
+      tracing::info!("call audio: the devices changed, opening them again");
       self.start_audio(cx);
     }
     if self.audio_shown {

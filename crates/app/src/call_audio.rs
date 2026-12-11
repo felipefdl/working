@@ -167,6 +167,40 @@ fn default_device(selector: u32) -> Option<AudioObjectID> {
   .then_some(id)
 }
 
+/// The device `name` chooses among `all`: a microphone when `input`, else a speaker. `None` when none is chosen
+/// or the chosen one is gone, which leaves the system's own.
+fn chosen(all: &[(AudioObjectID, String, bool, bool)], name: Option<&str>, input: bool) -> Option<AudioObjectID> {
+  let name = name?;
+  all
+    .iter()
+    .find(|device| device.1 == name && if input { device.2 } else { device.3 })
+    .map(|device| device.0)
+}
+
+/// The microphone and the speaker a call opened now would use, as the system numbers them; 0 where there is none.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Route {
+  mic: AudioObjectID,
+  speaker: AudioObjectID,
+}
+
+/// Where a call with `choice` would hear and play right now: the chosen devices while they are there, else the
+/// system's own. It changes when headphones connect or go, when the chosen device is unplugged or back, and when
+/// the system's input or output is changed in its menu bar or settings. A unit keeps the devices it was opened
+/// with, so a call whose route changed opens its unit again.
+pub fn route(choice: &CallAudio) -> Route {
+  let all = all();
+  let resolve = |name: &Option<String>, input: bool, selector: u32| {
+    chosen(&all, name.as_deref(), input)
+      .or_else(|| default_device(selector))
+      .unwrap_or_default()
+  };
+  Route {
+    mic: resolve(&choice.mic, true, kAudioHardwarePropertyDefaultInputDevice),
+    speaker: resolve(&choice.speaker, false, kAudioHardwarePropertyDefaultOutputDevice),
+  }
+}
+
 /// The microphones and speakers there are now.
 pub fn devices() -> Devices {
   let all = all();
@@ -381,13 +415,7 @@ impl Audio {
   fn configure(&self, choice: &CallAudio) -> Result<(), String> {
     let unit = self.state.unit;
     let all = all();
-    let device = |name: &Option<String>, input: bool| {
-      let name = name.as_deref()?;
-      all
-        .iter()
-        .find(|device| device.1 == name && if input { device.2 } else { device.3 })
-        .map(|device| device.0)
-    };
+    let device = |name: &Option<String>, input: bool| chosen(&all, name.as_deref(), input);
     // A device that is gone leaves the system's own in place.
     if let Some(id) = device(&choice.mic, true) {
       set(

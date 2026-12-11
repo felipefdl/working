@@ -260,7 +260,7 @@ fn main() {
   }
   // Only the app's own crates trace: the HTTP stack's debug lines print `Set-Cookie` values.
   let filter = if std::env::var("WORKING_TRACE").is_ok_and(|value| value == "1") {
-    "warn,working=debug,gchat_core=debug"
+    "warn,working=debug,gchat_core=debug,gchat_meet=debug"
   } else {
     "warn"
   };
@@ -271,7 +271,7 @@ fn main() {
   let _ = std::fs::remove_dir_all(gchat_core::scratch_dir());
   clock::warm();
   let core = Core::start();
-  // The webviews (sign-in and Meet) are WebKitGTK, which runs on X11 only: a Wayland session runs the app through
+  // The webviews (sign-in, the viewer, Mail's emails) are WebKitGTK, which runs on X11 only: a Wayland session runs the app through
   // XWayland.
   #[cfg(target_os = "linux")]
   let app = gpui_kit::platform::linux(WindowingModes::X11).with_assets(Assets);

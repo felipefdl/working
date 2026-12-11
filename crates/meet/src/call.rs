@@ -99,6 +99,8 @@ struct Shared {
   streams: Mutex<HashMap<u32, Stream>>,
   /// The names of this person's own devices, whose pictures are not watched.
   own: Mutex<Vec<String>>,
+  /// The devices in the meeting that are shared screens, in the order they came.
+  screens: Mutex<Vec<String>>,
   /// When each voice stream was last loud.
   loud: Mutex<HashMap<u32, Instant>>,
   /// Woken when the streams changed.
@@ -121,20 +123,37 @@ impl Shared {
           locked(&self.streams).remove(ssrc);
           self.changed.notify_one();
         },
+        Change::Device { name, here, presentation, .. } => {
+          {
+            let mut screens = locked(&self.screens);
+            screens.retain(|screen| screen != name);
+            if *here && *presentation {
+              screens.push(name.clone());
+            }
+          }
+          // Meet does not always end the streams of a device that left: a screen that is gone would stay the
+          // one to watch.
+          if !*here {
+            locked(&self.streams).retain(|_, stream| stream.device != *name);
+          }
+          self.changed.notify_one();
+        },
         _ => {},
       }
       let _ = self.events.send(Event::Changed(change));
     }
   }
 
-  /// The picture to watch: the first one that is on and not this person's own.
+  /// The picture to watch: the screen shared last that is on and not this person's own. A camera is not a screen.
   fn picture(&self) -> Option<Stream> {
     let own = locked(&self.own).clone();
+    let screens = locked(&self.screens).clone();
     locked(&self.streams)
       .values()
       .filter(|stream| stream.video && !stream.off && !own.contains(&stream.device))
-      .min_by_key(|stream| stream.ssrc)
-      .cloned()
+      .filter_map(|stream| Some((screens.iter().position(|screen| *screen == stream.device)?, stream)))
+      .max_by_key(|(place, stream)| (*place, stream.ssrc))
+      .map(|(_, stream)| stream.clone())
   }
 
   /// The devices that speak now.
@@ -246,6 +265,8 @@ async fn view(shared: Arc<Shared>, track: Arc<dyn TrackRemote>) {
   let (mut assembler, mut decoder) = (Assembler::default(), Decoder::default());
   let mut need_whole = true;
   let mut asked: Option<Instant> = None;
+  let mut size = (0, 0);
+  tracing::info!("meet: a picture stream opened");
   while let Some(event) = track.poll().await {
     let TrackRemoteEvent::OnRtpPacket(packet) = event else {
       continue;
@@ -266,6 +287,11 @@ async fn view(shared: Arc<Shared>, track: Arc<dyn TrackRemote>) {
       match tokio::task::block_in_place(|| decoder.decode(&frame)) {
         Ok(Some(picture)) => {
           need_whole = false;
+          if size != (picture.width, picture.height) {
+            size = (picture.width, picture.height);
+            let codec = if kind == VP9 { "VP9" } else { "VP8" };
+            tracing::info!("meet: the watched picture is {codec}, {} by {}", size.0, size.1);
+          }
           // A window that is not keeping up misses pictures rather than falling behind.
           let _ = shared.pictures.try_send(picture);
         },
@@ -663,7 +689,17 @@ async fn watch(link: Arc<Link>, shared: Arc<Shared>) {
       }
       .await;
       match changed {
-        Ok(()) => watching = wanted,
+        Ok(()) => {
+          tracing::info!(
+            "meet: watching {}",
+            if wanted.is_some() {
+              "a shared screen"
+            } else {
+              "nothing"
+            }
+          );
+          watching = wanted;
+        },
         Err(error) => tracing::warn!("meet: the picture could not be watched: {error}"),
       }
     }
@@ -825,6 +861,7 @@ async fn call(mut start: Start) -> Result<()> {
     level_id: AtomicU8::new(0),
     streams: Mutex::default(),
     own: Mutex::default(),
+    screens: Mutex::default(),
     loud: Mutex::default(),
     changed: Notify::new(),
   });
