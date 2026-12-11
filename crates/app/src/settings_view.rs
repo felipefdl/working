@@ -20,7 +20,7 @@ use crate::listen_dialog::{ListenDialog, ListenEvent};
 #[cfg(target_os = "macos")]
 use crate::notify;
 #[cfg(target_os = "macos")]
-use crate::permissions::{self, Media, Status};
+use crate::permissions::{self, Status};
 use crate::rewrite::{self, Model};
 use crate::settings::{
   self, ActivityStatus, Appearance, DEFAULT_REWRITE_INSTRUCTION, Layout, ListWindow, McpState, MessageStyle,
@@ -34,7 +34,6 @@ use crate::theme::{
 use crate::ui::{Icon, icon, switch};
 
 #[cfg(target_os = "macos")]
-const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
 #[cfg(target_os = "macos")]
 const MICROPHONE_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 #[cfg(target_os = "macos")]
@@ -180,7 +179,6 @@ impl Access {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Allowed {
-  camera: Status,
   microphone: Status,
   notifications: Option<Status>,
 }
@@ -453,8 +451,7 @@ impl SettingsView {
   #[cfg(target_os = "macos")]
   fn read_allowed() -> Allowed {
     Allowed {
-      camera: permissions::media(Media::Camera),
-      microphone: permissions::media(Media::Microphone),
+      microphone: permissions::microphone(),
       notifications: None,
     }
   }
@@ -1158,70 +1155,44 @@ impl SettingsView {
   }
 
   fn calls(settings: Settings) -> Div {
-    // Linux has no call window (meetings open in the browser there), so these switches do nothing on it.
-    let call_window = cfg!(not(target_os = "linux"));
-    v_flex()
-      .gap_5()
-      .child(Self::group(
-        "Meet",
-        Self::card()
-          .when(call_window, |card| {
-            card.child(
-              Self::row(
-                "Built-in Google Meet",
-                if settings.meet {
-                  "Open meetings in Working. Off opens them in the browser.".to_string()
-                } else {
-                  format!("Meetings open in the browser. {}", feature_off("Meet"))
-                },
-                true,
-              )
-              .child(Self::gated_toggle(
-                "meet-builtin",
-                settings.meet_builtin,
-                settings.meet,
-                |settings| {
-                  settings.meet_builtin.toggle();
-                },
-              )),
-            )
-          })
-          .child(
+    // Only macOS has a call window (elsewhere meetings open in the browser), so its switch shows only there.
+    let call_window = cfg!(target_os = "macos");
+    v_flex().gap_5().child(Self::group(
+      "Meet",
+      Self::card()
+        .when(call_window, |card| {
+          card.child(
             Self::row(
-              "Open meetings automatically",
-              "After you start a meeting, join it. Off only posts the link.",
-              !call_window,
-            )
-            .child(
-              Self::toggle("meet-auto-open", settings.meet_auto_open)
-                .on_click(|_, _, cx| Settings::update(cx, |settings| settings.meet_auto_open.toggle())),
-            ),
-          ),
-      ))
-      .when(call_window, |calls| {
-        calls.child(Self::group(
-          "Camera",
-          Self::card().child(
-            Self::row(
-              "Camera always off",
+              "Built-in Google Meet",
               if settings.meet {
-                "Calls never get the camera, and have no camera button.".to_string()
+                "Open meetings in Working. Off opens them in the browser.".to_string()
               } else {
-                format!("Calls never get the camera. {}", feature_off("Meet"))
+                format!("Meetings open in the browser. {}", feature_off("Meet"))
               },
               true,
             )
             .child(Self::gated_toggle(
-              "camera-off",
-              settings.camera_off,
+              "meet-builtin",
+              settings.meet_builtin,
               settings.meet,
               |settings| {
-                settings.camera_off.toggle();
+                settings.meet_builtin.toggle();
               },
             )),
+          )
+        })
+        .child(
+          Self::row(
+            "Open meetings automatically",
+            "After you start a meeting, join it. Off only posts the link.",
+            !call_window,
+          )
+          .child(
+            Self::toggle("meet-auto-open", settings.meet_auto_open)
+              .on_click(|_, _, cx| Settings::update(cx, |settings| settings.meet_auto_open.toggle())),
           ),
-        ))
-      })
+        ),
+    ))
   }
 
   fn radio(selected: bool) -> Div {
@@ -1573,31 +1544,20 @@ impl SettingsView {
 
   #[cfg(target_os = "macos")]
   fn permissions(&self) -> Div {
-    let Allowed { camera, microphone, notifications } = self.allowed;
-    let media = |media: Media, status: Status, pane: &'static str| {
-      move |cx: &mut App| match status {
-        Status::NotAsked => permissions::request_media(media),
-        _ => cx.open_url(pane),
-      }
-    };
+    let Allowed { microphone, notifications } = self.allowed;
     Self::group(
       "macOS permissions",
       Self::card()
-        .child(Self::permission(
-          "camera",
-          "Camera",
-          "Your video in calls.",
-          Some(camera),
-          true,
-          media(Media::Camera, camera, CAMERA_PANE),
-        ))
         .child(Self::permission(
           "microphone",
           "Microphone",
           "Your voice in calls.",
           Some(microphone),
-          false,
-          media(Media::Microphone, microphone, MICROPHONE_PANE),
+          true,
+          move |cx: &mut App| match microphone {
+            Status::NotAsked => permissions::request_microphone(),
+            _ => cx.open_url(MICROPHONE_PANE),
+          },
         ))
         .child(Self::permission(
           "notifications",
@@ -1954,7 +1914,14 @@ impl SettingsView {
         &settings,
         Tools::Meet,
         "Meet",
-        "Agents make new meetings and list your events with a Meet link in the next 7 days.".into(),
+        // Only macOS has a call window, and so a call to act in.
+        if cfg!(target_os = "macos") {
+          "Agents make new meetings, list your events with a Meet link in the next 7 days, and act in the call you \
+           are in: mute, raise your hand, write in its chat, and leave."
+        } else {
+          "Agents make new meetings and list your events with a Meet link in the next 7 days."
+        }
+        .into(),
         None,
       ));
     if !settings.any_mcp() {

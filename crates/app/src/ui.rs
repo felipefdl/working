@@ -59,22 +59,20 @@ pub enum Icon {
   Play,
   Phone,
   Video,
-  /// The call window's controls, which Linux has no call window for.
-  #[cfg(not(target_os = "linux"))]
-  VideoOff,
-  #[cfg(not(target_os = "linux"))]
+  /// The call window's controls, which only macOS has a call window for.
+  #[cfg(target_os = "macos")]
   Mic,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   MicOff,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   ScreenShare,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   Hand,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   PhoneOff,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   MessageSquare,
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   Send,
   Monitor,
   /// The macOS permissions section of Settings, which only macOS has.
@@ -205,33 +203,29 @@ impl Icon {
       Self::Video => lucide!(
         r#"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
-      Self::VideoOff => lucide!(
-        r#"<path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m2 2 20 20"/>"#
-      ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::Mic => lucide!(
         r#"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::MicOff => lucide!(
         r#"<path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::ScreenShare => lucide!(
         r#"<path d="m9 10 3-3 3 3"/><path d="M12 13V7"/><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4"/><path d="M8 21h8"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::Hand => lucide!(
         r#"<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::MessageSquare => lucide!(r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::Send => lucide!(
         r#"<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>"#
       ),
-      #[cfg(not(target_os = "linux"))]
+      #[cfg(target_os = "macos")]
       Self::PhoneOff => lucide!(
         r#"<path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/>"#
       ),

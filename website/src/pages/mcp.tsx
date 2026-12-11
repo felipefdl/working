@@ -123,6 +123,14 @@ const groups: Group[] = [
         "meet_upcoming",
         "Your calendar events in the next 7 days that have a Meet link, soonest first.",
       ],
+      [
+        "meet_call",
+        "The call you are in, on macOS: who is in it, who speaks, whose hand is up, and its chat.",
+      ],
+      ["meet_call_mute", "Turns your microphone off or on in that call."],
+      ["meet_call_hand", "Raises or lowers your hand in that call."],
+      ["meet_call_say", "Writes a message in that call's chat, as you."],
+      ["meet_call_leave", "Leaves that call."],
     ],
   },
 ];

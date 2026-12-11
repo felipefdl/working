@@ -81,8 +81,8 @@ function Linux(): VNode {
       <section>
         <h2>Meet on Linux</h2>
         <p>
-          Meet opens in your default browser. WebKitGTK as Fedora builds it has no WebRTC, so a call
-          cannot run inside the app. The call button still posts the meeting in the chat.
+          Meet opens in your default browser: the call window is built for macOS only. The call
+          button still posts the meeting in the chat.
         </p>
       </section>
 

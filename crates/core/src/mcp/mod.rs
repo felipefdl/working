@@ -601,7 +601,18 @@ mod tests {
   fn the_list_follows_the_group_and_write_switches() {
     assert_eq!(names(&config(&[])), Vec::<String>::new());
     assert_eq!(names(&config(&[Group::Mail])), MAIL_READS);
-    assert_eq!(names(&config(&[Group::Meet])), ["meet_create_meeting", "meet_upcoming"]);
+    assert_eq!(
+      names(&config(&[Group::Meet])),
+      [
+        "meet_create_meeting",
+        "meet_upcoming",
+        "meet_call",
+        "meet_call_mute",
+        "meet_call_hand",
+        "meet_call_say",
+        "meet_call_leave"
+      ]
+    );
 
     let mut all = config(&Group::ALL);
     let listed = names(&all);

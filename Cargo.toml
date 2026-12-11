@@ -17,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 gchat-core = { path = "crates/core" }
+gchat-meet = { path = "crates/meet" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
@@ -40,6 +41,10 @@ mime_guess = "2"
 nucleo-matcher = "0.3"
 objc2 = "0.6"
 opus = "0.4"
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties", "objc2-core-audio-types"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "objc2-core-video"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSHTTPCookie", "NSDictionary", "NSString", "NSArray", "NSEnumerator", "NSError", "NSValue", "NSDateFormatter", "NSFormatter", "NSLocale"] }

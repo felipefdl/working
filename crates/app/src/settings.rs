@@ -414,20 +414,18 @@ impl McpServers {
   }
 }
 
-/// How a call takes the microphone (`call.js`), changed in the call window's Audio panel. The page reads it as it
-/// is written here.
+/// The microphone and speaker of a call and how its voice is processed, changed in the call window's Audio panel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CallAudio {
-  /// The microphone, by the name the system gives it. Absent is the one Meet asks for: the system's default, unless
-  /// Meet's own settings chose another.
+  /// The microphone, by the name the system gives it. Absent is the system's input.
   pub mic: Option<String>,
   /// Where the call's sound plays, by the name the system gives it. Absent is the system's output.
   pub speaker: Option<String>,
-  pub echo_cancellation: bool,
-  pub noise_suppression: bool,
-  /// How loud the voice is gets evened out: by the webview, and on macOS without echo cancellation by the page
-  /// (`call.js`, `rideGain`).
+  /// The system takes the call's own sound and the room's noise out of the microphone. Off sends the microphone
+  /// as it is.
+  pub voice_processing: bool,
+  /// How loud the voice is gets evened out.
   pub auto_gain: bool,
 }
 
@@ -436,8 +434,7 @@ impl Default for CallAudio {
     Self {
       mic: None,
       speaker: None,
-      echo_cancellation: true,
-      noise_suppression: true,
+      voice_processing: true,
       auto_gain: true,
     }
   }
@@ -494,8 +491,6 @@ pub struct Settings {
   /// Order of each Google Chat sidebar section, by `Section::key`. A section without an entry uses its own
   /// default: A to Z for people, newest first elsewhere, as the web app does.
   pub section_sort: BTreeMap<String, Sort>,
-  /// Calls never get the camera, and have no camera button.
-  pub camera_off: bool,
   /// Open Google Meet in Working's call window. Off opens the link in the browser.
   pub meet_builtin: bool,
   /// After the call button posts a meeting, join it. Off only posts the link.
@@ -588,7 +583,6 @@ impl Default for Settings {
       list_window: ListWindow::default(),
       thread_view: ThreadView::default(),
       section_sort: BTreeMap::new(),
-      camera_off: false,
       meet_builtin: true,
       meet_auto_open: true,
       call_audio: CallAudio::default(),

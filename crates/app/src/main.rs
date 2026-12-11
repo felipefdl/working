@@ -35,15 +35,17 @@ mod agent_dialog;
 mod calendar;
 mod calendar_grid;
 mod calendar_layout;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod call;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod call_audio;
+#[cfg(target_os = "macos")]
 mod call_chat;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod call_people;
-/// `WebKitGTK` as Fedora builds it has no WebRTC (`RTCPeerConnection` stays undefined with the setting on), so a
-/// call window could never join: on Linux a meeting opens in the default browser.
-#[cfg(target_os = "linux")]
+/// The call window is macOS's: its voice goes through Apple's voice processing and its engine is built only
+/// there. Elsewhere a meeting opens in the default browser.
+#[cfg(not(target_os = "macos"))]
 mod call {
   pub fn open(url: &str, cx: &mut gpui_kit::App) {
     cx.open_url(url);

@@ -11,5 +11,6 @@
 - Meet mixes voices into three streams (SSRC 6666 and up) and names the speakers in each packet's contributing sources, with the loudness extension: that is who speaks (`call::hear`).
 - `voice::Player` is the jitter buffer: a stream starts once it holds 60 ms, a missing packet is rebuilt from the next one's error correction or guessed by the decoder, and a stream a quarter second behind skips ahead. Its counts tell what it did.
 - `picture::Assembler` puts a stream's packets back into frames; after a lost frame nothing is shown until a whole picture comes, which `call::view` asks for once a second.
-- libvpx comes from the system at build time (`brew install libvpx`) and is linked into the binary (`VPX_STATIC=1` in `.cargo/config.toml`); libopus is built from source by the `opus` crate.
+- libvpx is linked into the binary (`VPX_STATIC=1` in `.cargo/config.toml`). Local builds and the gate take Homebrew's (`brew install libvpx`); release builds make their own for each target and macOS 13 (`scripts/libvpx.sh`), since Homebrew's is the build machine's architecture and macOS only. libopus is built from source by the `opus` crate.
+- `Call::demo` (`demo.rs`) is the made-up call of `WORKING_DEMO=1`: invented people who speak in turn, write in the chat, and share a drawn screen, with no network and no sound. It answers every order a real call takes; a new order needs a demo answer too.
 - `examples/call.rs` joins a meeting for real with the saved session and prints counts and shapes: never names, message text, or tokens.

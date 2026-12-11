@@ -143,7 +143,7 @@ fn main() {
       Ok(Event::Speaking(devices)) => {
         println!("speaking: {:?}", devices.iter().map(|device| short(device)).collect::<Vec<_>>());
       },
-      Ok(Event::Sharing(on)) => println!("sharing: {on}"),
+      Ok(Event::Sharing(screen)) => println!("sharing: {}", screen.is_some()),
       Ok(Event::Ended(why)) => {
         println!("ended: {}", why.unwrap_or_else(|| "left".into()));
         return;

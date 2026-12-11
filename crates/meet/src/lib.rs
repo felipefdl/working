@@ -9,6 +9,7 @@
 #![cfg(target_os = "macos")]
 
 mod call;
+mod demo;
 mod picture;
 mod voice;
 
@@ -58,6 +59,33 @@ impl Call {
     std::thread::Builder::new()
       .name("meet-call".into())
       .spawn(move || runtime.block_on(call::run(start)))?;
+    Ok(Self {
+      orders,
+      events,
+      microphone,
+      speaker,
+      pictures,
+    })
+  }
+
+  /// A made-up call that needs no account and no network: invented people who speak in turn, write in the chat,
+  /// and share a drawn screen. It answers everything a real call does, in silence.
+  pub fn demo() -> Result<Self> {
+    let (orders, order_rx) = mpsc::unbounded_channel();
+    let (event_tx, events) = flume::unbounded();
+    let (microphone, microphone_rx) = flume::bounded(25);
+    let (speaker_tx, speaker) = flume::bounded(25);
+    let (picture_tx, pictures) = flume::bounded(2);
+    let ends = demo::Ends {
+      orders: order_rx,
+      events: event_tx,
+      microphone: microphone_rx,
+      _speaker: speaker_tx,
+      pictures: picture_tx,
+    };
+    std::thread::Builder::new()
+      .name("meet-demo".into())
+      .spawn(move || demo::run(ends))?;
     Ok(Self {
       orders,
       events,

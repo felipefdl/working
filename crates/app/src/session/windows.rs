@@ -1,16 +1,15 @@
 //! Windows: the `WebView2` cookie manager, reached through wry's `WebViewExtWindows`.
 #![allow(unsafe_code, reason = "WebView2 cookie manager COM calls")]
 //!
-//! Goes to the cookie manager directly: `wry::WebView::set_cookie` drops the leading dot of a domain, which turns
-//! `.google.com` cookies into ones for the bare `google.com` host that `meet.google.com` never receives, and
-//! `wry::WebView::cookies` waits by pumping the message loop, which re-enters GPUI while the app is borrowed.
+//! Goes to the cookie manager directly: `wry::WebView::cookies` waits by pumping the message loop, which re-enters
+//! GPUI while the app is borrowed.
 
 use gchat_core::SessionCookie;
 use webview2_com::GetCookiesCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-  ICoreWebView2_2, ICoreWebView2Cookie, ICoreWebView2CookieList, ICoreWebView2CookieManager,
+  ICoreWebView2_2, ICoreWebView2CookieList, ICoreWebView2CookieManager,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR};
 use wry::WebViewExtWindows;
 
 fn manager(web: &wry::WebView) -> windows::core::Result<ICoreWebView2CookieManager> {
@@ -68,36 +67,4 @@ fn text(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> windows::c
   let mut value = PWSTR::null();
   get(&raw mut value)?;
   Ok(webview2_com::take_pwstr(value))
-}
-
-/// Puts the saved session's cookies into the webview. The returned channel gets a message once all of them are
-/// added: a cookie counts for the requests made after `AddOrUpdateCookie`, and the first page load waits for it.
-pub fn install(web: &wry::WebView) -> flume::Receiver<()> {
-  let (done_tx, done_rx) = flume::bounded(1);
-  match manager(web) {
-    Ok(manager) => {
-      for cookie in gchat_core::session_cookies() {
-        if let Err(error) = add(&manager, &cookie) {
-          tracing::warn!("could not store a session cookie in the webview: {error}");
-        }
-      }
-    },
-    Err(error) => tracing::warn!("could not reach the webview's cookies: {error}"),
-  }
-  let _ = done_tx.send(());
-  done_rx
-}
-
-fn add(manager: &ICoreWebView2CookieManager, cookie: &SessionCookie) -> windows::core::Result<()> {
-  // SAFETY: a live cookie manager, and a cookie it made.
-  unsafe {
-    let made: ICoreWebView2Cookie = manager.CreateCookie(
-      &HSTRING::from(cookie.name.as_str()),
-      &HSTRING::from(cookie.value.as_str()),
-      &HSTRING::from(cookie.domain.as_str()),
-      &HSTRING::from(cookie.path.as_str()),
-    )?;
-    made.SetIsSecure(true)?;
-    manager.AddOrUpdateCookie(&made)
-  }
 }

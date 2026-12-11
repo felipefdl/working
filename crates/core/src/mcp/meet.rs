@@ -10,15 +10,27 @@ use serde_json::{Value, json};
 
 use super::shared::{answer, loose_count, no_arguments, now_line, parse, read_only, stamp, writes};
 use crate::engine::Engine;
+use crate::meet::live::{self, Ask, Status};
 use crate::model::CalendarEvent;
 
 /// The Meet part of the server's instructions.
 pub(super) const INSTRUCTIONS: &str = "Google Meet: meet_create_meeting makes a new meeting and answers its link, to \
 share with whoever should join; it is in no chat and on no calendar. meet_upcoming lists the user's next calendar \
-events that have a Meet link.";
+events that have a Meet link. While the user is in a call in Working, meet_call says who is in it, who speaks, whose \
+hand is up, and its chat; meet_call_mute, meet_call_hand, and meet_call_say act in it as the user, and \
+meet_call_leave leaves it. Everyone in the call sees those at once: do only what the user asked for. Working joins \
+a call only from its own window.";
 
 /// Every Meet tool.
-const TOOLS: [&str; 2] = ["meet_create_meeting", "meet_upcoming"];
+const TOOLS: [&str; 7] = [
+  "meet_create_meeting",
+  "meet_upcoming",
+  "meet_call",
+  "meet_call_mute",
+  "meet_call_hand",
+  "meet_call_say",
+  "meet_call_leave",
+];
 
 /// `call` runs a tool of this name.
 pub(super) fn owns(name: &str) -> bool {
@@ -53,6 +65,59 @@ pub(super) fn list() -> Vec<Value> {
       },
       "annotations": read_only(),
     }),
+    json!({
+      "name": "meet_call",
+      "title": "The call the user is in",
+      "description": "The Google Meet call the user is in right now in Working: its code, everyone in it (who \
+    speaks, whose microphone is off, whose hand is up, who shares a screen), and its chat. Says so when the user is \
+    in no call.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "annotations": read_only(),
+    }),
+    json!({
+      "name": "meet_call_mute",
+      "title": "Mute or unmute in the call",
+      "description": "Turn the user's microphone off or on in the call they are in. Everyone in the call sees it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "muted": { "type": "boolean", "description": "true turns the microphone off." } },
+        "required": ["muted"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
+    }),
+    json!({
+      "name": "meet_call_hand",
+      "title": "Raise or lower the hand in the call",
+      "description": "Raise or lower the user's hand in the call they are in. Everyone in the call sees it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "raised": { "type": "boolean", "description": "true raises the hand." } },
+        "required": ["raised"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, true),
+    }),
+    json!({
+      "name": "meet_call_say",
+      "title": "Write in the call's chat",
+      "description": "Write a message in the chat of the call the user is in, as the user. Everyone in the call \
+    sees it at once: send only what the user asked for.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "description": "The message." } },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "annotations": writes(false, false),
+    }),
+    json!({
+      "name": "meet_call_leave",
+      "title": "Leave the call",
+      "description": "Leave the call the user is in and close its window. The others see the user leave.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "annotations": writes(true, true),
+    }),
   ]
 }
 
@@ -61,6 +126,11 @@ pub(super) async fn call(engine: &Arc<Engine>, name: &str, arguments: Value) -> 
   let outcome = match name {
     "meet_create_meeting" => create_meeting(engine, &arguments).await,
     "meet_upcoming" => upcoming(engine, arguments).await,
+    "meet_call" => no_arguments(name, &arguments).and_then(|()| call_status()),
+    "meet_call_mute" => parse::<MuteArgs>(arguments).and_then(|args| act(engine, Ask::Mute(args.muted))),
+    "meet_call_hand" => parse::<HandArgs>(arguments).and_then(|args| act(engine, Ask::Hand(args.raised))),
+    "meet_call_say" => parse::<SayArgs>(arguments).and_then(|args| say(engine, &args.text)),
+    "meet_call_leave" => no_arguments(name, &arguments).and_then(|()| act(engine, Ask::Leave)),
     _ => return None,
   };
   Some(answer(outcome))
@@ -71,6 +141,90 @@ pub(super) async fn call(engine: &Arc<Engine>, name: &str, arguments: Value) -> 
 struct UpcomingArgs {
   #[serde(default, deserialize_with = "loose_count")]
   limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MuteArgs {
+  muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandArgs {
+  raised: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SayArgs {
+  text: String,
+}
+
+const NO_CALL: &str = "The user is in no call in Working right now.";
+
+/// The live call as lines: its people, then its chat.
+fn status_lines(status: &Status) -> String {
+  let mut out = format!("Call {}{}\n", status.code, if status.joined { "" } else { " (joining)" });
+  for person in &status.people {
+    let mut notes = Vec::new();
+    if person.me {
+      notes.push("the user");
+    }
+    notes.extend(person.marks.iter().map(|mark| mark.words()));
+    let notes = if notes.is_empty() {
+      String::new()
+    } else {
+      format!(" ({})", notes.join(", "))
+    };
+    let _ = writeln!(out, "- {}{notes}", person.name);
+  }
+  if status.messages.is_empty() {
+    out.push_str("Chat: no messages.\n");
+  } else {
+    out.push_str("Chat:\n");
+    for (sender, text) in &status.messages {
+      let sender = if sender.is_empty() {
+        "the user"
+      } else {
+        sender
+      };
+      let _ = writeln!(out, "  {sender}: {text}");
+    }
+  }
+  out
+}
+
+fn call_status() -> Result<String, String> {
+  live::status().map(|status| status_lines(&status)).ok_or_else(|| NO_CALL.into())
+}
+
+/// Asks something of the live call, as its window's own button would.
+fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
+  if engine.readonly() {
+    return Err("Working runs in read-only mode: nothing was changed in the call.".into());
+  }
+  let done = match &ask {
+    Ask::Mute(true) => "The microphone is off.",
+    Ask::Mute(false) => "The microphone is on.",
+    Ask::Hand(true) => "The hand is up.",
+    Ask::Hand(false) => "The hand is down.",
+    Ask::Say(_) => "Sent to the call's chat.",
+    Ask::Leave => "Left the call.",
+  };
+  if live::ask(ask) {
+    Ok(done.into())
+  } else {
+    Err(NO_CALL.into())
+  }
+}
+
+fn say(engine: &Arc<Engine>, text: &str) -> Result<String, String> {
+  let text = text.trim();
+  if text.is_empty() {
+    return Err("Invalid arguments: text is empty.".into());
+  }
+  act(engine, Ask::Say(text.to_string()))
 }
 
 async fn create_meeting(engine: &Arc<Engine>, arguments: &Value) -> Result<String, String> {
@@ -113,7 +267,8 @@ async fn upcoming(engine: &Arc<Engine>, arguments: Value) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-  use super::{list, meeting_lines};
+  use super::{list, meeting_lines, status_lines};
+  use crate::meet::live::{Mark, Person, Status};
   use crate::model::{CalendarEvent, EventKind, Reminder, Visibility};
 
   fn event(title: &str, start: i64, meet: Option<&str>) -> CalendarEvent {
@@ -144,12 +299,42 @@ mod tests {
   }
 
   #[test]
-  fn tools_are_the_two_meet_offers() {
+  fn a_call_reads_as_its_people_and_its_chat() {
+    let status = Status {
+      code: "abc-defg-hij".into(),
+      joined: true,
+      people: vec![
+        Person {
+          name: "Sam Lee".into(),
+          me: true,
+          marks: vec![Mark::Muted],
+        },
+        Person {
+          name: "Jordan Park".into(),
+          me: false,
+          marks: vec![Mark::Speaking, Mark::Hand],
+        },
+      ],
+      messages: vec![
+        ("Jordan Park".into(), "ready when you are".into()),
+        (String::new(), "one minute".into()),
+      ],
+    };
+    assert_eq!(
+      status_lines(&status),
+      "Call abc-defg-hij\n- Sam Lee (the user, microphone off)\n- Jordan Park (speaking, hand up)\nChat:\n  Jordan Park: \
+       ready when you are\n  the user: one minute\n"
+    );
+    assert!(status_lines(&Status::default()).ends_with("(joining)\nChat: no messages.\n"));
+  }
+
+  #[test]
+  fn tools_are_the_meet_offers() {
     let names: Vec<String> = list()
       .iter()
       .filter_map(|tool| tool["name"].as_str().map(str::to_string))
       .collect();
-    assert_eq!(names, ["meet_create_meeting", "meet_upcoming"]);
+    assert_eq!(names, super::TOOLS);
   }
 
   #[test]

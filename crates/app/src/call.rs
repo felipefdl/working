@@ -1,55 +1,54 @@
-//! A Google Meet call in a window of its own.
+//! A Google Meet call in a window of its own, without Meet's page.
 //!
-//! Audio and video are Google's: the Meet web app runs in a webview, signed in with the chat session. What the
-//! user sees is ours: `call.js` strips the page down to the video tiles and joins by itself, with the camera
-//! kept away from the page until the camera button here turns it on,
-//! and this window draws the top bar and the controls, which click Meet's own buttons through that script. A
-//! button in the top bar moves the meeting to the default browser, for anything the stripped view hides, and a
-//! meeting the script finds nothing to join in goes there by itself.
+//! The call is `gchat_meet::Call`: it joins the meeting with the chat session and carries the voices, the shared
+//! screen, and the chat on a connection of its own. This window owns everything a person meets: the microphone
+//! and the speaker (`call_audio.rs`), the screen picker (`screen.rs`), and what is drawn, from what the call
+//! tells: the people and who speaks, the screen someone shares, the chat, and the controls.
 //!
-//! The call's chat is Meet's too: the script reads the messages out of Meet's chat panel and writes into its
-//! field, and the panel beside the tiles here draws them.
+//! There is no camera: nobody's video is sent or shown. A button in the top bar moves the meeting to the default
+//! browser for that, and a meeting that cannot be joined here goes there by itself.
 //!
-//! Closing the window, by any way, first sends the page to a blank one (`CallView::close`): Meet hears its page go,
-//! as when a browser tab closes, and leaves the meeting at once, releasing the microphone and the camera. The
-//! window goes a moment later. Dropping the webview alone ends the page without telling it, and the others keep
-//! seeing the user in the meeting until Google gives up on the connection.
+//! While the window is open its call is the live one of `gchat_core::meet::live`, so the MCP tools see it and
+//! press the same controls.
+//!
+//! Closing the window, by any way, leaves the meeting first (`CallView::close`), so the others see the user go
+//! at once; the window goes when the call says it is over.
 
-use std::borrow::Cow;
+use std::sync::Arc;
+use std::time::Duration;
 
+use gchat_core::meet::live::{self, Ask, Mark};
+use gchat_meet::{Call, Change, Event, Picture};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_webview::WebView;
-use serde::Deserialize;
 
+use crate::call_audio::{self, Audio, Devices};
 use crate::call_chat::{Chat, ChatMessage};
-use crate::call_people::{self, Person};
+use crate::call_people::{self, Person, Roster};
 use crate::chrome;
 use crate::images::Images;
 use crate::keys;
-#[cfg(target_os = "macos")]
+use crate::permissions;
 use crate::root::ShowMain;
-#[cfg(target_os = "macos")]
-use crate::screen::{self, End, Frame, Share};
-use crate::session;
+use crate::screen::{self, End, Share};
 use crate::settings::{CallAudio, Settings};
 use crate::theme::{
   self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_XS, GREEN, HANGUP, MUTED, OFF_BG,
   RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT, Tone, WHITE, rgb,
 };
-
 use crate::ui::{Icon, avatar, icon, switch};
-use crate::webview;
+use crate::util;
 
-// Meet supports Safari; the default agent of macOS's `WKWebView` has no browser name and gets the "unsupported"
-// page, so the call window presents the engine's Safari agent (`gchat_core::user_agent`). Windows' `WebView2`
-// is Chromium and keeps its own agent. Linux has no call window: meetings open in the browser there.
-
-/// How long a closing call window stays after its page was sent away, for the blank page to come in and the old
-/// one to tell Meet it left.
-const UNLOAD: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long a closing call window waits for the call to say it is over before it goes anyway.
+const LEAVE: Duration = Duration::from_secs(3);
+/// How long a chat message may take to come back from Meet before it counts as not sent.
+const SEND: Duration = Duration::from_secs(8);
+/// How often the microphone's meter is read.
+const METER: Duration = Duration::from_millis(100);
+/// A person's picture on the stage, where nobody shares a screen.
+const TILE_SIZE: f32 = 72.0;
 
 const TOP_BAR_HEIGHT: f32 = 44.0;
 const CONTROLS_HEIGHT: f32 = 68.0;
@@ -71,26 +70,14 @@ const HINT_MIN_WIDTH: f32 = 168.0;
 /// in it.
 pub const KEY_CONTEXT: &str = "Call";
 
-actions!(
-  call,
-  [
-    ToggleMic,
-    ToggleAudio,
-    ToggleCamera,
-    ShareScreen,
-    ToggleHand,
-    ToggleChat,
-    LeaveCall
-  ]
-);
+actions!(call, [ToggleMic, ToggleAudio, ShareScreen, ToggleHand, ToggleChat, LeaveCall]);
 
 /// A button of the call's controls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Control {
   Mic,
-  /// The Audio panel: which microphone, and how its sound is processed.
+  /// The Audio panel: which microphone and speaker, and how the voice is processed.
   Audio,
-  Camera,
   Share,
   Hand,
   Chat,
@@ -98,22 +85,13 @@ pub enum Control {
 }
 
 impl Control {
-  pub const ALL: [Self; 7] = [
-    Self::Mic,
-    Self::Audio,
-    Self::Camera,
-    Self::Share,
-    Self::Hand,
-    Self::Chat,
-    Self::Leave,
-  ];
+  pub const ALL: [Self; 6] = [Self::Mic, Self::Audio, Self::Share, Self::Hand, Self::Chat, Self::Leave];
 
   /// The key that presses it.
   pub const fn keys(self) -> &'static str {
     match self {
       Self::Mic => keys::call::MIC,
       Self::Audio => keys::call::AUDIO,
-      Self::Camera => keys::call::CAMERA,
       Self::Share => keys::call::SHARE,
       Self::Hand => keys::call::HAND,
       Self::Chat => keys::call::CHAT,
@@ -126,7 +104,6 @@ impl Control {
     match self {
       Self::Mic => Box::new(ToggleMic),
       Self::Audio => Box::new(ToggleAudio),
-      Self::Camera => Box::new(ToggleCamera),
       Self::Share => Box::new(ShareScreen),
       Self::Hand => Box::new(ToggleHand),
       Self::Chat => Box::new(ToggleChat),
@@ -137,12 +114,10 @@ impl Control {
   /// What a press does now.
   const fn label(self, state: CallState, chat_shown: bool, audio_shown: bool) -> &'static str {
     match self {
-      Self::Mic if matches!(state.mic, Some(true)) => "Turn off microphone",
+      Self::Mic if state.mic => "Turn off microphone",
       Self::Mic => "Turn on microphone",
       Self::Audio if audio_shown => "Hide audio settings",
       Self::Audio => "Audio settings",
-      Self::Camera if matches!(state.camera, Some(true)) => "Turn off camera",
-      Self::Camera => "Turn on camera",
       Self::Share if state.presenting => "Stop presenting",
       Self::Share => "Share screen",
       Self::Hand if state.hand => "Lower hand",
@@ -166,19 +141,17 @@ impl Global for Calls {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-  /// Before the call: Meet's "Ready to join?" page, which the script passes by itself.
-  Lobby,
+  /// Before the call says the user is in.
+  Joining,
   Call,
-  /// The call was left from inside the page.
-  Ended,
 }
 
-/// What `call.js` last reported. A device is `None` when Meet has none to offer (no camera, no permission).
+/// How the user's side of the call is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CallState {
   phase: Phase,
-  mic: Option<bool>,
-  camera: Option<bool>,
+  /// The microphone is on.
+  mic: bool,
   hand: bool,
   /// The user is sharing their screen.
   presenting: bool,
@@ -186,40 +159,17 @@ struct CallState {
   voice: u8,
 }
 
-impl CallState {
-  /// Parses the script's `phase|mic|camera|hand|presenting|voice` report.
-  fn parse(report: &str) -> Option<Self> {
-    let mut parts = report.split('|');
-    let phase = match parts.next()? {
-      "lobby" => Phase::Lobby,
-      "call" => Phase::Call,
-      "ended" => Phase::Ended,
-      _ => return None,
-    };
-    let device = |part: &str| match part {
-      "1" => Some(true),
-      "0" => Some(false),
-      _ => None,
-    };
-    let mic = device(parts.next()?);
-    let camera = device(parts.next()?);
-    let hand = parts.next()? == "1";
-    let presenting = parts.next()? == "1";
-    let voice = parts.next()?.parse().ok()?;
-    Some(Self {
-      phase,
-      mic,
-      camera,
-      hand,
-      presenting,
-      voice,
-    })
-  }
-}
-
 struct CallView {
-  /// Empty until the webview is built.
-  web: Option<Entity<WebView>>,
+  call: Call,
+  /// The microphone and the speaker. `None` in the demo, which is silent, and when they could not be opened.
+  audio: Option<Audio>,
+  /// Why there is no sound, for the Audio panel.
+  audio_error: Option<SharedString>,
+  /// The audio settings `audio` was opened with.
+  audio_choice: CallAudio,
+  /// macOS was asked to let the app hear the microphone and has not answered: the devices open again once it
+  /// says yes.
+  mic_asked: bool,
   /// The meeting link as shared in the chat.
   url: String,
   code: SharedString,
@@ -232,26 +182,30 @@ struct CallView {
   /// The control the pointer is on: the bar names it and its key beside the buttons.
   hint: Option<Control>,
   chat: Chat,
-  /// The chat panel is showing beside the tiles.
+  /// The chat panel is showing beside the stage.
   chat_shown: bool,
-  /// The Audio panel is showing beside the tiles, in the chat panel's place.
+  /// The Audio panel is showing beside the stage, in the chat panel's place.
   audio_shown: bool,
-  /// What the page last said about the microphones.
+  /// The microphones and speakers this Mac has, read while the Audio panel shows.
   devices: Devices,
   /// The Audio panel's select box that is open, by its title.
   device_list: Option<&'static str>,
-  /// The audio settings the page has.
-  audio: CallAudio,
   /// How many of the chat's messages the panel has shown: the ones after them count on the chat button.
   chat_seen: usize,
-  /// Who is in the call and who is speaking, as the page last said.
+  roster: Roster,
+  /// Who is in the call and what they are doing, from `roster`.
   people: Vec<Person>,
-  /// Redraws the bar when a person's picture arrives.
+  /// The microphone hears the user speak.
+  speaking: bool,
+  /// The screen someone shares, as last decoded.
+  picture: Option<Arc<RenderImage>>,
+  /// Redraws when a person's picture arrives.
   _images: Subscription,
   chat_scroll: ScrollHandle,
   draft: Entity<TextareaState>,
-  /// The text on its way to Meet: the field keeps it until the page says it went.
+  /// The text on its way to Meet: the field keeps it until the call tells of the message.
   sending: Option<String>,
+  _send_timeout: Option<Task<()>>,
   /// The last message did not go: the panel says so until the draft changes.
   send_failed: bool,
   /// A message that came while the panel was closed, shown beside the controls for a moment.
@@ -259,166 +213,83 @@ struct CallView {
   _preview_reset: Option<Task<()>>,
   /// The notifications posted for messages that came while the window was in the background.
   notified: Vec<String>,
-  /// The screen share, from the macOS picker to its end, with the tasks that pass its frames and its end to
-  /// the page. Elsewhere the page shares through the webview's own `getDisplayMedia`.
-  #[cfg(target_os = "macos")]
+  /// The screen share, from the macOS picker to its end, with the tasks that pass its pictures to the call and
+  /// hear its end.
   share: Option<(Share, Task<()>, Task<()>)>,
-  _reports: Task<()>,
-  _session_sync: Task<()>,
-  /// Turns the camera off when "Camera always off" is switched on during a call, and passes a change of the
-  /// audio settings to the page.
+  /// This call's place as the live one, which the MCP tools read and act on.
+  live: live::Registration,
+  _events: Task<()>,
+  _pictures: Task<()>,
+  _asks: Task<()>,
+  _meter: Task<()>,
+  /// Opens the devices again when the audio settings change.
   _settings: Subscription,
   _draft: Subscription,
   /// Redraws the bar when the main window closes or opens again, for the button that opens it.
-  #[cfg(target_os = "macos")]
   _main: Subscription,
-  /// The page is on its way out and the window goes when this ends: see `close`.
+  /// The call is being left and the window goes when this ends: see `close`.
   closing: Option<Task<()>>,
 }
 
-impl CallView {
-  fn new(url: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let (report_tx, report_rx) = flume::unbounded::<String>();
-    // `WORKING_TRACE=1`: the page reports what a shared screen is sent as, printed below.
-    let trace = std::env::var("WORKING_TRACE").is_ok_and(|value| value == "1");
-    let mut scripts: Vec<Cow<'static, str>> = Vec::new();
-    if trace {
-      scripts.push("window.__workingTrace = true;".into());
-    }
-    // The page asks the app for a shared screen where the app can pick and capture one (the macOS picker, from
-    // macOS 14); elsewhere it keeps the webview's own capture.
-    #[cfg(target_os = "macos")]
-    if screen::available() {
-      scripts.push("window.__workingShare = true;".into());
-    }
-    // The page opens the microphone as the settings say from its first request.
-    let audio = cx.global::<Settings>().call_audio.clone();
-    scripts.push(format!("window.__workingAudio = {};", audio_literal(&audio)).into());
-    scripts.push(include_str!("call.js").into());
-    // English labels: the script finds Meet's buttons by them.
-    let separator = if url.contains('?') { '&' } else { '?' };
-    let target = format!("{url}{separator}hl=en");
-    webview::build(
-      move |mut builder| {
-        for script in scripts {
-          builder = builder.with_initialization_script(script);
-        }
-        #[cfg(not(target_os = "windows"))]
-        let builder = builder.with_user_agent(gchat_core::user_agent());
-        builder
-          .with_autoplay(true)
-          .with_background_color((0x13, 0x13, 0x14, 255))
-          .with_ipc_handler(move |request| {
-            let _ = report_tx.send(request.into_body());
-          })
-      },
-      window,
-      cx,
-      move |this, web, _, cx| this.web_ready(web, target, cx),
-    );
+/// A decoded picture as GPUI draws one. Its bytes are already in the order GPUI keeps them.
+fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
+  let pixels = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
+  Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
 
-    let reports = cx.spawn_in(window, async move |this, cx| {
-      while let Ok(report) = report_rx.recv_async().await {
-        if let Some(stats) = report.strip_prefix("stats|") {
-          tracing::debug!("call stats: {stats}");
-          continue;
-        }
-        #[cfg(target_os = "macos")]
-        {
-          if let Some(capture) = report.strip_prefix("capture|") {
-            this.update(cx, |this, cx| this.on_capture(capture, cx)).ok();
-            continue;
-          }
-        }
-        if report == "ready" {
-          this.update(cx, |this, cx| this.send_audio(cx)).ok();
-          continue;
-        }
-        // Nothing to join by itself (a blocked meeting, an error page): the browser has Google's whole page.
-        if report == "browser" {
-          cx.update(|window, cx| this.update(cx, |this, cx| this.open_in_browser(window, cx)))
-            .ok();
-          continue;
-        }
-        if let Some(devices) = report.strip_prefix("audio|") {
-          if let Ok(devices) = serde_json::from_str::<Devices>(devices) {
-            this
-              .update(cx, |this, cx| {
-                this.devices = devices;
-                cx.notify();
-              })
-              .ok();
-          }
-          continue;
-        }
-        if let Some(people) = report.strip_prefix("people|") {
-          if let Some(people) = call_people::parse(people) {
-            this
-              .update(cx, |this, cx| {
-                this.people = people;
-                cx.notify();
-              })
-              .ok();
-          }
-          continue;
-        }
-        if let Some(chat) = report.strip_prefix("chat|") {
-          if let Some(chat) = Chat::parse(chat) {
-            cx.update(|window, cx| this.update(cx, |this, cx| this.on_chat(chat, window, cx)))
-              .ok();
-          }
-          continue;
-        }
-        if let Some(sent) = report.strip_prefix("sent|") {
-          cx.update(|window, cx| this.update(cx, |this, cx| this.on_sent(sent == "1", window, cx)))
-            .ok();
-          continue;
-        }
-        let Some(state) = CallState::parse(&report) else {
-          continue;
-        };
-        cx.update(|window, cx| this.update(cx, |this, cx| this.on_report(state, window, cx)))
+/// The meeting's code, the last part of its link's path.
+fn code_of(url: &str) -> String {
+  url
+    .split(['?', '#'])
+    .next()
+    .unwrap_or_default()
+    .trim_end_matches('/')
+    .rsplit('/')
+    .next()
+    .unwrap_or_default()
+    .to_string()
+}
+
+impl CallView {
+  fn new(url: &str, call: Call, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    let events = call.events().clone();
+    let events = cx.spawn_in(window, async move |this, cx| {
+      while let Ok(event) = events.recv_async().await {
+        cx.update(|window, cx| this.update(cx, |this, cx| this.on_event(event, window, cx)))
           .ok();
       }
     });
-
-    // Google rotates the session's cookies while a call is open; the saved ones stop working soon after, for
-    // the chat side and for the next call (each call starts from the saved ones alone). So the call's current
-    // ones are saved, a little after joining and then regularly.
-    let session_sync = cx.spawn(async move |this, cx| {
-      let mut wait = std::time::Duration::from_secs(10);
-      loop {
-        cx.background_executor().timer(wait).await;
-        wait = std::time::Duration::from_secs(30);
-        let in_call = |this: &mut Self, cx: &mut Context<Self>| {
-          let web = this.web.as_ref().filter(|_| this.state.phase == Phase::Call)?;
-          Some(session::read(web.read(cx).raw()))
-        };
-        let Ok(read) = this.update(cx, in_call) else {
-          break;
-        };
-        let Some(read) = read else { continue };
-        let Ok(cookies) = read.recv_async().await else {
+    let pictures = call.pictures().clone();
+    let pictures = cx.spawn_in(window, async move |this, cx| {
+      while let Ok(picture) = pictures.recv_async().await {
+        let Some(image) = render_image(picture) else {
           continue;
         };
-        if let Err(error) = gchat_core::save_session_cookies(cookies) {
-          tracing::warn!("could not save the session's cookies: {error}");
+        cx.update(|window, cx| this.update(cx, |this, cx| this.show(Some(image), window, cx)))
+          .ok();
+      }
+    });
+    let (live, asked) = live::register();
+    let asks = cx.spawn_in(window, async move |this, cx| {
+      while let Ok(ask) = asked.recv_async().await {
+        cx.update(|window, cx| this.update(cx, |this, cx| this.on_ask(ask, window, cx)))
+          .ok();
+      }
+    });
+    let meter = cx.spawn(async move |this, cx| {
+      let mut tick = 0u32;
+      loop {
+        cx.background_executor().timer(METER).await;
+        tick = tick.wrapping_add(1);
+        if this.update(cx, |this, cx| this.on_meter(tick, cx)).is_err() {
+          break;
         }
       }
     });
 
-    let code = url
-      .split(['?', '#'])
-      .next()
-      .unwrap_or_default()
-      .rsplit('/')
-      .next()
-      .unwrap_or_default()
-      .to_string();
     let state = CallState {
-      phase: Phase::Lobby,
-      mic: None,
-      camera: None,
+      phase: Phase::Joining,
+      mic: true,
       hand: false,
       presenting: false,
       voice: 0,
@@ -439,20 +310,27 @@ impl CallView {
     });
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
-    // The window's own close button: the page leaves first, and `close` takes the window away.
+    // The window's own close button: the call is left first, and `close` takes the window away.
     let view = cx.weak_entity();
     window.on_window_should_close(cx, move |window, cx| {
       view.update(cx, |this, cx| this.close(window, cx)).is_err()
     });
-    Self {
+    let mut this = Self {
+      call,
+      audio: None,
+      audio_error: None,
+      audio_choice: CallAudio::default(),
+      mic_asked: false,
       focus,
       hint: None,
+      roster: Roster::default(),
       people: Vec::new(),
+      speaking: false,
+      picture: None,
       _images: cx.observe(&cx.global::<Images>().tick().clone(), |_, _, cx| cx.notify()),
       closing: None,
-      web: None,
       url: url.to_string(),
-      code: code.into(),
+      code: code_of(url).into(),
       copied: false,
       _copied_reset: None,
       state,
@@ -461,50 +339,260 @@ impl CallView {
       audio_shown: false,
       devices: Devices::default(),
       device_list: None,
-      audio,
       chat_seen: 0,
       chat_scroll: ScrollHandle::new(),
       draft,
       sending: None,
+      _send_timeout: None,
       send_failed: false,
       preview: None,
       _preview_reset: None,
       notified: Vec::new(),
-      #[cfg(target_os = "macos")]
       share: None,
-      _reports: reports,
-      _session_sync: session_sync,
+      live,
+      _events: events,
+      _pictures: pictures,
+      _asks: asks,
+      _meter: meter,
       _settings: cx.observe_global::<Settings>(|this, cx| {
-        if cx.global::<Settings>().camera_off {
-          this.run("setCamera(false)", cx);
-        }
-        if cx.global::<Settings>().call_audio != this.audio {
-          this.send_audio(cx);
+        if cx.global::<Settings>().call_audio != this.audio_choice {
+          this.start_audio(cx);
         }
         cx.notify();
       }),
       _draft: draft_events,
-      #[cfg(target_os = "macos")]
       _main: cx.observe_global::<crate::Main>(|_, cx| cx.notify()),
+    };
+    this.start_audio(cx);
+    this.publish();
+    this
+  }
+
+  /// Opens the microphone and the speaker as the settings say, in place of the ones that were open.
+  fn start_audio(&mut self, cx: &mut Context<Self>) {
+    // The old unit goes before the new one opens the same devices.
+    self.audio = None;
+    self.audio_error = None;
+    self.audio_choice = cx.global::<Settings>().call_audio.clone();
+    // The demo's call is silent, and where it is shown there may be no devices at all.
+    if gchat_core::demo_mode() {
+      return;
+    }
+    match permissions::microphone() {
+      permissions::Status::Allowed => {},
+      permissions::Status::NotAsked => {
+        permissions::request_microphone();
+        self.mic_asked = true;
+      },
+      permissions::Status::Denied => {
+        self.audio_error = Some(
+          "Working may not use the microphone. Allow it in System Settings, under Privacy & Security, Microphone."
+            .into(),
+        );
+      },
+    }
+    match Audio::start(&self.audio_choice, self.call.microphone().clone(), self.call.speaker().clone()) {
+      Ok(audio) => self.audio = Some(audio),
+      Err(error) => {
+        tracing::warn!("call audio: {error}");
+        self.audio_error = Some(format!("No sound: {error}.").into());
+      },
+    }
+    cx.notify();
+  }
+
+  /// A tick of the meter: how loud the microphone is, and now and then what else may have changed outside the
+  /// app (macOS's answer about the microphone, the devices plugged in).
+  fn on_meter(&mut self, tick: u32, cx: &mut Context<Self>) {
+    let heard = self.audio.as_ref().filter(|_| self.state.mic);
+    let voice = heard.map_or(0, Audio::voice);
+    let speaking = heard.is_some_and(Audio::speaking);
+    if speaking != self.speaking {
+      self.speaking = speaking;
+      self.refresh(cx);
+    }
+    if voice != self.state.voice {
+      self.state.voice = voice;
+      cx.notify();
+    }
+    if !tick.is_multiple_of(10) {
+      return;
+    }
+    if self.mic_asked && permissions::microphone() != permissions::Status::NotAsked {
+      self.mic_asked = false;
+      self.start_audio(cx);
+    }
+    if self.audio_shown {
+      let devices = call_audio::devices();
+      if devices != self.devices {
+        self.devices = devices;
+        cx.notify();
+      }
     }
   }
 
-  /// The chat as the page has it now. While the panel shows, every message counts as seen and the newest one is
-  /// scrolled to. A message from someone else that the user is not looking at is announced.
-  fn on_chat(&mut self, chat: Chat, window: &Window, cx: &mut Context<Self>) {
-    let known = self.chat.messages.len();
-    self.chat = chat;
-    let count = self.chat.messages.len();
-    self.chat_seen = self.chat_seen.min(count);
-    self.preview = self.preview.filter(|index| *index < count);
+  /// Something the call told.
+  fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+    match event {
+      Event::Joined(device) => {
+        self.roster.joined(device);
+        self.state.phase = Phase::Call;
+      },
+      Event::Changed(Change::Message { name, device, person, text, seconds }) => {
+        let sender = if self.roster.is_own(&device) {
+          ""
+        } else {
+          person.as_str()
+        };
+        self.on_message(&name, sender, &text, seconds, window, cx);
+      },
+      Event::Changed(change) => {
+        let hand = self.roster.own_hand();
+        self.roster.apply(&change);
+        // The hand follows the call where the call says otherwise: someone else can lower it.
+        if self.roster.own_hand() != hand {
+          self.state.hand = !hand;
+        }
+        if !self.roster.watching() {
+          self.show(None, window, cx);
+        }
+      },
+      Event::Speaking(devices) => self.roster.speaking(devices),
+      Event::Sharing(screen) => {
+        self.state.presenting = screen.is_some();
+        if screen.is_none() {
+          self.share = None;
+        }
+        self.roster.sharing(screen);
+      },
+      Event::Ended(error) => {
+        // A meeting that could not be joined here has Google's whole page in the browser.
+        if self.state.phase == Phase::Joining
+          && self.closing.is_none()
+          && let Some(error) = error
+        {
+          tracing::warn!("the meeting could not be joined in the app: {error}");
+          cx.open_url(&self.url);
+        }
+        window.remove_window();
+        return;
+      },
+    }
+    self.refresh(cx);
+  }
+
+  /// Works the people out again and tells the live call's readers.
+  fn refresh(&mut self, cx: &mut Context<Self>) {
+    // What the window knows of the user themselves; a muted microphone is not heard, whatever it picks up.
+    let mine = [
+      (Mark::Speaking, self.speaking && self.state.mic),
+      (Mark::Muted, !self.state.mic),
+      (Mark::Hand, self.state.hand),
+      (Mark::Presenting, self.state.presenting),
+    ];
+    let mine: Vec<Mark> = mine.into_iter().filter_map(|(mark, on)| on.then_some(mark)).collect();
+    self.people = self.roster.people(&mine);
+    self.publish();
+    cx.notify();
+  }
+
+  /// Says what the call looks like now to whoever reads the live call (the MCP tools).
+  fn publish(&self) {
+    self.live.set(live::Status {
+      code: self.code.to_string(),
+      joined: self.state.phase == Phase::Call,
+      people: self
+        .people
+        .iter()
+        .map(|person| live::Person {
+          name: person.name.to_string(),
+          me: person.me,
+          marks: person.marks.clone(),
+        })
+        .collect(),
+      messages: self
+        .chat
+        .messages
+        .iter()
+        .map(|message| (message.sender.to_string(), message.text.to_string()))
+        .collect(),
+    });
+  }
+
+  /// Something asked of the call from outside the window: it presses the same controls.
+  fn on_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+    match ask {
+      Ask::Mute(muted) => self.set_mic(!muted, cx),
+      Ask::Hand(raised) => self.set_hand(raised, cx),
+      Ask::Say(text) => self.call.say(&text),
+      Ask::Leave => self.close(window, cx),
+    }
+  }
+
+  fn set_mic(&mut self, on: bool, cx: &mut Context<Self>) {
+    if self.state.mic != on {
+      self.state.mic = on;
+      self.call.mute(!on);
+      self.refresh(cx);
+    }
+  }
+
+  fn set_hand(&mut self, raised: bool, cx: &mut Context<Self>) {
+    if self.state.hand != raised {
+      self.state.hand = raised;
+      self.call.raise_hand(raised);
+      self.refresh(cx);
+    }
+  }
+
+  /// Shows the screen someone shares, or takes it away. The picture it replaces is given back to GPUI, which
+  /// would keep every one it ever drew.
+  fn show(&mut self, picture: Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
+    // A picture that was still on its way when the share ended.
+    let picture = picture.filter(|_| self.roster.watching());
+    if picture.is_none() && self.picture.is_none() {
+      return;
+    }
+    if let Some(old) = std::mem::replace(&mut self.picture, picture) {
+      cx.drop_image(old, Some(window));
+    }
+    cx.notify();
+  }
+
+  /// A chat message the call told of; `sender` is empty for the user's own. While the panel shows, every
+  /// message counts as seen and the newest one is scrolled to. A message from someone else that the user is not
+  /// looking at is announced.
+  fn on_message(
+    &mut self,
+    name: &str,
+    sender: &str,
+    text: &str,
+    seconds: u64,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let micros = i64::try_from(seconds).unwrap_or_default().saturating_mul(1_000_000);
+    // The time of day, as Meet's own chat writes it: a call's chat is short-lived.
+    let time = util::clock_text(&util::local(micros), crate::clock::is_24_hour());
+    if !self.chat.push(name, sender, time, text) {
+      return;
+    }
+    // The user's own message is back: it went.
+    if sender.is_empty() && self.sending.as_deref() == Some(text.trim()) {
+      self.sending = None;
+      self._send_timeout = None;
+      if self.draft.read(cx).value().trim() == text.trim() {
+        self.draft.update(cx, |state, cx| state.set_value("", window, cx));
+      }
+    }
+    let index = self.chat.messages.len() - 1;
     let watched = self.chat_shown && window.is_window_active();
-    if let Some(index) = self.chat.newest_unread(known).filter(|_| !watched) {
+    if !sender.is_empty() && !watched {
       self.announce(index, window, cx);
     }
     if self.chat_shown {
       self.see_chat();
     }
-    cx.notify();
   }
 
   /// Tells the user about the message at `index`: beside the controls for a moment while the window is the
@@ -551,6 +639,9 @@ impl CallView {
       self.toggle_chat(window, cx);
     }
     self.audio_shown.toggle();
+    if self.audio_shown {
+      self.devices = call_audio::devices();
+    }
     cx.notify();
   }
 
@@ -570,22 +661,61 @@ impl CallView {
   /// A control was pressed, by its button or its key.
   fn press(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
     match control {
-      Control::Mic => self.run("toggleMic()", cx),
+      Control::Mic => self.set_mic(!self.state.mic, cx),
       Control::Audio => self.toggle_audio(window, cx),
-      // "Camera always off" has no camera button, and its key does nothing.
-      Control::Camera if cx.global::<Settings>().camera_off => {},
-      Control::Camera if self.state.camera == Some(true) => self.run("setCamera(false)", cx),
-      Control::Camera => self.run("setCamera(true)", cx),
-      Control::Share => self.run("share()", cx),
-      Control::Hand => self.run("toggleHand()", cx),
+      Control::Share => self.toggle_share(cx),
+      Control::Hand => self.set_hand(!self.state.hand, cx),
       Control::Chat => self.toggle_chat(window, cx),
-      Control::Leave => self.run("leave()", cx),
+      Control::Leave => self.close(window, cx),
     }
   }
 
+  /// Starts sharing a screen, from the macOS picker, or stops the share there is. The call hears of the share
+  /// with its first picture, so a picker closed without a choice shares nothing.
+  fn toggle_share(&mut self, cx: &mut Context<Self>) {
+    if self.share.take().is_some() || self.state.presenting {
+      self.call.stop_sharing();
+      return;
+    }
+    if !screen::available() {
+      return;
+    }
+    // One picture of slack: the capture skips pictures the call has not taken instead of piling them up.
+    let (frame_tx, frame_rx) = flume::bounded(1);
+    let (end_tx, end_rx) = flume::unbounded();
+    let share = Share::pick(frame_tx, end_tx);
+    let frames = cx.spawn(async move |this, cx| {
+      let Ok(mut screen) = frame_rx.recv_async().await else {
+        return;
+      };
+      let (screen_tx, screen_rx) = flume::bounded(1);
+      if this.update(cx, |this, _| this.call.share(screen_rx)).is_err() {
+        return;
+      }
+      while screen_tx.send_async(screen).await.is_ok() {
+        let Ok(next) = frame_rx.recv_async().await else {
+          return;
+        };
+        screen = next;
+      }
+    });
+    let ended = cx.spawn(async move |this, cx| {
+      let Ok(End::Cancelled | End::Stopped) = end_rx.recv_async().await else {
+        return;
+      };
+      this
+        .update(cx, |this, cx| {
+          this.share = None;
+          this.call.stop_sharing();
+          cx.notify();
+        })
+        .ok();
+    });
+    self.share = Some((share, frames, ended));
+  }
+
   /// Makes `button` the one of `control`: a click presses it, and while the pointer is on it the bar says its name
-  /// and key beside the buttons. A tooltip would open over the call, where the web view draws over everything the
-  /// window paints.
+  /// and key beside the buttons.
   fn named(button: Stateful<Div>, control: Control, cx: &mut Context<Self>) -> Stateful<Div> {
     button
       .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -599,8 +729,8 @@ impl CallView {
       .on_click(cx.listener(move |this, _, window, cx| this.press(control, window, cx)))
   }
 
-  /// Sends what the field holds through Meet's own chat field. The text stays in the field until the page
-  /// says it went (`on_sent`).
+  /// Sends what the field holds to the call's chat. The text stays in the field until the call tells of the
+  /// message (`on_message`), or for `SEND` at most.
   fn send_chat(&mut self, cx: &mut Context<Self>) {
     if self.sending.is_some() {
       return;
@@ -609,26 +739,20 @@ impl CallView {
     if text.is_empty() {
       return;
     }
-    // A JSON string is a JavaScript string literal.
-    let Ok(literal) = serde_json::to_string(&text) else {
-      return;
-    };
-    self.run(&format!("sendChat({literal})"), cx);
+    self.call.say(&text);
     self.sending = Some(text);
     self.send_failed = false;
-    cx.notify();
-  }
-
-  /// The page's answer to `send_chat`: the message went, or Meet did not take it.
-  fn on_sent(&mut self, sent: bool, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(text) = self.sending.take() else {
-      return;
-    };
-    if !sent {
-      self.send_failed = true;
-    } else if self.draft.read(cx).value().trim() == text {
-      self.draft.update(cx, |state, cx| state.set_value("", window, cx));
-    }
+    self._send_timeout = Some(cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(SEND).await;
+      this
+        .update(cx, |this, cx| {
+          if this.sending.take().is_some() {
+            this.send_failed = true;
+            cx.notify();
+          }
+        })
+        .ok();
+    }));
     cx.notify();
   }
 
@@ -658,8 +782,7 @@ impl CallView {
       .into_any_element()
   }
 
-  /// The chat panel beside the tiles, `width` wide: the messages, then the field, or a line saying that nothing
-  /// can be sent.
+  /// The chat panel beside the stage, `width` wide: the messages, then the field.
   fn chat_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
     let mut list = v_flex().w_full().px_3().pb_3().gap_1();
     // Messages in a row from one person at one time share a line with the name and the time, as in Meet.
@@ -716,43 +839,36 @@ impl CallView {
         .into_any_element()
     };
     let note = |text: &'static str| div().text_size(FONT_SM).text_color(rgb(MUTED)).child(text);
-    let field = if self.chat.writable() {
-      h_flex()
-        .min_h(px(36.))
-        .pl_3()
-        .pr_1()
-        .items_end()
-        .rounded(RADIUS_XL)
-        .bg(rgb(FIELD))
-        .child(
-          div()
-            .flex_1()
-            .min_w_0()
-            .child(Textarea::new(&self.draft).appearance(false).bordered(false)),
-        )
-        .child(
-          div()
-            .id("chat-send")
-            .size(px(28.))
-            .mb(px(4.))
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.85))
-            // Dimmed while a message is on its way: the next one waits for it.
-            .opacity(if self.sending.is_some() { 0.4 } else { 1. })
-            .on_click(cx.listener(|this, _, _, cx| this.send_chat(cx)))
-            .child(icon(Icon::Send, 15., ACCENT)),
-        )
-    } else {
-      h_flex()
-        .h(px(36.))
-        .justify_center()
-        .child(note("Messages can't be sent in this meeting right now"))
-    };
+    let field = h_flex()
+      .min_h(px(36.))
+      .pl_3()
+      .pr_1()
+      .items_end()
+      .rounded(RADIUS_XL)
+      .bg(rgb(FIELD))
+      .child(
+        div()
+          .flex_1()
+          .min_w_0()
+          .child(Textarea::new(&self.draft).appearance(false).bordered(false)),
+      )
+      .child(
+        div()
+          .id("chat-send")
+          .size(px(28.))
+          .mb(px(4.))
+          .flex()
+          .flex_shrink_0()
+          .items_center()
+          .justify_center()
+          .rounded_full()
+          .cursor_pointer()
+          .hover(|s| s.opacity(0.85))
+          // Dimmed while a message is on its way: the next one waits for it.
+          .opacity(if self.sending.is_some() { 0.4 } else { 1. })
+          .on_click(cx.listener(|this, _, _, cx| this.send_chat(cx)))
+          .child(icon(Icon::Send, 15., ACCENT)),
+      );
     v_flex()
       .w(px(width))
       .h_full()
@@ -779,61 +895,6 @@ impl CallView {
       )
   }
 
-  /// The webview is there: the saved session goes into it, and the meeting at `target` loads once it is in, so
-  /// Meet opens signed in.
-  fn web_ready(&mut self, web: wry::Result<WebView>, target: String, cx: &mut Context<Self>) {
-    let web = web.unwrap_or_else(|error| {
-      tracing::error!("failed to create the call webview: {error}");
-      std::process::exit(1);
-    });
-    let session_ready = session::install(web.raw());
-    self.web = Some(cx.new(|_| web));
-    cx.spawn(async move |this, cx| {
-      let _ = session_ready.recv_async().await;
-      this.update(cx, |this, cx| this.with_web(|web| web.load_url(&target), cx)).ok();
-    })
-    .detach();
-    cx.notify();
-  }
-
-  /// The page wants a screen to share (`pick|<request number>`), or its share is over (`stop`). What goes
-  /// back to the page carries that number.
-  #[cfg(target_os = "macos")]
-  fn on_capture(&mut self, request: &str, cx: &mut Context<Self>) {
-    self.share = None;
-    let Some(id) = request.strip_prefix("pick|").and_then(|id| id.parse::<u32>().ok()) else {
-      return;
-    };
-    // One frame of slack: the capture waits for the page instead of piling pictures up.
-    let (frame_tx, frame_rx) = flume::bounded::<Frame>(1);
-    let (end_tx, end_rx) = flume::unbounded();
-    let share = Share::pick(frame_tx, end_tx);
-    let frames = cx.spawn(async move |this, cx| {
-      while let Ok(frame) = frame_rx.recv_async().await {
-        let sent = this.update(cx, |this, cx| this.run(&format!("frame({id},'{}')", frame.jpeg_base64), cx));
-        if sent.is_err() {
-          return;
-        }
-      }
-    });
-    let ended = cx.spawn(async move |this, cx| {
-      let Ok(end) = end_rx.recv_async().await else {
-        return;
-      };
-      let call = match end {
-        End::Cancelled => format!("shareCancelled({id})"),
-        End::Stopped => format!("shareStopped({id})"),
-      };
-      this
-        .update(cx, |this, cx| {
-          this.run(&call, cx);
-          this.share = None;
-        })
-        .ok();
-    });
-    self.share = Some((share, frames, ended));
-  }
-
   fn copy_link(&mut self, cx: &mut Context<Self>) {
     cx.write_to_clipboard(ClipboardItem::new_string(self.url.clone()));
     self.copied = true;
@@ -849,7 +910,7 @@ impl CallView {
     cx.notify();
   }
 
-  /// The head of a panel beside the tiles: its title, and the button that closes it.
+  /// The head of a panel beside the stage: its title, and the button that closes it.
   fn panel_head(
     title: &'static str,
     close_id: &'static str,
@@ -884,8 +945,8 @@ impl CallView {
       )
   }
 
-  /// The Audio panel beside the tiles, `width` wide: which microphone the call uses, and how its sound is
-  /// processed. Every row changes `Settings::call_audio`, which the page then follows.
+  /// The Audio panel beside the stage, `width` wide: which microphone and speaker the call uses, and how the
+  /// voice is processed. Every row changes `Settings::call_audio`, which the devices are then opened again with.
   fn audio_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
     let audio = cx.global::<Settings>().call_audio.clone();
     let label = |text: &'static str| div().px_2().pt_3().pb_1().text_size(FONT_XS).text_color(rgb(MUTED)).child(text);
@@ -903,8 +964,7 @@ impl CallView {
         .hover(|s| s.bg(rgb(FIELD)))
     };
     // The devices of one kind in a select box: closed it names the chosen one, open it lists Default, each one
-    // there is, and the chosen one while it is unplugged. The list opens in the panel, under the box: nothing
-    // the window draws can float over the call.
+    // there is, and the chosen one while it is unplugged. The list opens in the panel, under the box.
     let section = |title: &'static str,
                    names: &[SharedString],
                    chosen: Option<&String>,
@@ -999,38 +1059,35 @@ impl CallView {
         .child(switch(on, 18.))
     };
 
-    // Under Default, the microphone that stands for it in this call.
-    let in_use = (audio.mic.is_none() && !self.devices.mic.is_empty()).then(|| self.devices.mic.clone());
+    // Under Default, the device that stands for it: the system's own.
+    let names = |names: &[String]| names.iter().map(SharedString::from).collect::<Vec<_>>();
+    let standing = |name: &String| (!name.is_empty()).then(|| SharedString::from(name));
     let microphones = section(
       "Microphone",
-      &self.devices.mics,
+      &names(&self.devices.mics),
       audio.mic.as_ref(),
-      in_use,
+      standing(&self.devices.default_mic),
       |audio| &mut audio.mic,
       cx,
     );
-    // Only where the webview lets a page choose where its sound plays.
-    let speakers = (!self.devices.speakers.is_empty()).then(|| {
-      let chosen = audio.speaker.as_ref();
-      section("Speaker", &self.devices.speakers, chosen, None, |audio| &mut audio.speaker, cx)
-    });
+    let speakers = section(
+      "Speaker",
+      &names(&self.devices.speakers),
+      audio.speaker.as_ref(),
+      standing(&self.devices.default_speaker),
+      |audio| &mut audio.speaker,
+      cx,
+    );
     let list = v_flex()
       .w_full()
       .child(microphones)
-      .children(speakers)
+      .child(speakers)
       .child(label("Processing"))
       .child(toggle(
-        "echo-cancellation",
-        "Echo cancellation",
-        audio.echo_cancellation,
-        |audio| audio.echo_cancellation.toggle(),
-        cx,
-      ))
-      .child(toggle(
-        "noise-suppression",
-        "Noise suppression",
-        audio.noise_suppression,
-        |audio| audio.noise_suppression.toggle(),
+        "voice-processing",
+        "Voice processing",
+        audio.voice_processing,
+        |audio| audio.voice_processing.toggle(),
         cx,
       ))
       .child(toggle(
@@ -1040,23 +1097,29 @@ impl CallView {
         |audio| audio.auto_gain.toggle(),
         cx,
       ))
-      // While the page opens the microphone again after a change, which takes a few seconds, the note says so:
-      // the voice is not going out meanwhile.
-      .child(if self.devices.switching {
-        div()
-          .px_2()
-          .pt_2()
-          .text_size(FONT_XS)
-          .text_color(rgb(ACCENT))
-          .child("Switching the microphone. Others can't hear you for a few seconds.")
-      } else {
-        div()
-          .px_2()
-          .pt_2()
-          .text_size(FONT_XS)
-          .text_color(rgb(MUTED))
-          .child("Turn echo cancellation off only with headphones: without it, the others hear themselves.")
-      });
+      // Standard, Voice Isolation, or Wide Spectrum is macOS's own choice, in its menu bar.
+      .child(
+        row("mic-mode".into())
+          .on_click(|_, _, _| call_audio::show_mic_modes())
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .text_size(FONT_MD)
+              .text_color(rgb(TEXT))
+              .child("Microphone mode…"),
+          )
+          .child(icon(Icon::ChevronRight, 14., MUTED)),
+      )
+      .child(self.audio_error.clone().map_or_else(
+        || {
+          div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(MUTED)).child(
+            "Voice processing takes the call's own sound and the room's noise out of the microphone. Turn it off \
+             only with headphones: without it, the others hear themselves.",
+          )
+        },
+        |error| div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(ACCENT)).child(error),
+      ));
     v_flex()
       .w(px(width))
       .h_full()
@@ -1086,58 +1149,20 @@ impl CallView {
     self.close(window, cx);
   }
 
-  fn on_report(&mut self, state: CallState, window: &mut Window, cx: &mut Context<Self>) {
-    if state.phase == Phase::Ended {
-      self.close(window, cx);
-      return;
-    }
-    self.state = state;
-    cx.notify();
-  }
-
-  /// Closes the window, after the page has left: it is sent to a blank page first, so Meet's own handlers of a
-  /// page going away run and the meeting hears the user leave. The window goes `UNLOAD` later, by when the blank
-  /// page is in. Every way to close the window ends here, the window's own close button included
-  /// (`on_window_should_close`).
+  /// Closes the window, after the call was left: the devices and the share stop at once, the call is told to
+  /// leave, and the window goes when the call says it is over (`Event::Ended`), or `LEAVE` later. Every way to
+  /// close the window ends here, the window's own close button included (`on_window_should_close`).
   fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.closing.is_some() {
       return;
     }
-    #[cfg(target_os = "macos")]
-    {
-      self.share = None;
-    }
-    if self.web.is_none() {
-      window.remove_window();
-      return;
-    }
-    self.with_web(|web| web.load_url("about:blank"), cx);
+    self.share = None;
+    self.audio = None;
+    self.call.leave();
     self.closing = Some(cx.spawn_in(window, async move |_, cx| {
-      cx.background_executor().timer(UNLOAD).await;
+      cx.background_executor().timer(LEAVE).await;
       let _ = cx.update(|window, _| window.remove_window());
     }));
-  }
-
-  /// Calls one of the functions `call.js` exposes as `window.__working`.
-  fn run(&self, call: &str, cx: &App) {
-    self.with_web(
-      |web| web.evaluate_script(&format!("window.__working && window.__working.{call};")),
-      cx,
-    );
-  }
-
-  /// Calls `f` on the webview, once it is there.
-  fn with_web(&self, f: impl FnOnce(&wry::WebView) -> wry::Result<()>, cx: &App) {
-    if let Some(web) = &self.web {
-      f(web.read(cx).raw()).ok();
-    }
-  }
-
-  /// Gives the page the audio settings as they are now: when they change, and when a page says it is up
-  /// (`ready`), which a page that loaded again does with the settings its script started with.
-  fn send_audio(&mut self, cx: &App) {
-    self.audio = cx.global::<Settings>().call_audio.clone();
-    self.run(&format!("setAudio({})", audio_literal(&self.audio)), cx);
   }
 
   fn control(id: &'static str, name: Icon, background: Tone) -> Stateful<Div> {
@@ -1158,21 +1183,11 @@ impl CallView {
       .child(icon(name, 20., foreground))
   }
 
-  /// A microphone or camera button: neutral while on, red-tinted while off, dimmed when there is no device.
-  fn device(id: &'static str, on: Option<bool>, on_icon: Icon, off_icon: Icon) -> Stateful<Div> {
-    match on {
-      Some(true) => Self::control(id, on_icon, FIELD),
-      Some(false) => Self::control(id, off_icon, OFF_BG),
-      None => Self::control(id, off_icon, FIELD).opacity(0.5),
-    }
-  }
-
-  /// The microphone button. While the microphone is on it carries a small voice meter, which shows that sound
-  /// is going out; it stands in for the self view Meet floats over the call.
+  /// The microphone button: neutral while on, red-tinted while off. While the microphone is on it carries a small
+  /// voice meter, which shows that sound is going out.
   fn mic(state: CallState) -> Stateful<Div> {
-    let button = Self::device("mic", state.mic, Icon::Mic, Icon::MicOff);
-    if state.mic != Some(true) {
-      return button;
+    if !state.mic {
+      return Self::control("mic", Icon::MicOff, OFF_BG);
     }
     let bar = |reach: f32| {
       div()
@@ -1181,7 +1196,7 @@ impl CallView {
         .rounded_full()
         .bg(rgb(if state.voice > 0 { GREEN } else { MUTED }))
     };
-    button.w(px(76.)).gap_2().child(
+    Self::control("mic", Icon::Mic, FIELD).w(px(76.)).gap_2().child(
       h_flex()
         .h(px(18.))
         .gap(px(2.))
@@ -1224,7 +1239,7 @@ impl CallView {
       .items_center()
       .justify_center()
       .rounded_full()
-      .when(person.speaking, |ring| ring.bg(rgb(ACCENT)))
+      .when(person.has(Mark::Speaking), |ring| ring.bg(rgb(ACCENT)))
       .child(
         div()
           .size(px(PERSON_SIZE + 2.))
@@ -1235,7 +1250,7 @@ impl CallView {
           .bg(rgb(BG))
           .child(avatar(images, cx, url, None, &person.name, PERSON_SIZE)),
       );
-    let glow = person.speaking.then(|| {
+    let glow = person.has(Mark::Speaking).then(|| {
       div().absolute().inset_0().rounded_full().bg(rgb(ACCENT)).with_animation(
         ElementId::Name(format!("speaking-{}", person.id).into()),
         Animation::new(std::time::Duration::from_millis(1200)).repeat(),
@@ -1257,7 +1272,6 @@ impl CallView {
   /// without it, and a click on the Dock icon then only brings this window forward. `labeled` is false where the
   /// bar has no room for the button's words; the icon alone then stands as tall as a line of them, so the button
   /// keeps the height of the bar's others.
-  #[cfg(target_os = "macos")]
   fn main_button(labeled: bool, window: &Window, cx: &App) -> Option<impl IntoElement> {
     crate::Main::closed(cx).then(|| {
       let mut text = window.text_style();
@@ -1282,14 +1296,90 @@ impl CallView {
         .children(labeled.then_some("Open Working"))
     })
   }
+
+  /// A person on the stage: their picture with a ring while they speak, their name, and what they are doing.
+  fn tile(person: &Person, images: &Images, cx: &App) -> Div {
+    let url = (!person.avatar.is_empty()).then_some(person.avatar.as_ref());
+    let mark = |mark: Mark, name: Icon, tone: Tone| person.has(mark).then(|| icon(name, 13., tone));
+    v_flex()
+      .w(px(132.))
+      .gap_2()
+      .items_center()
+      .child(
+        div()
+          .p(px(3.))
+          .rounded_full()
+          .when(person.has(Mark::Speaking), |ring| ring.bg(rgb(ACCENT)))
+          .child(div().p(px(2.)).rounded_full().bg(rgb(BG)).child(avatar(
+            images,
+            cx,
+            url,
+            None,
+            &person.name,
+            TILE_SIZE,
+          ))),
+      )
+      .child(
+        h_flex()
+          .max_w_full()
+          .gap_1()
+          .items_center()
+          .child(
+            div()
+              .min_w_0()
+              .truncate()
+              .text_size(FONT_MD)
+              .text_color(rgb(TEXT))
+              .child(if person.me {
+                SharedString::from("You")
+              } else {
+                person.name.clone()
+              }),
+          )
+          .children(mark(Mark::Muted, Icon::MicOff, MUTED))
+          .children(mark(Mark::Hand, Icon::Hand, ACCENT))
+          .children(mark(Mark::Presenting, Icon::ScreenShare, ACCENT)),
+      )
+  }
+
+  /// What the middle of the window shows: the screen someone shares, else the people.
+  fn stage(&self, cx: &App) -> Div {
+    let stage = div().flex_1().min_w_0().h_full().flex().items_center().justify_center();
+    if let Some(picture) = &self.picture {
+      return stage.child(
+        img(ImageSource::Render(picture.clone()))
+          .size_full()
+          .object_fit(ObjectFit::Contain),
+      );
+    }
+    let note = |text: &'static str| div().text_size(FONT_MD).text_color(rgb(MUTED)).child(text);
+    if self.state.phase == Phase::Joining {
+      return stage.child(note("Joining…"));
+    }
+    let images = cx.global::<Images>();
+    stage.child(
+      v_flex()
+        .max_w_full()
+        .p_6()
+        .gap_5()
+        .items_center()
+        .child(
+          h_flex()
+            .flex_wrap()
+            .gap_5()
+            .justify_center()
+            .children(self.people.iter().map(|person| Self::tile(person, images, cx))),
+        )
+        .children(self.state.presenting.then(|| note("You are sharing your screen")))
+        .children((self.people.len() < 2).then(|| note("Nobody else is here"))),
+    )
+  }
 }
 
 impl Render for CallView {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let width = window.viewport_size().width.as_f32();
     let state = self.state;
-    // "Camera always off": no camera button anywhere, so the page never gets the real camera.
-    let camera_off = cx.global::<Settings>().camera_off;
 
     let bar = h_flex()
       .w_full()
@@ -1308,7 +1398,7 @@ impl Render for CallView {
           .child("Meeting"),
       )
       .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(self.code.clone()))
-      // For anything the stripped view hides: the meeting in the default browser, and this window closed.
+      // For what this window does not do (cameras): the meeting in the default browser, and this window closed.
       .child(
         div()
           .id("open-in-browser")
@@ -1326,7 +1416,6 @@ impl Render for CallView {
       )
       .child(self.people_row(width, cx));
     // Under this width the bar has no room for the button's words beside the others.
-    #[cfg(target_os = "macos")]
     let bar = bar.children(Self::main_button(width >= 720., window, cx));
     let bar = bar.child(
       h_flex()
@@ -1348,7 +1437,7 @@ impl Render for CallView {
         .child(if self.copied { "Copied" } else { "Copy link" }),
     );
 
-    // The controls show in a call: the lobby passes by itself.
+    // The controls show in a call, not while it is being joined.
     let native = state.phase == Phase::Call;
     if !native {
       self.hint = None;
@@ -1428,18 +1517,14 @@ impl Render for CallView {
           cx,
         ))
         .child(Self::named(Self::mic(state), Control::Mic, cx))
-        .children((!camera_off).then(|| {
+        // The picker for a shared screen needs macOS 14.
+        .children(screen::available().then(|| {
           Self::named(
-            Self::device("camera", state.camera, Icon::Video, Icon::VideoOff),
-            Control::Camera,
+            Self::control("share", Icon::ScreenShare, if state.presenting { ACCENT_BG } else { FIELD }),
+            Control::Share,
             cx,
           )
         }))
-        .child(Self::named(
-          Self::control("share", Icon::ScreenShare, if state.presenting { ACCENT_BG } else { FIELD }),
-          Control::Share,
-          cx,
-        ))
         .child(Self::named(
           Self::control("hand", Icon::Hand, if state.hand { ACCENT_BG } else { FIELD }),
           Control::Hand,
@@ -1495,7 +1580,6 @@ impl Render for CallView {
       .when(native, |root| root.key_context(KEY_CONTEXT))
       .on_action(cx.listener(|this, _: &ToggleMic, window, cx| this.press(Control::Mic, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleAudio, window, cx| this.press(Control::Audio, window, cx)))
-      .on_action(cx.listener(|this, _: &ToggleCamera, window, cx| this.press(Control::Camera, window, cx)))
       .on_action(cx.listener(|this, _: &ShareScreen, window, cx| this.press(Control::Share, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleHand, window, cx| this.press(Control::Hand, window, cx)))
       .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.press(Control::Chat, window, cx)))
@@ -1506,21 +1590,35 @@ impl Render for CallView {
           .flex_1()
           .min_h_0()
           .w_full()
-          .child(div().flex_1().min_w_0().h_full().children(self.web.clone()))
+          .child(self.stage(cx))
           .children(side),
       )
       .children(controls)
   }
 }
 
-/// Opens the meeting at `url`. Built-in Meet uses a call window (the browser if that window cannot be made); otherwise,
-/// and while the Meet feature is off, the link opens in the browser like any other.
+/// Opens the meeting at `url`. Built-in Meet joins it in a call window (the browser if the call or its window
+/// cannot be made); otherwise, and while the Meet feature is off, the link opens in the browser like any other.
 pub fn open(url: &str, cx: &mut App) {
   let settings = cx.global::<Settings>();
   if !settings.meet_builtin || !settings.meet {
     cx.open_url(url);
     return;
   }
+  // The demo has a made-up call, which needs no account.
+  let call = if gchat_core::demo_mode() {
+    Call::demo()
+  } else {
+    Call::join(&code_of(url), false)
+  };
+  let call = match call {
+    Ok(call) => call,
+    Err(error) => {
+      tracing::warn!("the call could not be started: {error}");
+      cx.open_url(url);
+      return;
+    },
+  };
   let url = url.to_string();
   let fallback = url.clone();
   // The call opens on the screen the active window is on. Bounds are relative to their display, so both name it.
@@ -1533,7 +1631,9 @@ pub fn open(url: &str, cx: &mut App) {
     ..Default::default()
   };
   chrome::set_title_bar(&mut options, "Meeting", TOP_BAR_HEIGHT);
-  let opening = open_window(options, cx, move |window, cx| cx.new(|cx| CallView::new(&url, window, cx)));
+  let opening = open_window(options, cx, move |window, cx| {
+    cx.new(|cx| CallView::new(&url, call, window, cx))
+  });
   cx.spawn(async move |cx| {
     let opened = opening.await;
     cx.update(|cx| match opened {
@@ -1550,7 +1650,6 @@ pub fn open(url: &str, cx: &mut App) {
 
 /// Closes `window` when it is a call window, asking first in a call, and says whether it was one: any other window
 /// is the caller's to close.
-#[cfg(target_os = "macos")]
 pub fn close_window(window: AnyWindowHandle, cx: &mut App) -> bool {
   let call = cx
     .try_global::<Calls>()
@@ -1611,41 +1710,14 @@ pub fn show_chat(key: &str, cx: &mut App) -> bool {
   true
 }
 
-/// What the page last said about the microphones (`audio|` and a JSON object): the ones it can open and the one
-/// the call uses, by the names the system gives them.
-#[derive(Default, Deserialize)]
-struct Devices {
-  mics: Vec<SharedString>,
-  mic: SharedString,
-  /// Empty where the webview cannot choose where the call's sound plays.
-  speakers: Vec<SharedString>,
-  /// The page is opening the microphone again after a change of setting.
-  switching: bool,
-}
-
-/// The audio settings as the page reads them: a JSON object is a JavaScript object literal.
-fn audio_literal(audio: &CallAudio) -> String {
-  serde_json::to_string(audio).unwrap_or_else(|_| "{}".into())
-}
-
 #[cfg(test)]
 mod tests {
-  use super::{CallState, Phase};
+  use super::code_of;
 
   #[test]
-  fn parse_report() {
-    let state = CallState::parse("call|1|0|1|0|3").expect("shape");
-    assert_eq!(state.phase, Phase::Call);
-    assert_eq!(state.mic, Some(true));
-    assert_eq!(state.camera, Some(false));
-    assert!(state.hand);
-    assert!(!state.presenting);
-    assert_eq!(state.voice, 3);
-    assert!(CallState::parse("call|1|0").is_none());
-    assert!(CallState::parse("nope|1|0|0|0|0").is_none());
-    let lobby = CallState::parse("lobby|-|-|0|0|0").expect("none devices");
-    assert_eq!(lobby.phase, Phase::Lobby);
-    assert_eq!(lobby.mic, None);
-    assert_eq!(lobby.camera, None);
+  fn the_code_is_the_end_of_the_links_path() {
+    assert_eq!(code_of("https://meet.google.com/abc-defg-hij"), "abc-defg-hij");
+    assert_eq!(code_of("https://meet.google.com/abc-defg-hij?authuser=0#x"), "abc-defg-hij");
+    assert_eq!(code_of("https://meet.google.com/abc-defg-hij/"), "abc-defg-hij");
   }
 }

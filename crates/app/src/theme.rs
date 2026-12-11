@@ -35,10 +35,10 @@ pub struct Colors {
   placeholder: u32,
   /// Background of the words a search matched.
   mark: u32,
-  /// Background of a microphone or camera button that is off.
+  /// Background of a microphone button that is off.
   #[cfg_attr(
-    target_os = "linux",
-    expect(dead_code, reason = "only the call window reads it, and Linux has none")
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only the call window reads it, and only macOS has one")
   )]
   off_bg: u32,
   green: u32,
@@ -139,7 +139,7 @@ pub const BUBBLE_OWN: Tone = Tone(|c| c.bubble_own);
 pub const CODE_BG: Tone = Tone(|c| c.code_bg);
 pub const PLACEHOLDER: Tone = Tone(|c| c.placeholder);
 pub const MARK: Tone = Tone(|c| c.mark);
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const OFF_BG: Tone = Tone(|c| c.off_bg);
 pub const GREEN: Tone = Tone(|c| c.green);
 pub const AMBER: Tone = Tone(|c| c.amber);
@@ -150,7 +150,7 @@ pub const TEXT_DIM: Tone = Tone(|c| c.text_dim);
 pub const WHITE: Tone = Tone(|_| 0xffffff);
 /// The call window's hang-up button: a solid red under a white icon in every theme, as Meet's own. A theme's
 /// `red` is tuned for text and reads washed out as a fill.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const HANGUP: Tone = Tone(|_| 0xc5221f);
 
 /// Captions and badges.

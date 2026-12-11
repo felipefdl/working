@@ -9,7 +9,7 @@ function Windows(): VNode {
     <Article
       crumb="Windows"
       title="Google Chat and Gmail for Windows"
-      lede="Working is a native app for Google Chat, Gmail, Google Calendar, and Meet on Windows, on x64 and Arm64: system notifications, keyboard shortcuts, Meet calls in their own window, and a start from a local cache instead of a browser tab."
+      lede="Working is a native app for Google Chat, Gmail, Google Calendar, and Meet on Windows, on x64 and Arm64: system notifications, keyboard shortcuts, and a start from a local cache instead of a browser tab."
     >
       <Download>Download for Windows</Download>
       <Screenshot
@@ -47,11 +47,10 @@ function Windows(): VNode {
         <h2>What Windows has</h2>
         <ul>
           <li>
-            Google Chat, Mail, Calendar, and Meet, as on macOS. Emails and calls render in WebView2.
+            Google Chat, Mail, Calendar, and Meet's meeting list, as on macOS. Emails render in WebView2.
           </li>
           <li>
-            Calls in their own window, with camera, microphone, the call's chat, and WebView2's own
-            screen sharing.
+            No call window: Meet opens in your browser.
           </li>
           <li>Notifications for new messages, new mail, and event reminders.</li>
           <li>No unread count: Windows has none on a taskbar icon.</li>
@@ -87,6 +86,6 @@ export const windows: Page = {
   crumb: "Windows",
   title: "Google Chat and Gmail for Windows: native app | Working",
   description:
-    "Working is a native Windows app for Google Chat, Gmail, Calendar, and Meet on x64 and Arm64. Per-user installer with no admin rights, notifications, and calls.",
+    "Working is a native Windows app for Google Chat, Gmail, Calendar, and Meet on x64 and Arm64. Per-user installer with no admin rights and notifications.",
   body: Windows,
 };

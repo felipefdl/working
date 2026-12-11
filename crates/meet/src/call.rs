@@ -65,8 +65,8 @@ pub enum Event {
   Changed(Change),
   /// The devices whose people speak right now.
   Speaking(Vec<String>),
-  /// This person's screen is being shared, or stopped being.
-  Sharing(bool),
+  /// This person's screen is being shared, as this device of its own, or stopped being.
+  Sharing(Option<String>),
   /// The call is over, with what went wrong when something did.
   Ended(Option<String>),
 }
@@ -775,8 +775,9 @@ impl Running {
       Order::Share(screens) => {
         self.stop_share().await;
         if let Some(screens) = screens {
-          self.share = Some(Box::pin(start_share(&self.main, screens, &self.shared)).await?);
-          let _ = self.shared.events.send(Event::Sharing(true));
+          let share = Box::pin(start_share(&self.main, screens, &self.shared)).await?;
+          let _ = self.shared.events.send(Event::Sharing(Some(share.link.device.name.clone())));
+          self.share = Some(share);
         }
       },
       Order::Leave => return Ok(false),
@@ -789,7 +790,7 @@ impl Running {
       share.sending.abort();
       share.link.leave().await;
       locked(&self.shared.own).retain(|name| *name != share.link.device.name);
-      let _ = self.shared.events.send(Event::Sharing(false));
+      let _ = self.shared.events.send(Event::Sharing(None));
     }
   }
 }

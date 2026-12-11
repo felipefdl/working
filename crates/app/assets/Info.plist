@@ -22,8 +22,6 @@
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
-  <key>NSCameraUsageDescription</key>
-  <string>Working uses the camera in Google Meet calls.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Working uses the microphone in Google Meet calls.</string>
   <key>NSHighResolutionCapable</key>
