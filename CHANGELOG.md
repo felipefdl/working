@@ -2,6 +2,17 @@
 
 What changed in each release of Working, newest first, written for the people who use it. The app shows this file in its What's New dialog, so it keeps one shape: a `## <version> - <YYYY-MM-DD>` heading for each release, then one `- ` line for each change. A change may start with a short `**title.**` in bold; the rest is plain text, with no other Markdown.
 
+## 0.27.0 - 2026-12-12
+
+- **Calls are built into Working on macOS.** A Meet call no longer runs Google's web page inside the window. Working connects to the meeting itself and draws the people, who is speaking, the shared screens, and the chat. Closing the window leaves the meeting at once.
+- **Better sound.** Your voice goes through the system's own voice processing, which takes the call's sound and the room's noise out of the microphone. Microphone mode in the Audio and camera panel opens the system's choice of Standard, Voice Isolation, or Wide Spectrum. The call follows your headphones as they connect and go.
+- **Shared screens are sharp, and you see all of them.** A shared screen is drawn at its full size, and when two people share at once their screens sit side by side.
+- **Let people in from the call.** Someone who asks to join shows in a line above the call with Admit and Deny, and in a notification while the call is behind another window.
+- **Choose your camera, and how it starts.** The Audio and camera panel lists your cameras. Settings, Calls has three choices: off when a call starts, on when a call starts, or always off, which removes the camera button.
+- Open in browser, in the call's top bar, moves the meeting to your browser for anything the window does not have.
+- On Windows, meetings now open in your browser, as on Linux. The call window is on macOS only.
+- Agents can act in the call you are in: read who is there and the chat, mute, turn the camera on or off, raise your hand, write in the chat, let people in, and leave. Acting needs a new switch in Settings, Agents: Let agents act in Meet. Making a new meeting now needs that switch too.
+
 ## 0.26.0 - 2026-12-10
 
 - **Working reaches Google the way your browser does.** Chat, Mail, and Calendar now connect as the same browser the app's own sign-in and Meet windows are: Safari on macOS and Linux, Edge on Windows. Before, they connected as a different browser than those windows. You stay signed in.
