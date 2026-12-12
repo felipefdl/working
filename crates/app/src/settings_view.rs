@@ -20,11 +20,11 @@ use crate::listen_dialog::{ListenDialog, ListenEvent};
 #[cfg(target_os = "macos")]
 use crate::notify;
 #[cfg(target_os = "macos")]
-use crate::permissions::{self, Media, Status};
+use crate::permissions::{self, Status};
 use crate::rewrite::{self, Model};
 use crate::settings::{
-  self, ActivityStatus, Appearance, DEFAULT_REWRITE_INSTRUCTION, Layout, ListWindow, McpState, MessageStyle,
-  RewriteChoice, RewriteTool, Settings, SidebarMode, SidebarSide, Sound, ThreadView,
+  self, ActivityStatus, Appearance, CallCamera, DEFAULT_REWRITE_INSTRUCTION, Layout, ListWindow, McpState,
+  MessageStyle, RewriteChoice, RewriteTool, Settings, SidebarMode, SidebarSide, Sound, ThreadView,
 };
 use crate::status::{self, DndState};
 use crate::theme::{
@@ -34,7 +34,7 @@ use crate::theme::{
 use crate::ui::{Icon, icon, switch};
 
 #[cfg(target_os = "macos")]
-const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+pub const CAMERA_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
 #[cfg(target_os = "macos")]
 const MICROPHONE_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 #[cfg(target_os = "macos")]
@@ -453,8 +453,8 @@ impl SettingsView {
   #[cfg(target_os = "macos")]
   fn read_allowed() -> Allowed {
     Allowed {
-      camera: permissions::media(Media::Camera),
-      microphone: permissions::media(Media::Microphone),
+      camera: permissions::camera(),
+      microphone: permissions::microphone(),
       notifications: None,
     }
   }
@@ -1158,8 +1158,8 @@ impl SettingsView {
   }
 
   fn calls(settings: Settings) -> Div {
-    // Linux has no call window (meetings open in the browser there), so these switches do nothing on it.
-    let call_window = cfg!(not(target_os = "linux"));
+    // Only macOS has a call window (elsewhere meetings open in the browser), so its switch shows only there.
+    let call_window = cfg!(target_os = "macos");
     v_flex()
       .gap_5()
       .child(Self::group(
@@ -1199,28 +1199,37 @@ impl SettingsView {
           ),
       ))
       .when(call_window, |calls| {
-        calls.child(Self::group(
-          "Camera",
-          Self::card().child(
-            Self::row(
-              "Camera always off",
-              if settings.meet {
-                "Calls never get the camera, and have no camera button.".to_string()
-              } else {
-                format!("Calls never get the camera. {}", feature_off("Meet"))
-              },
-              true,
-            )
-            .child(Self::gated_toggle(
-              "camera-off",
-              settings.camera_off,
-              settings.meet,
-              |settings| {
-                settings.camera_off.toggle();
-              },
-            )),
+        let options = [
+          (
+            CallCamera::StartOff,
+            "camera-start-off",
+            "Off when a call starts",
+            "The camera button turns it on.",
           ),
-        ))
+          (
+            CallCamera::StartOn,
+            "camera-start-on",
+            "On when a call starts",
+            "The others see you as soon as you join.",
+          ),
+          (
+            CallCamera::AlwaysOff,
+            "camera-always-off",
+            "Always off",
+            "Calls never get the camera, and have no camera button.",
+          ),
+        ];
+        let mut choices = Self::card();
+        for (ix, (value, id, title, detail)) in options.into_iter().enumerate() {
+          choices = choices.child(
+            Self::row(title, detail, ix == 0)
+              .id(id)
+              .cursor_pointer()
+              .on_click(move |_, _, cx| Settings::update(cx, |settings| settings.call_camera = value))
+              .child(Self::radio(value == settings.call_camera)),
+          );
+        }
+        calls.child(Self::group("Camera", choices))
       })
   }
 
@@ -1574,12 +1583,6 @@ impl SettingsView {
   #[cfg(target_os = "macos")]
   fn permissions(&self) -> Div {
     let Allowed { camera, microphone, notifications } = self.allowed;
-    let media = |media: Media, status: Status, pane: &'static str| {
-      move |cx: &mut App| match status {
-        Status::NotAsked => permissions::request_media(media),
-        _ => cx.open_url(pane),
-      }
-    };
     Self::group(
       "macOS permissions",
       Self::card()
@@ -1589,7 +1592,10 @@ impl SettingsView {
           "Your video in calls.",
           Some(camera),
           true,
-          media(Media::Camera, camera, CAMERA_PANE),
+          move |cx: &mut App| match camera {
+            Status::NotAsked => permissions::request_camera(),
+            _ => cx.open_url(CAMERA_PANE),
+          },
         ))
         .child(Self::permission(
           "microphone",
@@ -1597,7 +1603,10 @@ impl SettingsView {
           "Your voice in calls.",
           Some(microphone),
           false,
-          media(Media::Microphone, microphone, MICROPHONE_PANE),
+          move |cx: &mut App| match microphone {
+            Status::NotAsked => permissions::request_microphone(),
+            _ => cx.open_url(MICROPHONE_PANE),
+          },
         ))
         .child(Self::permission(
           "notifications",
@@ -1954,7 +1963,14 @@ impl SettingsView {
         &settings,
         Tools::Meet,
         "Meet",
-        "Agents make new meetings and list your events with a Meet link in the next 7 days.".into(),
+        // Only macOS has a call window, and so a call to act in.
+        if cfg!(target_os = "macos") {
+          "Agents make new meetings, list your events with a Meet link in the next 7 days, and act in the call you \
+           are in: mute, turn the camera on or off, raise your hand, write in its chat, let people in, and leave."
+        } else {
+          "Agents make new meetings and list your events with a Meet link in the next 7 days."
+        }
+        .into(),
         None,
       ));
     if !settings.any_mcp() {

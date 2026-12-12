@@ -1,4 +1,4 @@
-//! Building a webview in a window: the one way the sign-in page, the Meet call, the viewer, and Mail's emails
+//! Building a webview in a window: the one way the sign-in page, the viewer, and Mail's emails
 //! make theirs.
 //!
 //! Every OS builds through `gpui_webview::WebView::build` at the end of the current update. What differs sits in a

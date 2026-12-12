@@ -1,24 +1,24 @@
-//! Native screen sharing for a call.
+//! Screen sharing for a call.
 #![allow(unsafe_code, reason = "ScreenCaptureKit FFI")]
+#![expect(
+  clippy::as_conversions,
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  clippy::cast_precision_loss,
+  reason = "pixel sizes and color arithmetic, within their bounds"
+)]
 //!
-//! The app shares the screen itself instead of leaving it to `WebKit`, for two reasons. `WebKit` captures a
-//! display at its size in points, so a Retina screen reaches viewers at half its resolution and reads blurry.
-//! And macOS gives the answer of its picker to one screen-capture client per app: when `WebKit` and the app
-//! both captured, `WebKit`'s request for a second share never got its answer.
+//! [`Share::pick`] opens the macOS picker. What the user picks there is captured and comes out as pictures the
+//! call sends (`gchat_meet::Screen`, planar YUV), at most [`MAX_WIDTH`] pixels wide. Content picked this way needs
+//! no Screen Recording permission.
 //!
-//! [`Share::pick`] opens the macOS picker. What the user picks there is captured at its real pixels and comes
-//! out as JPEG frames; `call.rs` passes them to the Meet page, where `call.js` hands Meet a stream made from
-//! them. Content picked this way needs no Screen Recording permission.
-//!
-//! The picker needs macOS 14. Before that [`available`] is false and the call keeps `WebKit`'s capture.
+//! The picker needs macOS 14: before that [`available`] is false and a call cannot share.
 
 use std::sync::Mutex;
 
-use base64::Engine as _;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use image::ExtendedColorType;
-use image::codecs::jpeg::JpegEncoder;
+use gchat_meet::Screen;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -38,16 +38,12 @@ use objc2_screen_capture_kit::{
 
 /// Shared screens are mostly still; this is as often as a change is picked up.
 const FRAMES_PER_SECOND: i32 = 5;
-const JPEG_QUALITY: u8 = 92;
+/// The widest picture sent: a Retina screen is scaled down to it, which keeps text sharp at what a call can carry.
+const MAX_WIDTH: usize = 1920;
 
 /// Whether this macOS has the system picker for shared content.
 pub fn available() -> bool {
   AnyClass::get(c"SCContentSharingPicker").is_some()
-}
-
-/// One captured frame, ready to hand to the page.
-pub struct Frame {
-  pub jpeg_base64: String,
 }
 
 /// Why a share is over without the call having stopped it.
@@ -70,9 +66,9 @@ struct Capture {
 
 /// What the picker and the stream report to. Their callbacks arrive on queues of their own.
 struct Session {
-  frames: flume::Sender<Frame>,
+  frames: flume::Sender<Screen>,
   end: flume::Sender<End>,
-  /// Frames are encoded here, off the main thread.
+  /// Frames are converted here, off the main thread.
   queue: dispatch2::DispatchRetained<DispatchQueue>,
   capture: Mutex<Option<Capture>>,
 }
@@ -181,8 +177,8 @@ impl Listener {
     *capture = Some(Capture { stream, size });
   }
 
-  /// Sends the frame on when it holds a new picture. Called on the encoding queue; waits there for the page
-  /// to take the previous frame, so pictures do not pile up.
+  /// Sends the frame on when it holds a new picture. Called on the capture queue; a picture the call has not
+  /// taken yet is replaced by none, so they never pile up.
   fn frame(&self, sample: &CMSampleBuffer) {
     let Some(content) = Content::of(sample) else {
       return;
@@ -204,8 +200,10 @@ impl Listener {
           .updateConfiguration_completionHandler(&configuration(content.full), None);
       }
     }
-    if let Some(jpeg_base64) = jpeg(&buffer, content.shown) {
-      let _ = self.ivars().frames.send(Frame { jpeg_base64 });
+    if !self.ivars().frames.is_full()
+      && let Some(screen) = screen(&buffer, content.shown)
+    {
+      let _ = self.ivars().frames.try_send(screen);
     }
   }
 }
@@ -262,6 +260,7 @@ const fn pixels(length: f64) -> usize {
 }
 
 fn configuration(size: Size) -> Retained<SCStreamConfiguration> {
+  let size = fitted(size);
   // SAFETY: plain setters on a new configuration.
   unsafe {
     let configuration = SCStreamConfiguration::new();
@@ -274,47 +273,71 @@ fn configuration(size: Size) -> Retained<SCStreamConfiguration> {
   }
 }
 
-/// The top left `shown` pixels of a BGRA frame as a base64 JPEG.
-fn jpeg(buffer: &CVPixelBuffer, shown: Size) -> Option<String> {
+/// `size` scaled down to [`MAX_WIDTH`] when it is wider, keeping its shape.
+fn fitted(size: Size) -> Size {
+  if size.0 <= MAX_WIDTH {
+    return size;
+  }
+  (MAX_WIDTH, pixels(size.1 as f64 * MAX_WIDTH as f64 / size.0 as f64))
+}
+
+/// The top left `shown` pixels of a BGRA frame as a picture to send.
+fn screen(buffer: &CVPixelBuffer, shown: Size) -> Option<Screen> {
   let read_only = CVPixelBufferLockFlags::ReadOnly;
   // SAFETY: locked for reading here and unlocked below, with the same flags.
   if unsafe { CVPixelBufferLockBaseAddress(buffer, read_only) } != 0 {
     return None;
   }
-  let rgb = rgb(buffer, shown);
-  // SAFETY: the lock taken above.
-  unsafe { CVPixelBufferUnlockBaseAddress(buffer, read_only) };
-  let (rgb, (width, height)) = rgb?;
-  let mut jpeg = Vec::with_capacity(rgb.len() / 8);
-  JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-    .encode(
-      &rgb,
-      u32::try_from(width).ok()?,
-      u32::try_from(height).ok()?,
-      ExtendedColorType::Rgb8,
-    )
-    .ok()?;
-  Some(base64::engine::general_purpose::STANDARD.encode(jpeg))
-}
-
-/// The pixels of a locked BGRA frame without their alpha, and the size they make up.
-fn rgb(buffer: &CVPixelBuffer, shown: Size) -> Option<(Vec<u8>, Size)> {
   let width = shown.0.min(CVPixelBufferGetWidth(buffer));
   let height = shown.1.min(CVPixelBufferGetHeight(buffer));
   let stride = CVPixelBufferGetBytesPerRow(buffer);
   let base = CVPixelBufferGetBaseAddress(buffer).cast::<u8>();
-  if base.is_null() || width == 0 || height == 0 || stride < width * 4 {
+  let screen = if base.is_null() || stride < width * 4 {
+    None
+  } else {
+    // SAFETY: a locked pixel buffer holds `stride` bytes for each of its rows, and `height` is within them.
+    let bytes = unsafe { std::slice::from_raw_parts(base, stride * height) };
+    i420(bytes, stride, (width, height))
+  };
+  // SAFETY: the lock taken above.
+  unsafe { CVPixelBufferUnlockBaseAddress(buffer, read_only) };
+  screen
+}
+
+/// BGRA rows of `stride` bytes as planar YUV 4:2:0 in video range (BT.601), cut to even sides. `None` for a
+/// picture with no pixels.
+pub fn i420(bgra: &[u8], stride: usize, size: (usize, usize)) -> Option<Screen> {
+  let (width, height) = (size.0 & !1, size.1 & !1);
+  if width == 0 || height == 0 || bgra.len() < stride * (height - 1) + width * 4 {
     return None;
   }
-  // SAFETY: a locked pixel buffer holds `stride` bytes for each of its rows, and `height` is within them.
-  let bytes = unsafe { std::slice::from_raw_parts(base, stride * height) };
-  let mut rgb = Vec::with_capacity(width * height * 3);
-  for row in bytes.chunks_exact(stride) {
-    for &[blue, green, red, _] in row[..width * 4].as_chunks::<4>().0 {
-      rgb.extend_from_slice(&[red, green, blue]);
+  let mut out = vec![0u8; width * height * 3 / 2];
+  let (luma, chroma) = out.split_at_mut(width * height);
+  let (u_plane, v_plane) = chroma.split_at_mut(width * height / 4);
+  for (row, line) in bgra.chunks(stride).take(height).enumerate() {
+    let pixels = line[..width * 4].as_chunks::<4>().0;
+    for (out, &[blue, green, red, _]) in luma[row * width..(row + 1) * width].iter_mut().zip(pixels) {
+      let (red, green, blue) = (i32::from(red), i32::from(green), i32::from(blue));
+      *out = (((66 * red + 129 * green + 25 * blue + 128) >> 8) + 16) as u8;
+    }
+    // One color sample for every two by two pixels, from the top left one's row pair averaged across.
+    if row % 2 == 0 {
+      let start = row / 2 * (width / 2);
+      for (index, pair) in pixels.as_chunks::<2>().0.iter().enumerate() {
+        let [[blue_a, green_a, red_a, _], [blue_b, green_b, red_b, _]] = *pair;
+        let red = i32::midpoint(i32::from(red_a), i32::from(red_b));
+        let green = i32::midpoint(i32::from(green_a), i32::from(green_b));
+        let blue = i32::midpoint(i32::from(blue_a), i32::from(blue_b));
+        u_plane[start + index] = (((-38 * red - 74 * green + 112 * blue + 128) >> 8) + 128) as u8;
+        v_plane[start + index] = (((112 * red - 94 * green - 18 * blue + 128) >> 8) + 128) as u8;
+      }
     }
   }
-  Some((rgb, (width, height)))
+  Some(Screen {
+    width: width as u32,
+    height: height as u32,
+    i420: out,
+  })
 }
 
 /// A screen share from the picker to its end. Dropping it closes the picker and stops the capture.
@@ -325,7 +348,7 @@ pub struct Share {
 impl Share {
   /// Opens the macOS picker for a window or a display. Frames of what is picked go to `frames`, one each time
   /// the picture changes; `end` hears when the share is over without having been dropped.
-  pub fn pick(frames: flume::Sender<Frame>, end: flume::Sender<End>) -> Self {
+  pub fn pick(frames: flume::Sender<Screen>, end: flume::Sender<End>) -> Self {
     let session = Session {
       frames,
       end,
@@ -367,5 +390,29 @@ impl Drop for Share {
         running.stream.stopCaptureWithCompletionHandler(None);
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{fitted, i420};
+
+  #[test]
+  fn wide_screens_are_scaled_down() {
+    assert_eq!(fitted((1440, 900)), (1440, 900));
+    assert_eq!(fitted((3456, 2234)), (1920, 1241));
+  }
+
+  #[test]
+  fn colors_become_video_range_yuv() {
+    // Three by three pixels in rows of 16 bytes: white, with the last row and column cut off for even sides.
+    let mut bgra = vec![255u8; 16 * 3];
+    // The top left pixel is pure red.
+    bgra[..4].copy_from_slice(&[0, 0, 255, 255]);
+    let screen = i420(&bgra, 16, (3, 3)).expect("a picture");
+    assert_eq!((screen.width, screen.height), (2, 2));
+    // Luma: red is 82, white 235. Chroma of the red and white pair averaged: pink.
+    assert_eq!(screen.i420, [82, 235, 235, 235, 109, 184]);
+    assert!(i420(&bgra, 16, (1, 3)).is_none());
   }
 }

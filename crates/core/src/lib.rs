@@ -17,6 +17,7 @@ mod mail;
 mod markdown;
 mod markup;
 pub mod mcp;
+pub mod meet;
 pub mod model;
 mod paths;
 mod proto;
@@ -42,24 +43,8 @@ pub fn demo_mode() -> bool {
   std::env::var("WORKING_DEMO").is_ok_and(|value| value == "1")
 }
 
-/// Session cookies for an embedded Meet browser.
-///
-/// Empty when signed out.
-pub fn session_cookies() -> Vec<SessionCookie> {
-  http::read_cookies(&config_dir().join("cookies.json")).unwrap_or_default()
-}
-
-/// One writer of the session file at a time: the chat side saves what Google refreshes from the core's threads,
-/// and a Meet call saves its rotated cookies from the app's.
+/// One writer of the session file at a time: the chat side saves what Google refreshes from the core's threads.
 static SESSION_FILE: Mutex<()> = Mutex::new(());
-
-/// Merges Meet-rotated session cookies into the saved file.
-///
-/// Google rotates cookies while a call is open. Cookies the browser does not hold are kept. Answers whether
-/// the file changed.
-pub fn save_session_cookies(current: Vec<SessionCookie>) -> io::Result<bool> {
-  merge_session_cookies(&config_dir().join("cookies.json"), current)
-}
 
 /// Puts `current` into the session file at `path`: a cookie the file holds takes the new value, any other is
 /// added, and what `current` does not name stays. Answers whether the file changed.

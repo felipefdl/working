@@ -90,28 +90,19 @@ pub const MAIL_LABELS: &str = "secondary-l";
 pub const INSERT_LINK: &str = "secondary-shift-k";
 
 /// The keys of a call window's controls (`call::Control`), live in its "Call" context while the app draws them.
-/// Meet's own keys where Meet has one, since the page's shortcuts are off then; sharing and leaving, which Meet has
-/// no key for, take Zoom's and Teams'. Linux has no call window.
-#[cfg(not(target_os = "linux"))]
+/// Meet's own keys where Meet has one; sharing and leaving, which Meet has no key for, take Zoom's and Teams'. Only
+/// macOS has a call window.
+#[cfg(target_os = "macos")]
 pub mod call {
   pub const MIC: &str = "secondary-d";
   /// The Audio panel, which Meet has no key for: beside its keys for the hand and the chat, and not a key another
   /// meeting app mutes with.
-  #[cfg(target_os = "macos")]
   pub const AUDIO: &str = "ctrl-cmd-a";
-  #[cfg(not(target_os = "macos"))]
-  pub const AUDIO: &str = "ctrl-alt-a";
   pub const CAMERA: &str = "secondary-e";
   pub const SHARE: &str = "secondary-shift-s";
-  /// Control-Command on macOS and Ctrl+Alt elsewhere, as Meet has it.
-  #[cfg(target_os = "macos")]
+  /// Control-Command, as Meet has it.
   pub const HAND: &str = "ctrl-cmd-h";
-  #[cfg(not(target_os = "macos"))]
-  pub const HAND: &str = "ctrl-alt-h";
-  #[cfg(target_os = "macos")]
   pub const CHAT: &str = "ctrl-cmd-c";
-  #[cfg(not(target_os = "macos"))]
-  pub const CHAT: &str = "ctrl-alt-c";
   pub const LEAVE: &str = "secondary-shift-h";
 }
 
@@ -187,7 +178,7 @@ fn table() -> Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> {
     ("secondary-q", Box::new(Quit), None),
   ];
   table.extend(hotkeys().into_iter().map(|(keys, action)| (keys, action, None)));
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
   table.extend(
     crate::call::Control::ALL
       .into_iter()

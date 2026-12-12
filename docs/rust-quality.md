@@ -29,7 +29,7 @@ This document is the human-readable contract. Machine configuration lives in:
 
 Configured in root `Cargo.toml` `[workspace.lints]` and `clippy.toml`.
 
-- `unsafe_code = deny`. Production logic is safe Rust. The only `unsafe` is platform FFI in `crates/app`: macOS in `notify/macos.rs`, `session/macos.rs`, `permissions.rs`, `screen.rs`, and `status.rs`, and Windows in `notify/windows.rs`, `session/windows.rs`, `console.rs`, and `status.rs`; each file allows it with a `reason`. Third-party crates sit outside this boundary; their unsafe code does not permit unsafe in owned logic.
+- `unsafe_code = deny`. Production logic is safe Rust. The only `unsafe` is platform FFI in `crates/app`: macOS in `notify/macos.rs`, `session/macos.rs`, `permissions.rs`, `call_audio.rs`, `call_camera.rs`, `screen.rs`, and `status.rs`, and Windows in `notify/windows.rs`, `session/windows.rs`, `console.rs`, and `status.rs`; each file allows it with a `reason`. Third-party crates sit outside this boundary; their unsafe code does not permit unsafe in owned logic.
 - Clippy groups `all`, `pedantic`, `nursery`, and `cargo` at **deny**, with a short allow-list for known noise without safety value
 - Cargo's own `unused_dependencies` lint at **deny** (`[workspace.lints.cargo]`)
 - The full Clippy `restriction` group is not enabled. Selected panic and silent-fail lints are denied individually, including:

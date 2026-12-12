@@ -30,7 +30,7 @@ Working neither asks nor writes under the AppImage opt-outs (a running `appimage
 
 ### Meet
 
-Meet opens in your default browser: joining from a meeting card, the Meet view, a conversation's call button, or a `https://meet.google.com/...` link given to `working` on the command line all hand the link to the browser. WebKitGTK as Fedora builds it has no WebRTC (`RTCPeerConnection` is missing even with WebRTC turned on), and the webview refuses camera and microphone requests, so a call cannot run inside the app. The call button still posts the meeting in the chat.
+Meet opens in your default browser: joining from a meeting card, the Meet view, a conversation's call button, or a `https://meet.google.com/...` link given to `working` on the command line all hand the link to the browser. The call window is built for macOS only. The call button still posts the meeting in the chat.
 
 ### Notifications
 
@@ -54,6 +54,8 @@ The installer sets Working up for your user only, with no administrator rights, 
 Notifications show only for the installed app, whose Start Menu shortcut carries the app's identity.
 
 There is no unread count: Windows has none on a taskbar icon.
+
+Meet opens in your default browser, as on Linux: the call window is built for macOS only.
 
 Updates keep your shortcuts as they are: the Start Menu shortcut is renewed, and a Desktop shortcut you deleted does not come back.
 
@@ -89,7 +91,7 @@ On Windows, the web views keep their data in `%LOCALAPPDATA%\dev.felipefdl.worki
 
 Every system needs Rust 1.100.0 or newer, `protoc` (the Protocol Buffers compiler), and CMake and libclang, which build BoringSSL, the TLS library of the engine's HTTP client (`wreq`).
 
-- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake`. With an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
+- **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake libvpx` (libvpx is the codec of a call's shared screen, linked into the binary). With an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.
 - **Linux:** [just](https://github.com/casey/just) and the development packages. On Debian and Ubuntu:
 
   ```bash

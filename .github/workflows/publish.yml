@@ -36,16 +36,20 @@ jobs:
           cache-on-failure: true
 
       # crates/core/build.rs compiles proto/googlechat.proto with prost-build, which needs protoc; BoringSSL (wreq)
-      # builds with CMake.
-      - name: Install protoc and CMake
-        run: brew install protobuf cmake
+      # builds with CMake; libvpx's x86_64 assembly needs NASM.
+      - name: Install protoc, CMake, and NASM
+        run: brew install protobuf cmake nasm
 
-      # WORKING_UPDATES turns the self-updater on; only release builds have it.
+      # WORKING_UPDATES turns the self-updater on; only release builds have it. libvpx, the codec of a call's shared
+      # screen, is built for this target and macOS 13 and linked in (scripts/libvpx.sh): Homebrew's is the
+      # runner's architecture and the runner's macOS only.
       - name: Build
         env:
           WORKING_UPDATES: "1"
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: cargo build --release --locked -p working --target ${{ matrix.target }}
+        run: |
+          eval "$(./scripts/libvpx.sh ${{ matrix.target }})"
+          cargo build --release --locked -p working --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v7
         with:

@@ -51,8 +51,8 @@ function Mac(): VNode {
           <li>Counts unread chats and unread inbox threads on the Dock icon.</li>
           <li>Posts to Notification Center for new messages, new mail, and event reminders.</li>
           <li>
-            Runs calls in their own window, with camera, microphone, the call's chat, and screen
-            sharing through the macOS picker.
+            Runs calls in their own window, with the system's voice processing on the microphone, the
+            camera, the call's chat, and screen sharing through the macOS picker.
           </li>
           <li>
             Follows the system between a light theme and a dark one, and previews themes with ⌘⇧T.

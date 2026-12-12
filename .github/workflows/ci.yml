@@ -36,9 +36,9 @@ jobs:
           key: ci-macos
 
       # crates/core/build.rs compiles proto/googlechat.proto with prost-build, which needs protoc; BoringSSL (wreq)
-      # builds with CMake.
-      - name: Install protoc and CMake
-        run: brew install protobuf cmake
+      # builds with CMake; crates/meet links libvpx, the codec of a call's shared screen.
+      - name: Install protoc, CMake, and libvpx
+        run: brew install protobuf cmake libvpx
 
       - uses: taiki-e/install-action@v2
         with:
