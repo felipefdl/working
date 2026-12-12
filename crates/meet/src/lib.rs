@@ -13,6 +13,9 @@ mod demo;
 mod picture;
 mod voice;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::Result;
 use tokio::sync::mpsc;
 
@@ -29,6 +32,16 @@ pub struct Call {
   microphone: flume::Sender<Frame>,
   speaker: flume::Receiver<Frame>,
   pictures: flume::Receiver<Picture>,
+  /// The microphone is muted: read by what sends the microphone, so a mute holds from the moment it is asked.
+  muted: Arc<AtomicBool>,
+  /// The person left, or the handle is gone: a call still joining then never enters the meeting.
+  gone: Arc<AtomicBool>,
+}
+
+impl Drop for Call {
+  fn drop(&mut self) {
+    self.gone.store(true, Ordering::Relaxed);
+  }
 }
 
 impl Call {
@@ -47,9 +60,11 @@ impl Call {
       .thread_name("meet")
       .enable_all()
       .build()?;
+    let (muted, gone) = (Arc::new(AtomicBool::new(muted)), Arc::new(AtomicBool::new(false)));
     let start = Start {
       code: code.to_owned(),
-      muted,
+      muted: muted.clone(),
+      gone: gone.clone(),
       orders: order_rx,
       events: event_tx,
       microphone: microphone_rx,
@@ -65,6 +80,8 @@ impl Call {
       microphone,
       speaker,
       pictures,
+      muted,
+      gone,
     })
   }
 
@@ -92,6 +109,8 @@ impl Call {
       microphone,
       speaker,
       pictures,
+      muted: Arc::default(),
+      gone: Arc::default(),
     })
   }
 
@@ -118,6 +137,8 @@ impl Call {
 
   /// Mutes or unmutes the microphone, which everyone in the call sees.
   pub fn mute(&self, muted: bool) {
+    // Before the order: the call may be busy with another one, and a muted microphone must not be sent meanwhile.
+    self.muted.store(muted, Ordering::Relaxed);
     let _ = self.orders.send(Order::Mute(muted));
   }
 
@@ -158,6 +179,7 @@ impl Call {
 
   /// Leaves the meeting.
   pub fn leave(&self) {
+    self.gone.store(true, Ordering::Relaxed);
     let _ = self.orders.send(Order::Leave);
   }
 }

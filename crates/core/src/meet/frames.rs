@@ -187,10 +187,14 @@ pub fn chat(sequence: u64, id: u64, text: &str) -> Vec<u8> {
   bytes(1, &bytes(1, &request))
 }
 
+/// The largest message a frame is unpacked to: far above what a meeting's whole state takes.
+const UNZIPPED: u64 = 16 << 20;
+
 fn unzip(zipped: &[u8]) -> Option<Vec<u8>> {
   let mut out = Vec::new();
-  GzDecoder::new(zipped).read_to_end(&mut out).ok()?;
-  Some(out)
+  let read = GzDecoder::new(zipped).take(UNZIPPED).read_to_end(&mut out).ok()?;
+  // A frame that reaches the limit is not read in part.
+  (u64::try_from(read).ok()? < UNZIPPED).then_some(out)
 }
 
 /// The message a frame carries: `collections` frames are gzip as they come, the other channels wrap theirs in

@@ -48,7 +48,8 @@ jobs:
           WORKING_UPDATES: "1"
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          eval "$(./scripts/libvpx.sh ${{ matrix.target }})"
+          vpx="$(./scripts/libvpx.sh ${{ matrix.target }})"
+          eval "$vpx"
           cargo build --release --locked -p working --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v7

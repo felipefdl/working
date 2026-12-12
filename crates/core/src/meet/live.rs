@@ -17,7 +17,7 @@ pub enum Ask {
   Camera(bool),
   /// Write a message in the call's chat.
   Say(String),
-  /// Answer someone who asks to be let in, by their name: admit them, or deny them.
+  /// Answer someone who asks to be let in, by their device (`Guest::id`): admit them, or deny them.
   Admit(String, bool),
   /// Leave the meeting.
   Leave,
@@ -62,6 +62,15 @@ pub struct Person {
   pub marks: Vec<Mark>,
 }
 
+/// Someone asking to be let into the call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Guest {
+  /// Meet's name for the device they ask from.
+  pub id: String,
+  /// Their name.
+  pub name: String,
+}
+
 /// What the live call looks like now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
@@ -71,8 +80,8 @@ pub struct Status {
   pub joined: bool,
   /// Everyone in the call, the signed-in person first.
   pub people: Vec<Person>,
-  /// The names of the people asking to be let in.
-  pub waiting: Vec<String>,
+  /// The people asking to be let in.
+  pub waiting: Vec<Guest>,
   /// The person's settings keep the camera off in every call.
   pub no_camera: bool,
   /// The chat's messages, oldest first: who wrote each (empty for the signed-in person) and its text.

@@ -226,7 +226,10 @@ impl Camera {
     // SAFETY: setters and calls of a new session and output with objects of the classes they declare.
     let session = unsafe {
       let session = AVCaptureSession::new();
-      session.setSessionPreset(AVCaptureSessionPreset1280x720);
+      // A camera that cannot give this size keeps its own; the output scales to the size sent either way.
+      if session.canSetSessionPreset(AVCaptureSessionPreset1280x720) {
+        session.setSessionPreset(AVCaptureSessionPreset1280x720);
+      }
       if !session.canAddInput(&input) {
         return Err("the camera is in use in a way that leaves no room for the call".into());
       }
@@ -236,6 +239,9 @@ impl Camera {
       output.setVideoSettings(Some(&settings));
       output.setAlwaysDiscardsLateVideoFrames(true);
       output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*listener)), Some(&queue));
+      if !session.canAddOutput(&output) {
+        return Err("the camera cannot give the call its pictures".into());
+      }
       session.addOutput(&output);
       session
     };

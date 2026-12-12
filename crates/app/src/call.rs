@@ -473,6 +473,10 @@ impl CallView {
 
   /// Opens the microphone and the speaker as the settings say, in place of the ones that were open.
   fn start_audio(&mut self, cx: &mut Context<Self>) {
+    // A call being left opens nothing again, whatever answer or change comes late.
+    if self.closing.is_some() {
+      return;
+    }
     // The old unit goes before the new one opens the same devices.
     self.audio = None;
     let failed = self.audio_error.take();
@@ -635,7 +639,15 @@ impl CallView {
       code: self.code.to_string(),
       joined: self.state.phase == Phase::Call,
       no_camera: cx.global::<Settings>().call_camera == CallCamera::AlwaysOff,
-      waiting: self.roster.waiting().iter().map(|guest| guest.name.to_string()).collect(),
+      waiting: self
+        .roster
+        .waiting()
+        .iter()
+        .map(|guest| live::Guest {
+          id: guest.id.to_string(),
+          name: guest.name.to_string(),
+        })
+        .collect(),
       people: self
         .people
         .iter()
@@ -661,9 +673,10 @@ impl CallView {
       Ask::Hand(raised) => self.set_hand(raised, cx),
       Ask::Camera(on) => self.set_camera(on, cx),
       Ask::Say(text) => self.call.say(&text),
-      Ask::Admit(name, admit) => {
-        if let Some(guest) = self.roster.waiting().iter().find(|guest| guest.name.as_ref() == name) {
-          self.call.admit(&guest.id, admit);
+      // Only someone still at the door: the answer was for them, not for whoever knocks next.
+      Ask::Admit(device, admit) => {
+        if self.roster.waiting().iter().any(|guest| guest.id.as_ref() == device) {
+          self.call.admit(&device, admit);
         }
       },
       Ask::Leave => self.close(window, cx),
@@ -920,13 +933,20 @@ impl CallView {
         self.call.camera_off();
       }
       self.state.camera = false;
+      self.camera_asked = false;
       if let Some(old) = self.mirror.take() {
         cx.drop_image(old, None);
       }
       self.refresh(cx);
       return;
     }
-    if self.camera.is_some() || cx.global::<Settings>().call_camera == CallCamera::AlwaysOff {
+    if self.camera.is_some() || self.closing.is_some() || cx.global::<Settings>().call_camera == CallCamera::AlwaysOff {
+      return;
+    }
+    // The demo's call has nobody to show a camera to, and where it is shown there may be none.
+    if gchat_core::demo_mode() {
+      self.state.camera = true;
+      self.refresh(cx);
       return;
     }
     match permissions::camera() {
@@ -948,6 +968,9 @@ impl CallView {
 
   /// Opens the chosen camera and gives the call its pictures, in place of the camera there was.
   fn open_camera(&mut self, cx: &mut Context<Self>) {
+    if self.closing.is_some() {
+      return;
+    }
     self.camera_choice = cx.global::<Settings>().camera.clone();
     // One picture of slack each way: the camera skips what the call or the window has not taken.
     let (frame_tx, frame_rx) = flume::bounded(1);
@@ -995,6 +1018,11 @@ impl CallView {
   fn toggle_share(&mut self, cx: &mut Context<Self>) {
     if self.share.take().is_some() || self.state.presenting {
       self.call.stop_sharing();
+      return;
+    }
+    // The demo's call answers a share by itself: no picker, and no screen captured.
+    if gchat_core::demo_mode() {
+      self.call.share(flume::bounded(1).1);
       return;
     }
     if !screen::available() {
@@ -1493,6 +1521,7 @@ impl CallView {
     self.share = None;
     self.camera = None;
     self.audio = None;
+    (self.mic_asked, self.camera_asked) = (false, false);
     self.call.leave();
     self.closing = Some(cx.spawn_in(window, async move |_, cx| {
       cx.background_executor().timer(LEAVE).await;
@@ -1997,7 +2026,8 @@ impl Render for CallView {
 /// cannot be made); otherwise, and while the Meet feature is off, the link opens in the browser like any other.
 pub fn open(url: &str, cx: &mut App) {
   let settings = cx.global::<Settings>();
-  if !settings.meet_builtin || !settings.meet {
+  // A lookup link names a meeting by something other than its code, which only Meet's own page resolves.
+  if !settings.meet_builtin || !settings.meet || url.contains("/lookup/") {
     cx.open_url(url);
     return;
   }

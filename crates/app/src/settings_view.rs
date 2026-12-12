@@ -1965,13 +1965,20 @@ impl SettingsView {
         "Meet",
         // Only macOS has a call window, and so a call to act in.
         if cfg!(target_os = "macos") {
-          "Agents make new meetings, list your events with a Meet link in the next 7 days, and act in the call you \
-           are in: mute, turn the camera on or off, raise your hand, write in its chat, let people in, and leave."
+          "Agents list your events with a Meet link in the next 7 days, and read the call you are in: who is in \
+           it, who speaks, and its chat."
         } else {
-          "Agents make new meetings and list your events with a Meet link in the next 7 days."
+          "Agents list your events with a Meet link in the next 7 days."
         }
         .into(),
-        None,
+        Some((
+          "Let agents act in Meet",
+          if cfg!(target_os = "macos") {
+            "Adds tools that make a new meeting and act in the call you are in. Without it agents only read."
+          } else {
+            "Adds the tool that makes a new meeting. Without it agents only read."
+          },
+        )),
       ));
     if !settings.any_mcp() {
       return out;
@@ -2098,13 +2105,15 @@ impl SettingsView {
       let allowed = match tools {
         Tools::Calendar => settings.mcp_calendar_write,
         Tools::Mail => settings.mcp_mail_write,
-        _ => settings.mcp_send,
+        Tools::Meet => settings.mcp_meet_write,
+        Tools::Chat => settings.mcp_send,
       };
       // Off while its group is, or its feature: there is nothing to allow.
       let switch = Self::gated_toggle(("mcp-write", tools.ix()), allowed, on && feature, move |settings| match tools {
         Tools::Calendar => settings.mcp_calendar_write.toggle(),
         Tools::Mail => settings.mcp_mail_write.toggle(),
-        _ => settings.mcp_send.toggle(),
+        Tools::Meet => settings.mcp_meet_write.toggle(),
+        Tools::Chat => settings.mcp_send.toggle(),
       });
       card = card.child(Self::row(label, what, false).child(switch));
     }

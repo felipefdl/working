@@ -116,6 +116,10 @@ struct Shared {
   loud: Mutex<HashMap<u32, Instant>>,
   /// Woken when the streams changed.
   changed: Notify,
+  /// The person's raised hand, by the name Meet gave it.
+  hand: Mutex<Option<String>>,
+  /// The person left, or the call's handle is gone.
+  gone: Arc<AtomicBool>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -133,6 +137,13 @@ impl Shared {
         Change::StreamEnded(ssrc) => {
           locked(&self.streams).remove(ssrc);
           self.changed.notify_one();
+        },
+        // Someone else lowered the person's hand: the next raise is a new one.
+        Change::HandLowered(name) => {
+          let mut hand = locked(&self.hand);
+          if hand.as_deref() == Some(name.as_str()) {
+            *hand = None;
+          }
         },
         Change::Device { name, here, presentation, .. } => {
           {
@@ -648,6 +659,11 @@ async fn link(
     bail!("the connection to Meet did not come up");
   }
   shared.tell(room.sync().await?);
+  // The window closed while this was connecting: the person never shows in the meeting.
+  if shared.gone.load(Ordering::Relaxed) {
+    let _ = pc.close().await;
+    bail!("left before joining");
+  }
   room.join(&device, &session, share).await?;
   Ok((
     Link {
@@ -671,6 +687,8 @@ async fn link(
 /// Sends the microphone: each frame as an Opus packet with its loudness, while not muted.
 async fn speak(link: Arc<Link>, microphone: flume::Receiver<Frame>, muted: Arc<AtomicBool>) -> Result<()> {
   let mut encoder = VoiceEncoder::new()?;
+  // What the microphone heard before the person was in the meeting is not the meeting's to hear.
+  while microphone.try_recv().is_ok() {}
   while let Ok(frame) = microphone.recv_async().await {
     if muted.load(Ordering::Relaxed) {
       continue;
@@ -821,8 +839,16 @@ struct Share {
 async fn start_share(main: &Link, screens: flume::Receiver<Screen>, shared: &Arc<Shared>) -> Result<Share> {
   let (link, _states) = Box::pin(link(main.room.second().await?, true, shared)).await?;
   let link = Arc::new(link);
-  link.announce(true, false).await?;
-  main.room.present(&link.device).await?;
+  let told = async {
+    link.announce(true, false).await?;
+    main.room.present(&link.device).await
+  };
+  // A second device that is in the meeting and shows nothing would stay there.
+  if let Err(error) = told.await {
+    link.leave().await;
+    locked(&shared.own).retain(|name| *name != link.device.name);
+    return Err(error);
+  }
   let picture = (link.track.clone(), link.ssrc);
   let sending = tokio::spawn(async move {
     if let Err(error) = present(picture, screens, true).await {
@@ -836,8 +862,6 @@ async fn start_share(main: &Link, screens: flume::Receiver<Screen>, shared: &Arc
 struct Running {
   main: Arc<Link>,
   shared: Arc<Shared>,
-  muted: Arc<AtomicBool>,
-  hand: Option<String>,
   share: Option<Share>,
   /// The task that sends the camera, while it is on, and whether the meeting was told of the camera's stream.
   camera: Option<tokio::task::JoinHandle<()>>,
@@ -848,20 +872,25 @@ impl Running {
   /// Carries out one order. `false` once the call should end.
   async fn obey(&mut self, order: Order) -> Result<bool> {
     match order {
+      // The flag itself was set when the mute was asked (`Call::mute`): what is left is telling the meeting.
       Order::Mute(muted) => {
-        self.muted.store(muted, Ordering::Relaxed);
         self
           .main
           .send(frames::set_off(self.main.next(), &self.main.who, self.main.sent(false), muted))
           .await?;
       },
-      Order::Hand(true) if self.hand.is_none() => self.hand = Some(self.main.room.raise_hand().await?),
+      Order::Hand(true) => {
+        if locked(&self.shared.hand).is_none() {
+          let hand = self.main.room.raise_hand().await?;
+          *locked(&self.shared.hand) = Some(hand);
+        }
+      },
       Order::Hand(false) => {
-        if let Some(hand) = self.hand.take() {
+        let hand = locked(&self.shared.hand).take();
+        if let Some(hand) = hand {
           self.main.room.lower_hand(&hand).await?;
         }
       },
-      Order::Hand(true) => {},
       Order::Say(text) => {
         let chat = self.main.messages.as_ref().context("this meeting has no chat")?;
         let id =
@@ -872,9 +901,17 @@ impl Running {
       Order::Share(screens) => {
         self.stop_share().await;
         if let Some(screens) = screens {
-          let share = Box::pin(start_share(&self.main, screens, &self.shared)).await?;
-          let _ = self.shared.events.send(Event::Sharing(Some(share.link.device.name.clone())));
-          self.share = Some(share);
+          match Box::pin(start_share(&self.main, screens, &self.shared)).await {
+            Ok(share) => {
+              let _ = self.shared.events.send(Event::Sharing(Some(share.link.device.name.clone())));
+              self.share = Some(share);
+            },
+            // Whoever captures the screen hears that nothing is shared, and stops.
+            Err(error) => {
+              let _ = self.shared.events.send(Event::Sharing(None));
+              return Err(error);
+            },
+          }
         }
       },
       Order::Admit(device, admit) => {
@@ -934,7 +971,8 @@ impl Running {
 /// What a call is started with.
 pub(crate) struct Start {
   pub(crate) code: String,
-  pub(crate) muted: bool,
+  pub(crate) muted: Arc<AtomicBool>,
+  pub(crate) gone: Arc<AtomicBool>,
   pub(crate) orders: mpsc::UnboundedReceiver<Order>,
   pub(crate) events: flume::Sender<Event>,
   pub(crate) microphone: flume::Receiver<Frame>,
@@ -944,12 +982,14 @@ pub(crate) struct Start {
 
 /// Runs a call from joining to leaving, and says how it ended.
 pub(crate) async fn run(start: Start) {
-  let events = start.events.clone();
+  let (events, gone) = (start.events.clone(), start.gone.clone());
   let ended = Box::pin(call(start)).await;
   if let Err(error) = &ended {
     tracing::warn!("meet: the call ended: {error}");
   }
-  let _ = events.send(Event::Ended(ended.err().map(|error| error.to_string())));
+  // Nothing went wrong for a person who left.
+  let error = ended.err().filter(|_| !gone.load(Ordering::Relaxed));
+  let _ = events.send(Event::Ended(error.map(|error| error.to_string())));
 }
 
 async fn call(mut start: Start) -> Result<()> {
@@ -965,14 +1005,19 @@ async fn call(mut start: Start) -> Result<()> {
     slots: Mutex::default(),
     loud: Mutex::default(),
     changed: Notify::new(),
+    hand: Mutex::default(),
+    gone: start.gone,
   });
   let room = Room::open(&start.code).await?;
   let (main, mut states) = Box::pin(link(room, false, &shared)).await?;
   let main = Arc::new(main);
-  main.announce(false, start.muted).await?;
+  let muted = start.muted;
+  if let Err(error) = main.announce(false, muted.load(Ordering::Relaxed)).await {
+    main.leave().await;
+    return Err(error);
+  }
   let _ = shared.events.send(Event::Joined(main.device.name.clone()));
 
-  let muted = Arc::new(AtomicBool::new(start.muted));
   let tasks = [
     tokio::spawn({
       let (link, muted) = (main.clone(), muted.clone());
@@ -988,8 +1033,6 @@ async fn call(mut start: Start) -> Result<()> {
   let mut running = Running {
     main: main.clone(),
     shared: shared.clone(),
-    muted,
-    hand: None,
     share: None,
     camera: None,
     camera_told: false,
@@ -1031,7 +1074,8 @@ async fn call(mut start: Start) -> Result<()> {
     task.abort();
   }
   running.stop_share().await;
-  if let Some(hand) = running.hand.take() {
+  let hand = locked(&shared.hand).take();
+  if let Some(hand) = hand {
     let _ = main.room.lower_hand(&hand).await;
   }
   main.leave().await;

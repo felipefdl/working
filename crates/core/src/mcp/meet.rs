@@ -35,6 +35,19 @@ const TOOLS: [&str; 10] = [
   "meet_call_leave",
 ];
 
+/// The tools that change something: making a meeting, and everything done in a call. They are listed and run only
+/// while agents may act in Meet.
+const WRITE_TOOLS: [&str; 8] = [
+  "meet_create_meeting",
+  "meet_call_mute",
+  "meet_call_hand",
+  "meet_call_camera",
+  "meet_call_say",
+  "meet_call_admit",
+  "meet_call_deny",
+  "meet_call_leave",
+];
+
 /// `call` runs a tool of this name.
 pub(super) fn owns(name: &str) -> bool {
   TOOLS.contains(&name)
@@ -43,8 +56,8 @@ pub(super) fn owns(name: &str) -> bool {
 /// Days `meet_upcoming` looks ahead.
 const UPCOMING_DAYS: i64 = 7;
 
-/// Tool descriptors.
-pub(super) fn list() -> Vec<Value> {
+/// Tool descriptors: the write tools only when `writable`.
+pub(super) fn list(writable: bool) -> Vec<Value> {
   vec![
     json!({
       "name": "meet_create_meeting",
@@ -71,6 +84,7 @@ pub(super) fn list() -> Vec<Value> {
   ]
   .into_iter()
   .chain(call_tools())
+  .filter(|tool| writable || !tool["name"].as_str().is_some_and(|name| WRITE_TOOLS.contains(&name)))
   .collect()
 }
 
@@ -173,7 +187,12 @@ fn call_tools() -> Vec<Value> {
 }
 
 /// Runs a tool. `None` when there is no tool of that name.
-pub(super) async fn call(engine: &Arc<Engine>, name: &str, arguments: Value) -> Option<Value> {
+pub(super) async fn call(engine: &Arc<Engine>, writable: bool, name: &str, arguments: Value) -> Option<Value> {
+  if WRITE_TOOLS.contains(&name) && !writable {
+    return Some(answer(Err(
+      "Acting in Meet is turned off. The user can allow it in Working: Settings, Agents.".into(),
+    )));
+  }
   let outcome = match name {
     "meet_create_meeting" => create_meeting(engine, &arguments).await,
     "meet_upcoming" => upcoming(engine, arguments).await,
@@ -247,8 +266,8 @@ fn status_lines(status: &Status) -> String {
   }
   if !status.waiting.is_empty() {
     out.push_str("Asking to be let in:\n");
-    for name in &status.waiting {
-      let _ = writeln!(out, "- {name}");
+    for guest in &status.waiting {
+      let _ = writeln!(out, "- {}", guest.name);
     }
   }
   if status.messages.is_empty() {
@@ -276,7 +295,12 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
   if engine.readonly() {
     return Err("Working runs in read-only mode: nothing was changed in the call.".into());
   }
-  if ask == Ask::Camera(true) && live::status().is_some_and(|status| status.no_camera) {
+  let status = live::status().ok_or(NO_CALL)?;
+  // The window's own controls come with the call: before it, only leaving is there.
+  if !status.joined && ask != Ask::Leave {
+    return Err("Working is still joining the call: nothing was changed in it.".into());
+  }
+  if ask == Ask::Camera(true) && status.no_camera {
     return Err("Camera always off is on in Working's settings: the camera stays off.".into());
   }
   let done = match &ask {
@@ -298,21 +322,31 @@ fn act(engine: &Arc<Engine>, ask: Ask) -> Result<String, String> {
   }
 }
 
-/// Admits or denies whoever asks to be let in under `name`: one of the names the live call says are waiting.
+/// Admits or denies whoever asks to be let in under `name`, when exactly one of the people waiting has it.
 fn answer_guest(engine: &Arc<Engine>, name: &str, admit: bool) -> Result<String, String> {
   let status = live::status().ok_or(NO_CALL)?;
   let wanted = name.trim().to_lowercase();
-  let Some(guest) = status.waiting.iter().find(|guest| guest.to_lowercase() == wanted) else {
-    return Err(if status.waiting.is_empty() {
-      "Nobody is asking to be let into the call.".into()
-    } else {
-      format!(
+  let named: Vec<_> = status
+    .waiting
+    .iter()
+    .filter(|guest| guest.name.to_lowercase() == wanted)
+    .collect();
+  match named.as_slice() {
+    [guest] => act(engine, Ask::Admit(guest.id.clone(), admit)),
+    [] if status.waiting.is_empty() => Err("Nobody is asking to be let into the call.".into()),
+    [] => {
+      let waiting: Vec<_> = status.waiting.iter().map(|guest| guest.name.as_str()).collect();
+      Err(format!(
         "Nobody called {name} is asking to be let in. Waiting: {}.",
-        status.waiting.join(", ")
-      )
-    });
-  };
-  act(engine, Ask::Admit(guest.clone(), admit))
+        waiting.join(", ")
+      ))
+    },
+    // A name alone does not say which of them: the window shows each with their picture.
+    _ => Err(format!(
+      "{} people called {name} are asking to be let in: the user answers them in the call's window.",
+      named.len()
+    )),
+  }
 }
 
 fn say(engine: &Arc<Engine>, text: &str) -> Result<String, String> {
@@ -364,7 +398,7 @@ async fn upcoming(engine: &Arc<Engine>, arguments: Value) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
   use super::{list, meeting_lines, status_lines};
-  use crate::meet::live::{Mark, Person, Status};
+  use crate::meet::live::{Guest, Mark, Person, Status};
   use crate::model::{CalendarEvent, EventKind, Reminder, Visibility};
 
   fn event(title: &str, start: i64, meet: Option<&str>) -> CalendarEvent {
@@ -412,7 +446,10 @@ mod tests {
           marks: vec![Mark::Speaking, Mark::Hand],
         },
       ],
-      waiting: vec!["Morgan Diaz".into()],
+      waiting: vec![Guest {
+        id: "spaces/abcdefghijkl/devices/6".into(),
+        name: "Morgan Diaz".into(),
+      }],
       messages: vec![
         ("Jordan Park".into(), "ready when you are".into()),
         (String::new(), "one minute".into()),
@@ -428,7 +465,7 @@ mod tests {
 
   #[test]
   fn tools_are_the_meet_offers() {
-    let names: Vec<String> = list()
+    let names: Vec<String> = list(true)
       .iter()
       .filter_map(|tool| tool["name"].as_str().map(str::to_string))
       .collect();

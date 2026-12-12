@@ -699,6 +699,8 @@ pub struct McpConfig {
   pub calendar_write: bool,
   /// Serve the Meet tools.
   pub meet: bool,
+  /// Offer the Meet tools that make a meeting and act in the call the user is in. Without it agents can only read.
+  pub meet_write: bool,
 }
 
 /// How another person shows right now.

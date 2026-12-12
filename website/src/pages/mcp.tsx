@@ -113,7 +113,7 @@ const groups: Group[] = [
   {
     id: "meet",
     title: "Meet",
-    lede: "Google Meet.",
+    lede: "Google Meet. The tools that make a meeting and act in a call are listed only with Let agents act in Meet.",
     tools: [
       [
         "meet_create_meeting",

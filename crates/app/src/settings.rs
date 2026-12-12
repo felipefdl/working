@@ -417,6 +417,7 @@ pub struct McpServers {
   pub calendar: bool,
   pub calendar_write: bool,
   pub meet: bool,
+  pub meet_write: bool,
 }
 
 impl McpServers {
@@ -537,6 +538,8 @@ pub struct Settings {
   pub mcp_calendar_write: bool,
   /// Serve the Meet tools on the MCP server while `meet` is on.
   pub mcp_meet: bool,
+  /// Agents may make meetings and act in the call the user is in, not only read.
+  pub mcp_meet_write: bool,
   /// The status button's "Set as away". Stays until Automatic is chosen, whatever the activity status says.
   #[serde(default)]
   pub away: bool,
@@ -617,6 +620,7 @@ impl Default for Settings {
       mcp_calendar: false,
       mcp_calendar_write: false,
       mcp_meet: false,
+      mcp_meet_write: false,
       away: false,
       rewrite: RewriteTool::Off,
       rewrite_choices: BTreeMap::new(),
@@ -775,6 +779,7 @@ impl Settings {
   pub const fn mcp_servers(&self) -> McpServers {
     let mail = self.mail && self.mcp_mail;
     let calendar = self.calendar && self.mcp_calendar;
+    let meet = self.meet && self.mcp_meet;
     McpServers {
       chat: self.mcp_chat,
       allow_send: self.mcp_chat && self.mcp_send,
@@ -782,7 +787,8 @@ impl Settings {
       mail_write: mail && self.mcp_mail_write,
       calendar,
       calendar_write: calendar && self.mcp_calendar_write,
-      meet: self.meet && self.mcp_meet,
+      meet,
+      meet_write: meet && self.mcp_meet_write,
     }
   }
 
@@ -804,6 +810,7 @@ impl Settings {
         calendar: served.calendar,
         calendar_write: served.calendar_write,
         meet: served.meet,
+        meet_write: served.meet_write,
       }),
       Err(error) => {
         tracing::warn!("could not store the MCP token: {error}");

@@ -72,6 +72,11 @@ pub struct Assembled {
   pub data: Vec<u8>,
 }
 
+/// The most packets one frame is put together from, about 2 MB of picture.
+const PARTS: usize = 2048;
+/// The longest side a decoded picture is taken at.
+const SIDE: usize = 8192;
+
 /// Puts a stream's packets back into frames: a frame is the packets of one timestamp, in order, from the one that
 /// begins it to the one marked last. A frame with a packet missing when the next begins is lost.
 #[derive(Default)]
@@ -117,6 +122,12 @@ impl Assembler {
     self
       .parts
       .insert(i32::from(part.sequence.wrapping_sub(self.first) as i16), payload);
+    // No picture takes this many packets: one that never ends is given up rather than kept.
+    if self.parts.len() > PARTS {
+      self.parts.clear();
+      self.lost += 1;
+      return None;
+    }
     self.ended |= part.marker;
     let (low, high) = (*self.parts.first_key_value()?.0, *self.parts.last_key_value()?.0);
     if !self.begun || !self.ended || self.parts.len() as i32 != high - low + 1 {
@@ -167,6 +178,9 @@ fn bgra(image: &vpx_rs::DecodedImage) -> Result<Picture> {
     bail!("not an 8-bit picture");
   };
   let (width, height) = (data.width(), data.height());
+  if width == 0 || height == 0 || width > SIDE || height > SIDE {
+    bail!("a picture of no size the call draws");
+  }
   let planes = data.planes();
   let vpx_rs::image::UVImagePlanes::Separate(chroma) = &planes.uv else {
     bail!("not a planar picture");

@@ -91,7 +91,7 @@ impl Group {
       Self::Chat => [chat::list(config.allow_send), chat_manage::list(config.allow_send)].concat(),
       Self::Mail => mail::list(config.mail_write),
       Self::Calendar => calendar::list(config.calendar_write),
-      Self::Meet => meet::list(),
+      Self::Meet => meet::list(config.meet_write),
     }
   }
 
@@ -506,7 +506,7 @@ async fn call(context: &Context, group: Group, name: &str, arguments: Value) -> 
     Group::Chat => chat::call(engine, &context.reads, context.config.allow_send, name, arguments).await,
     Group::Mail => mail::call(engine, context.config.mail_write, name, arguments).await,
     Group::Calendar => calendar::call(engine, context.config.calendar_write, name, arguments).await,
-    Group::Meet => meet::call(engine, name, arguments).await,
+    Group::Meet => meet::call(engine, context.config.meet_write, name, arguments).await,
   }
 }
 
@@ -531,6 +531,7 @@ mod tests {
       calendar: on.contains(&Group::Calendar),
       calendar_write: false,
       meet: on.contains(&Group::Meet),
+      meet_write: false,
     }
   }
 
@@ -601,8 +602,11 @@ mod tests {
   fn the_list_follows_the_group_and_write_switches() {
     assert_eq!(names(&config(&[])), Vec::<String>::new());
     assert_eq!(names(&config(&[Group::Mail])), MAIL_READS);
+    assert_eq!(names(&config(&[Group::Meet])), ["meet_upcoming", "meet_call"]);
+    let mut meet = config(&[Group::Meet]);
+    meet.meet_write = true;
     assert_eq!(
-      names(&config(&[Group::Meet])),
+      names(&meet),
       [
         "meet_create_meeting",
         "meet_upcoming",
@@ -636,7 +640,7 @@ mod tests {
     let at = |name: &str| listed.iter().position(|listed| listed == name).unwrap();
     assert!(at("search_messages") < at("mail_inbox"));
     assert!(at("mail_attachment") < at("calendar_list"));
-    assert!(at("calendar_get_event") < at("meet_create_meeting"));
+    assert!(at("calendar_get_event") < at("meet_upcoming"));
 
     all.allow_send = true;
     all.mail_write = true;

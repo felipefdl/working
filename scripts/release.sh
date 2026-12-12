@@ -25,8 +25,11 @@ mkdir -p "$dist"
 # WORKING_UPDATES turns the self-updater on; only these builds have it. Each build links a libvpx made for its
 # target and macOS 13 (scripts/libvpx.sh).
 build() {
-  eval "$(./scripts/libvpx.sh "$1")"
-  WORKING_UPDATES=1 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p working --target "$1"
+  # A command substitution does not stop the script when it fails: each step says so itself.
+  local vpx
+  vpx="$(./scripts/libvpx.sh "$1")" || return 1
+  eval "$vpx"
+  WORKING_UPDATES=1 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p working --target "$1" || return 1
   echo "target/$1/release/working"
 }
 arm64="${WORKING_ARM64_BINARY:-$(build aarch64-apple-darwin | tail -1)}"

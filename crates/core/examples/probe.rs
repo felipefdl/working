@@ -50,6 +50,7 @@ fn main() {
       calendar: true,
       calendar_write: true,
       meet: true,
+      meet_write: false,
     })));
   }
   let mut opened = false;
