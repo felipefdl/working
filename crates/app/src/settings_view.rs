@@ -41,8 +41,6 @@ const MICROPHONE_PANE: &str = "x-apple.systempreferences:com.apple.preference.se
 const NOTIFICATIONS_PANE: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 /// How long typing in the rewrite instructions pauses before they are saved.
 const INSTRUCTION_SAVE_DELAY: Duration = Duration::from_millis(500);
-/// The first item of Rewrite's Model and Effort selects: no flag is passed and the tool picks.
-const HARNESS_DEFAULT: &str = "Harness default";
 /// The least and the most the Settings window measures as the main window grows.
 const SETTINGS_SIZE: (Size<f32>, Size<f32>) =
   (Size { width: 780.0, height: 500.0 }, Size { width: 1120.0, height: 860.0 });
@@ -52,9 +50,9 @@ const SECTIONS_WIDTH: f32 = 200.;
 const LAYOUT_CARD_WIDTH: f32 = 150.;
 const LAYOUT_CARD_GAP: f32 = 24.;
 
-/// What a row of a feature that is off says, in place of what it would do.
-fn feature_off(feature: &str) -> String {
-  format!("{feature} is off in Settings, Features.")
+/// Explain why a feature's settings are disabled without changing its description.
+fn feature_off(feature: &str, description: &str) -> String {
+  tr!("settings.feature_off", description = description, feature = feature)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,19 +98,19 @@ impl Section {
     Self::Agents,
   ];
 
-  const fn title(self) -> &'static str {
+  fn title(self) -> &'static str {
     match self {
-      Self::Features => "Features",
-      Self::Appearance => "Appearance",
-      Self::Layout => "Layout",
-      Self::Messages => "Messages",
-      Self::Status => "Activity status",
-      Self::Notifications => "Notifications",
-      Self::Calls => "Calls",
-      Self::Rewrite => "Rewrite",
-      Self::Agents => "Agents",
+      Self::Features => tr!("settings.features"),
+      Self::Appearance => tr!("settings.appearance"),
+      Self::Layout => tr!("settings.layout"),
+      Self::Messages => tr!("settings.messages"),
+      Self::Status => tr!("settings.activity"),
+      Self::Notifications => tr!("settings.notifications"),
+      Self::Calls => tr!("settings.calls"),
+      Self::Rewrite => tr!("settings.rewrite"),
+      Self::Agents => tr!("settings.agents"),
       #[cfg(target_os = "macos")]
-      Self::Permissions => "Permissions",
+      Self::Permissions => tr!("settings.permissions"),
     }
   }
 
@@ -211,6 +209,7 @@ pub struct SettingsView {
   /// Saves the instructions once typing pauses. While it waits, closing or quitting saves them instead.
   instruction_save: Option<Task<()>>,
   _pending_saves: [Subscription; 2],
+  language: Entity<SelectState<Vec<LanguageChoice>>>,
   dark_theme: Entity<SelectState<Vec<ThemeChoice>>>,
   light_theme: Entity<SelectState<Vec<ThemeChoice>>>,
   font: Entity<SelectState<SearchableVec<FontChoice>>>,
@@ -232,6 +231,7 @@ pub struct SettingsView {
   _refresh: Task<()>,
   _globals: [Subscription; 3],
   _rewrite_sub: Subscription,
+  _language_sub: Subscription,
   _theme_subs: [Subscription; 2],
   _font_subs: [Subscription; 2],
   _list_window_sub: Subscription,
@@ -273,7 +273,7 @@ impl SettingsView {
     let rewrite_instruction = cx.new(|cx| {
       TextareaState::new(window, cx)
         .auto_grow(6, usize::MAX)
-        .placeholder("How to rewrite")
+        .placeholder(tr!("settings.rewrite_hint"))
     });
     rewrite_instruction.update(cx, |state, cx| state.set_value(instruction, window, cx));
     // Each keystroke applies the instructions; the file is saved once typing pauses, and on closing or quitting.
@@ -300,6 +300,7 @@ impl SettingsView {
         }
       }),
     ];
+    let (language, language_sub) = Self::language_select(window, cx);
     let dark_theme = Self::theme_select(true, window, cx);
     let light_theme = Self::theme_select(false, window, cx);
     let theme_subs = [&dark_theme, &light_theme].map(|select| {
@@ -348,6 +349,7 @@ impl SettingsView {
       _reset_disarm: None,
       instruction_save: None,
       _pending_saves: pending_saves,
+      language,
       dark_theme,
       light_theme,
       font,
@@ -373,6 +375,7 @@ impl SettingsView {
         }),
       ],
       _rewrite_sub: rewrite_sub,
+      _language_sub: language_sub,
       _theme_subs: theme_subs,
       _font_subs: font_subs,
       _list_window_sub: list_window_sub,
@@ -527,33 +530,28 @@ impl SettingsView {
         Self::row(title, detail, first).child(Self::toggle(id, on).on_click(move |_, _, cx| Settings::update(cx, flip)))
       };
     Self::group(
-      "Features",
+      tr!("settings.features"),
       Self::card()
         .child(feature(
           "feature-calendar",
-          "Calendar",
-          "Google Calendar: your calendars and events, and reminders when an event is about to start. Off removes it \
-           everywhere: its view and buttons, its reminders, and its tools for agents.",
+          tr!("common.calendar"),
+          tr!("settings.calendar_detail"),
           settings.calendar,
           true,
           |settings| settings.calendar.toggle(),
         ))
         .child(feature(
           "feature-meet",
-          "Meet",
-          "Google Meet: start and join meetings, call people, and take calls in Working's own window. Off removes it \
-           everywhere: its view and buttons, the call window and its notifications, and its tools for agents. Meeting \
-           links then open in the browser.",
+          tr!("common.meet"),
+          tr!("settings.meet_detail"),
           settings.meet,
           false,
           |settings| settings.meet.toggle(),
         ))
         .child(feature(
           "feature-mail",
-          "Mail",
-          "Gmail: read and write email, with the unread count. Off removes it everywhere: its view and buttons, its \
-           notifications and its count in the Dock, and its tools for agents. While it is off, Working does not read \
-           Gmail.",
+          tr!("common.mail"),
+          tr!("settings.mail_detail"),
           settings.mail,
           false,
           |settings| settings.mail.toggle(),
@@ -564,9 +562,9 @@ impl SettingsView {
   fn appearance_picker(current: Appearance) -> Div {
     Self::segmented(
       &[
-        ("System", Appearance::System),
-        ("Light", Appearance::Light),
-        ("Dark", Appearance::Dark),
+        ("appearance-system", tr!("common.system"), Appearance::System),
+        ("appearance-light", tr!("settings.light"), Appearance::Light),
+        ("appearance-dark", tr!("settings.dark"), Appearance::Dark),
       ],
       current,
       |settings, value| settings.appearance = value,
@@ -575,7 +573,10 @@ impl SettingsView {
 
   fn side_picker(current: SidebarSide) -> Div {
     Self::segmented(
-      &[("Left", SidebarSide::Left), ("Right", SidebarSide::Right)],
+      &[
+        ("sidebar-left", tr!("settings.left"), SidebarSide::Left),
+        ("sidebar-right", tr!("settings.right"), SidebarSide::Right),
+      ],
       current,
       |settings, value| settings.sidebar_side = value,
     )
@@ -583,16 +584,16 @@ impl SettingsView {
 
   /// A row of short choices, one selected: picking one writes it with `set`.
   fn segmented<T: Copy + PartialEq + 'static>(
-    choices: &[(&'static str, T)],
+    choices: &[(&'static str, &'static str, T)],
     current: T,
     set: fn(&mut Settings, T),
   ) -> Div {
     let mut picker = h_flex().flex_shrink_0().p(px(3.)).gap_1().rounded(RADIUS_MD).bg(control_fill());
-    for &(label, value) in choices {
+    for &(id, label, value) in choices {
       let selected = value == current;
       picker = picker.child(
         div()
-          .id(label)
+          .id(id)
           .px_3()
           .py_1()
           .rounded(RADIUS_SM)
@@ -625,7 +626,7 @@ impl SettingsView {
       let selected = value == current;
       picker = picker.child(
         div()
-          .id(value.label())
+          .id(("rewrite-tool", value as usize))
           .px_3()
           .py_1()
           .rounded(RADIUS_SM)
@@ -650,8 +651,8 @@ impl SettingsView {
   fn message_style_option(value: MessageStyle, current: MessageStyle) -> Stateful<Div> {
     let selected = value == current;
     let (id, label) = match value {
-      MessageStyle::Comfortable => ("comfortable", "Comfortable"),
-      MessageStyle::Compact => ("compact", "Compact"),
+      MessageStyle::Comfortable => ("comfortable", tr!("settings.comfortable")),
+      MessageStyle::Compact => ("compact", tr!("settings.compact")),
       MessageStyle::Irc => ("irc", "IRC"),
     };
     let line = |width: f32, strong: bool| {
@@ -844,10 +845,10 @@ impl SettingsView {
     act: impl Fn(&mut App) + 'static,
   ) -> Div {
     let (color, state) = match status {
-      Some(Status::Allowed) => (GREEN, "Allowed"),
-      Some(Status::Denied) => (RED, "Not allowed"),
-      Some(Status::NotAsked) => (MUTED, "Not asked yet"),
-      None => (MUTED, "Unavailable"),
+      Some(Status::Allowed) => (GREEN, tr!("settings.permissions.allowed")),
+      Some(Status::Denied) => (RED, tr!("settings.permissions.denied")),
+      Some(Status::NotAsked) => (MUTED, tr!("settings.permissions.not_asked")),
+      None => (MUTED, tr!("settings.permissions.unavailable")),
     };
     let button = status.map(|status| {
       div()
@@ -862,9 +863,9 @@ impl SettingsView {
         .hover(|button| button.opacity(0.85))
         .on_click(move |_, _, cx| act(cx))
         .child(if status == Status::NotAsked {
-          "Ask"
+          tr!("settings.permissions.ask")
         } else {
-          "Open Settings"
+          tr!("settings.permissions.open")
         })
     });
     Self::row(title, detail, first)
@@ -882,6 +883,29 @@ impl SettingsView {
           .child(div().text_size(FONT_SM).text_color(rgb(color)).child(state)),
       )
       .child(div().w(px(108.)).flex_shrink_0().flex().justify_end().children(button))
+  }
+
+  /// Show the saved choice, not the language still in use until the next launch.
+  fn language_select(
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> (Entity<SelectState<Vec<LanguageChoice>>>, Subscription) {
+    let choices: Vec<_> = std::iter::once(LanguageChoice { tag: None, name: tr!("common.system") })
+      .chain(
+        gchat_core::language::choices()
+          .iter()
+          .map(|&(tag, name)| LanguageChoice { tag: Some(tag), name }),
+      )
+      .collect();
+    let saved = cx.global::<Settings>().language.as_deref();
+    let selected = IndexPath::new(choices.iter().position(|choice| choice.tag == saved).unwrap_or(0));
+    let select = cx.new(|cx| SelectState::new(choices, Some(selected), window, cx));
+    let sub = cx.subscribe(&select, |_, _, event: &SelectEvent<Vec<LanguageChoice>>, cx| {
+      if let SelectEvent::Confirm(Some(tag)) = event {
+        Settings::update(cx, |settings| settings.language = tag.map(str::to_owned));
+      }
+    });
+    (select, sub)
   }
 
   /// The themes of one appearance, the saved one selected.
@@ -940,21 +964,17 @@ impl SettingsView {
       Self::select_field(
         Select::new(select)
           .id(id)
-          .search_placeholder("Search fonts")
+          .search_placeholder(tr!("settings.search_fonts"))
           .menu_width(px(260.)),
       )
     };
     Self::group(
-      "Fonts",
+      tr!("settings.fonts"),
       Self::card()
-        .child(Self::row("Font", "System is the system's interface font.", true).child(field(&self.font, "font")))
+        .child(Self::row(tr!("settings.font"), tr!("settings.font_detail"), true).child(field(&self.font, "font")))
         .child(
-          Self::row(
-            "Monospace font",
-            "Code in messages. System is the system's monospaced font.",
-            false,
-          )
-          .child(field(&self.mono_font, "mono-font")),
+          Self::row(tr!("settings.mono_font"), tr!("settings.mono_detail"), false)
+            .child(field(&self.mono_font, "mono-font")),
         ),
     )
   }
@@ -997,35 +1017,37 @@ impl SettingsView {
 
   /// Where a thread opens.
   fn threads_row(&self) -> Div {
-    Self::row(
-      "Threads",
-      "Side panel keeps the thread beside the conversation. Pop-up opens it over the conversation; a click outside \
-       closes it.",
-      true,
-    )
-    .child(Self::select_field(Select::new(&self.thread_view).id("thread-view")))
+    Self::row(tr!("settings.threads"), tr!("settings.thread_detail"), true)
+      .child(Self::select_field(Select::new(&self.thread_view).id("thread-view")))
   }
 
   fn appearance(&self, settings: Settings) -> Div {
     v_flex()
       .gap_5()
       .child(Self::group(
-        "Theme",
+        tr!("settings.language"),
+        Self::card().child(
+          Self::row(tr!("settings.display_language"), tr!("settings.restart_language"), true)
+            .child(Self::select_field(Select::new(&self.language).id("language"))),
+        ),
+      ))
+      .child(Self::group(
+        tr!("settings.theme"),
         Self::card()
           .child(
-            Self::row("Color mode", "System follows the system appearance.", true)
+            Self::row(tr!("settings.color_mode"), tr!("settings.color_detail"), true)
               .child(Self::appearance_picker(settings.appearance)),
           )
           .child(
             Self::row(
-              "Dark theme",
-              format!("{} previews every theme before you pick.", keys::text("secondary-shift-t")),
+              tr!("settings.dark_theme"),
+              tr!("settings.preview", shortcut = keys::text("secondary-shift-t")),
               false,
             )
             .child(Self::select_field(Select::new(&self.dark_theme).id("dark-theme"))),
           )
           .child(
-            Self::row("Light theme", "Shown when the color mode is light.", false)
+            Self::row(tr!("settings.light_theme"), tr!("settings.light_detail"), false)
               .child(Self::select_field(Select::new(&self.light_theme).id("light-theme"))),
           ),
       ))
@@ -1037,7 +1059,7 @@ impl SettingsView {
     v_flex()
       .gap_5()
       .child(Self::group(
-        "Message style",
+        tr!("settings.message_style"),
         Self::card().py_4().child(
           h_flex()
             .gap_4()
@@ -1046,7 +1068,7 @@ impl SettingsView {
             .child(Self::message_style_option(MessageStyle::Irc, settings.message_style)),
         ),
       ))
-      .child(Self::group("Threads", Self::card().child(self.threads_row())))
+      .child(Self::group(tr!("settings.threads"), Self::card().child(self.threads_row())))
   }
 
   /// How the window is arranged: the layout and its sidebar, which conversations the list shows, and the view buttons.
@@ -1055,7 +1077,7 @@ impl SettingsView {
     v_flex()
       .gap_5()
       .child(Self::group(
-        "Layout",
+        tr!("settings.layout"),
         Self::card()
           // Whole rows rather than a wrap, so no card is left on a row by itself.
           .child(
@@ -1067,9 +1089,8 @@ impl SettingsView {
           )
           .child(
             Self::row(
-              "Auto-hide sidebar",
-              "Keep the sidebar closed until the pointer reaches the window's edge. Right-clicking the top bar's \
-               sidebar button does the same.",
+              tr!("settings.auto_hide"),
+              tr!("settings.auto_hide_detail"),
               false,
             )
             .child(Self::toggle("sidebar-autohide", settings.sidebar == SidebarMode::AutoHide).on_click(|_, _, cx| {
@@ -1084,45 +1105,31 @@ impl SettingsView {
           )
           .child(
             Self::row(
-              "Sidebar position",
-              "Which side of the window the sidebar, or the list, sits on. Drag its inner edge to resize it.",
+              tr!("settings.sidebar_position"),
+              tr!("settings.sidebar_detail"),
               false,
             )
             .child(Self::side_picker(settings.sidebar_side)),
           ),
       ))
       .child(Self::group(
-        "Conversation list",
+        tr!("settings.list"),
         Self::card().child(
-          Self::row(
-            "Spaces and group chats",
-            "Show the ones active in this period. Older ones wait behind a button at the end of the list.",
-            true,
-          )
-          .child(Self::select_field(Select::new(&self.list_window).id("list-window"))),
+          Self::row(tr!("settings.spaces"), tr!("settings.spaces_detail"), true)
+            .child(Self::select_field(Select::new(&self.list_window).id("list-window"))),
         ),
       ))
       .child(Self::group(
-        "View buttons",
+        tr!("settings.view_buttons"),
         Self::card()
           .child(
-            Self::row(
-              "Show Mentions",
-              "The Mentions button in the sidebar, the Chats header, or the rail.",
-              true,
-            )
-            .child(
+            Self::row(tr!("settings.show_mentions"), tr!("settings.mentions_detail"), true).child(
               Self::toggle("show-mentions", settings.show_mentions)
                 .on_click(|_, _, cx| Settings::update(cx, |settings| settings.show_mentions.toggle())),
             ),
           )
           .child(
-            Self::row(
-              "Show Starred",
-              "The Starred button in the sidebar, the Chats header, or the rail.",
-              false,
-            )
-            .child(
+            Self::row(tr!("settings.show_starred"), tr!("settings.starred_detail"), false).child(
               Self::toggle("show-starred", settings.show_starred)
                 .on_click(|_, _, cx| Settings::update(cx, |settings| settings.show_starred.toggle())),
             ),
@@ -1139,14 +1146,10 @@ impl SettingsView {
     }
     let on = cx.global::<Settings>().desktop_entry == crate::desktop_entry::Choice::Yes;
     Some(Self::group(
-      "Desktop",
+      tr!("settings.desktop"),
       Self::card().child(
-        Self::row(
-          "Show in apps menu",
-          "Working's icon and name in the dock and the app launcher. Off removes them.",
-          true,
-        )
-        .child(Self::toggle("desktop-entry", on).on_click(move |_, _, cx| crate::desktop_entry::set(!on, cx))),
+        Self::row(tr!("settings.show_desktop"), tr!("settings.desktop_detail"), true)
+          .child(Self::toggle("desktop-entry", on).on_click(move |_, _, cx| crate::desktop_entry::set(!on, cx))),
       ),
     ))
   }
@@ -1163,16 +1166,16 @@ impl SettingsView {
     v_flex()
       .gap_5()
       .child(Self::group(
-        "Meet",
+        tr!("common.meet"),
         Self::card()
           .when(call_window, |card| {
             card.child(
               Self::row(
-                "Built-in Google Meet",
+                tr!("settings.builtin_meet"),
                 if settings.meet {
-                  "Open meetings in Working. Off opens them in the browser.".to_string()
+                  tr!("settings.builtin_detail").to_string()
                 } else {
-                  format!("Meetings open in the browser. {}", feature_off("Meet"))
+                  feature_off(tr!("common.meet"), tr!("settings.meet_disabled"))
                 },
                 true,
               )
@@ -1187,12 +1190,7 @@ impl SettingsView {
             )
           })
           .child(
-            Self::row(
-              "Open meetings automatically",
-              "After you start a meeting, join it. Off only posts the link.",
-              !call_window,
-            )
-            .child(
+            Self::row(tr!("settings.auto_join"), tr!("settings.auto_join_detail"), !call_window).child(
               Self::toggle("meet-auto-open", settings.meet_auto_open)
                 .on_click(|_, _, cx| Settings::update(cx, |settings| settings.meet_auto_open.toggle())),
             ),
@@ -1203,20 +1201,20 @@ impl SettingsView {
           (
             CallCamera::StartOff,
             "camera-start-off",
-            "Off when a call starts",
-            "The camera button turns it on.",
+            tr!("settings.camera_start_off"),
+            tr!("settings.camera_start_off_detail"),
           ),
           (
             CallCamera::StartOn,
             "camera-start-on",
-            "On when a call starts",
-            "The others see you as soon as you join.",
+            tr!("settings.camera_start_on"),
+            tr!("settings.camera_start_on_detail"),
           ),
           (
             CallCamera::AlwaysOff,
             "camera-always-off",
-            "Always off",
-            "Calls never get the camera, and have no camera button.",
+            tr!("settings.camera_off"),
+            tr!("settings.camera_off_detail"),
           ),
         ];
         let mut choices = Self::card();
@@ -1229,7 +1227,7 @@ impl SettingsView {
               .child(Self::radio(value == settings.call_camera)),
           );
         }
-        calls.child(Self::group("Camera", choices))
+        calls.child(Self::group(tr!("settings.camera"), choices))
       })
   }
 
@@ -1278,32 +1276,32 @@ impl SettingsView {
       (
         ActivityStatus::Automatic,
         "status-automatic",
-        "Automatic",
-        "Online while you use this computer, away after 10 minutes without touching it.",
+        tr!("settings.status.automatic"),
+        tr!("settings.status.automatic_detail"),
       ),
       (
         ActivityStatus::AutomaticInHours,
         "status-automatic-hours",
-        "Automatic during set hours",
-        "As Automatic inside the hours below. Away outside them, no matter what.",
+        tr!("settings.status.automatic_hours"),
+        tr!("settings.status.automatic_hours_detail"),
       ),
       (
         ActivityStatus::OnlineInHours,
         "status-online-hours",
-        "Always online during set hours",
-        "Online for the whole of the hours below. Away outside them, no matter what.",
+        tr!("settings.status.online_hours"),
+        tr!("settings.status.online_hours_detail"),
       ),
       (
         ActivityStatus::AlwaysOnline,
         "status-online",
-        "Always online",
-        "Online for as long as Working is running.",
+        tr!("settings.status.always_online"),
+        tr!("settings.status.online_detail"),
       ),
       (
         ActivityStatus::AlwaysOffline,
         "status-offline",
-        "Always offline",
-        "Shown as away, even while you chat.",
+        tr!("settings.status.always_offline"),
+        tr!("settings.status.offline_detail"),
       ),
     ];
     let mut choices = Self::card();
@@ -1316,7 +1314,7 @@ impl SettingsView {
           .child(Self::radio(value == settings.status)),
       );
     }
-    let out = v_flex().gap_5().child(Self::group("Show me as", choices));
+    let out = v_flex().gap_5().child(Self::group(tr!("settings.status.show"), choices));
     if !matches!(
       settings.status,
       ActivityStatus::AutomaticInHours | ActivityStatus::OnlineInHours
@@ -1325,18 +1323,20 @@ impl SettingsView {
     }
     let hours = Self::card()
       .child(
-        Self::row("From", "Every day, in this computer's time.", true).child(Self::stepper(
+        Self::row(tr!("settings.status.from"), tr!("settings.status.from_detail"), true).child(Self::stepper(
           "hours-start",
           settings.hours_start,
           |minute, cx| Settings::update(cx, |settings| settings.hours_start = minute),
         )),
       )
-      .child(Self::row("To", "After this you show as away.", false).child(Self::stepper(
-        "hours-end",
-        settings.hours_end,
-        |minute, cx| Settings::update(cx, |settings| settings.hours_end = minute),
-      )));
-    out.child(Self::group("Set hours", hours))
+      .child(
+        Self::row(tr!("settings.status.to"), tr!("settings.status.to_detail"), false).child(Self::stepper(
+          "hours-end",
+          settings.hours_end,
+          |minute, cx| Settings::update(cx, |settings| settings.hours_end = minute),
+        )),
+      );
+    out.child(Self::group(tr!("settings.status.hours"), hours))
   }
 
   /// Changes the do-not-disturb schedules here and in Google Chat.
@@ -1355,7 +1355,7 @@ impl SettingsView {
       let selected = sound == settings.sound.resolved();
       sounds = sounds.child(
         div()
-          .id(sound.label())
+          .id(("notification-sound", sound as usize))
           .px_3()
           .py_1()
           .rounded_full()
@@ -1382,11 +1382,11 @@ impl SettingsView {
       );
     }
     let mail = Self::row(
-      "New mail",
+      tr!("settings.new_mail"),
       if settings.mail {
-        "Notify when an unread email reaches the inbox. Do not disturb quiets it too.".to_string()
+        tr!("settings.new_mail_detail").to_string()
       } else {
-        format!("Notify when an unread email reaches the inbox. {}", feature_off("Mail"))
+        feature_off(tr!("common.mail"), tr!("settings.mail_disabled"))
       },
       true,
     )
@@ -1400,20 +1400,17 @@ impl SettingsView {
     ));
     let out = v_flex()
       .gap_5()
-      .child(Self::group("Notification sound", Self::card().child(sounds)))
-      .child(Self::group("Mail", Self::card().child(mail)))
+      .child(Self::group(tr!("settings.notification_sound"), Self::card().child(sounds)))
+      .child(Self::group(tr!("common.mail"), Self::card().child(mail)))
       .child(Self::group(
-        "Calendar",
+        tr!("common.calendar"),
         Self::card().child(
           Self::row(
-            "Event reminders",
+            tr!("settings.event_reminders"),
             if settings.calendar {
-              "Notify when an event's reminder time comes, as Google Calendar sets it.".to_string()
+              tr!("settings.reminders_detail").to_string()
             } else {
-              format!(
-                "Notify when an event's reminder time comes, as Google Calendar sets it. {}",
-                feature_off("Calendar")
-              )
+              feature_off(tr!("common.calendar"), tr!("settings.reminders_detail"))
             },
             true,
           )
@@ -1429,29 +1426,31 @@ impl SettingsView {
       ));
 
     let Some(dnd) = cx.global::<DndState>().0.clone() else {
-      let waiting = Self::row(
-        "Reading your schedules from Google Chat",
-        "They show once you are connected.",
-        true,
-      );
-      return out.child(Self::group("Do not disturb schedules", Self::card().child(waiting)));
+      let waiting = Self::row(tr!("settings.schedule_reading"), tr!("settings.schedule_waiting"), true);
+      return out.child(Self::group(tr!("settings.schedules"), Self::card().child(waiting)));
     };
     let mut list = Self::card();
     for (ix, schedule) in dnd.schedules.iter().enumerate() {
       let editing = self.editing == Some(ix);
-      let times = format!("{} - {}", status::clock(schedule.start), status::clock(schedule.end));
+      let times = status::schedule_range(schedule.start, schedule.end);
       list = list.child(
         Self::row(times, status::days_text(&schedule.days), ix == 0)
           .child(
-            Self::pill(("dnd-edit", ix), if editing { "Done" } else { "Edit" }).on_click(cx.listener(
-              move |this, _, _, cx| {
-                this.editing = (!editing).then_some(ix);
-                cx.notify();
+            Self::pill(
+              ("dnd-edit", ix),
+              if editing {
+                tr!("common.done")
+              } else {
+                tr!("common.edit")
               },
-            )),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+              this.editing = (!editing).then_some(ix);
+              cx.notify();
+            })),
           )
           .child(
-            Self::pill(("dnd-delete", ix), "Delete").on_click(cx.listener(move |this, _, _, cx| {
+            Self::pill(("dnd-delete", ix), tr!("common.delete")).on_click(cx.listener(move |this, _, _, cx| {
               this.editing = None;
               this.change_dnd(cx, |dnd| {
                 if ix < dnd.schedules.len() {
@@ -1477,28 +1476,30 @@ impl SettingsView {
     list = list
       .child(
         Self::row(
-          "New schedule",
-          "Turns on do not disturb automatically at the times you set.",
+          tr!("settings.new_schedule"),
+          tr!("settings.new_schedule_detail"),
           dnd.schedules.is_empty(),
         )
-        .child(Self::pill("dnd-new", "Create new").on_click(cx.listener(|this, _, _, cx| {
-          let mut added = None;
-          this.change_dnd(cx, |dnd| {
-            dnd.schedules.push(DndSchedule {
-              days: vec![1, 2, 3, 4, 5],
-              start: 19 * 60,
-              end: 7 * 60,
-              enabled: true,
+        .child(Self::pill("dnd-new", tr!("settings.create_schedule")).on_click(cx.listener(
+          |this, _, _, cx| {
+            let mut added = None;
+            this.change_dnd(cx, |dnd| {
+              dnd.schedules.push(DndSchedule {
+                days: vec![1, 2, 3, 4, 5],
+                start: 19 * 60,
+                end: 7 * 60,
+                enabled: true,
+              });
+              added = Some(dnd.schedules.len() - 1);
             });
-            added = Some(dnd.schedules.len() - 1);
-          });
-          this.editing = added;
-        }))),
+            this.editing = added;
+          },
+        ))),
       )
       .child(
         Self::row(
-          "Match do not disturb schedule to time zone",
-          format!("Device's time zone: {}", gchat_core::device_time_zone()),
+          tr!("settings.schedule_zone"),
+          tr!("settings.device_zone", zone = gchat_core::device_time_zone()),
           false,
         )
         .child(
@@ -1507,13 +1508,15 @@ impl SettingsView {
           })),
         ),
       );
-    out.child(Self::group("Do not disturb schedules", list))
+    out.child(Self::group(tr!("settings.schedules"), list))
   }
 
   /// The days and the two times of one schedule, under its row.
   fn schedule_editor(&self, ix: usize, schedule: &DndSchedule, cx: &mut Context<Self>) -> Div {
     let mut days = h_flex().gap_1p5();
-    for (day, name) in status::WEEK {
+    // The display order is regional, but Google Chat always numbers Monday as 1 and Sunday as 7.
+    for weekday in crate::dates::first_weekday().cycle_forward().take(7) {
+      let day = weekday.to_monday_one_offset() as u8;
       let on = schedule.days.contains(&day);
       days = days.child(
         div()
@@ -1546,7 +1549,7 @@ impl SettingsView {
               }
             });
           }))
-          .child(name),
+          .child(crate::dates::weekday_name(weekday)),
       );
     }
     let time = |id: String, start: bool, minute: u16| {
@@ -1573,9 +1576,9 @@ impl SettingsView {
       h_flex()
         .gap_3()
         .items_center()
-        .child(label("From"))
+        .child(label(tr!("settings.status.range_from")))
         .child(time(format!("dnd-start-{ix}"), true, schedule.start))
-        .child(label("to"))
+        .child(label(tr!("settings.status.until")))
         .child(time(format!("dnd-end-{ix}"), false, schedule.end)),
     )
   }
@@ -1584,12 +1587,12 @@ impl SettingsView {
   fn permissions(&self) -> Div {
     let Allowed { camera, microphone, notifications } = self.allowed;
     Self::group(
-      "macOS permissions",
+      tr!("settings.permissions.mac"),
       Self::card()
         .child(Self::permission(
           "camera",
-          "Camera",
-          "Your video in calls.",
+          tr!("settings.camera"),
+          tr!("settings.permissions.camera"),
           Some(camera),
           true,
           move |cx: &mut App| match camera {
@@ -1599,8 +1602,8 @@ impl SettingsView {
         ))
         .child(Self::permission(
           "microphone",
-          "Microphone",
-          "Your voice in calls.",
+          tr!("settings.microphone"),
+          tr!("settings.permissions.microphone"),
           Some(microphone),
           false,
           move |cx: &mut App| match microphone {
@@ -1610,8 +1613,8 @@ impl SettingsView {
         ))
         .child(Self::permission(
           "notifications",
-          "Notifications",
-          "Alerts for new messages.",
+          tr!("settings.notifications"),
+          tr!("settings.permissions.notifications"),
           notifications,
           false,
           move |cx| match notifications {
@@ -1802,18 +1805,15 @@ impl SettingsView {
   fn rewrite_model_row(&self, tool: RewriteTool) -> Div {
     let loading = self.rewrite_load.as_ref().is_some_and(|(loading, _)| *loading == tool);
     let (detail, tone): (SharedString, Tone) = match self.rewrite_listing(tool) {
-      _ if loading => ("Loading models...".into(), MUTED),
-      None => ("Loading models...".into(), MUTED),
+      _ if loading => (tr!("settings.models_loading").into(), MUTED),
+      None => (tr!("settings.models_loading").into(), MUTED),
       Some(Err(error)) => (error.clone().into(), RED),
-      Some(Ok(_)) => (
-        "The model the tool runs. Harness default leaves the choice to the tool.".into(),
-        MUTED,
-      ),
+      Some(Ok(_)) => (tr!("settings.model_detail").into(), MUTED),
     };
-    Self::tinted_row("Model", detail, tone, false).child(Self::select_field(
+    Self::tinted_row(tr!("settings.model"), detail, tone, false).child(Self::select_field(
       Select::new(&self.rewrite_model)
         .id("rewrite-model")
-        .search_placeholder("Search models")
+        .search_placeholder(tr!("settings.model_search"))
         .menu_width(px(320.)),
     ))
   }
@@ -1823,40 +1823,27 @@ impl SettingsView {
     let armed = self.reset_armed;
     Self::card()
       .child(
-        Self::row(
-          "Tool",
-          "The CLI on this computer that rewrites a draft in Chat and in Mail. Off hides the button.",
-          true,
-        )
-        .child(Self::rewrite_picker(settings.rewrite)),
+        Self::row(tr!("settings.tool"), tr!("settings.tool_detail"), true)
+          .child(Self::rewrite_picker(settings.rewrite)),
       )
       .when(settings.rewrite != RewriteTool::Off, |card| {
-        card.child(self.rewrite_model_row(settings.rewrite)).when(self.rewrite_has_efforts, |card| {
-          card.child(
-            Self::row("Effort", "How hard the model thinks. Harness default leaves it to the tool.", false)
-              .child(Self::select_field(Select::new(&self.rewrite_effort).id("rewrite-effort"))),
-          )
-        })
+        card
+          .child(self.rewrite_model_row(settings.rewrite))
+          .when(self.rewrite_has_efforts, |card| {
+            card.child(
+              Self::row(tr!("settings.effort"), tr!("settings.effort_detail"), false)
+                .child(Self::select_field(Select::new(&self.rewrite_effort).id("rewrite-effort"))),
+            )
+          })
       })
       .child(
-        Self::row(
-          "Always rewrite",
-          "Rewrite every Chat message or email before it sends, except one that is only links. Start one with ! to \
-           send it as written. Right-click the rewrite button to switch.",
-          false,
-        )
-        .child(
+        Self::row(tr!("settings.always"), tr!("settings.always_detail"), false).child(
           Self::toggle("rewrite-always", settings.rewrite_always)
             .on_click(|_, _, cx| Settings::update(cx, |settings| settings.rewrite_always.toggle())),
         ),
       )
       .child(
-        Self::row(
-          "Conversation context",
-          "Rewrite reads the latest messages of the conversation and writes in its language, unless the instructions or the draft ask for another.",
-          false,
-        )
-        .child(
+        Self::row(tr!("settings.context"), tr!("settings.context_detail"), false).child(
           Self::toggle("rewrite-context", settings.rewrite_context)
             .on_click(|_, _, cx| Settings::update(cx, |settings| settings.rewrite_context.toggle())),
         ),
@@ -1876,12 +1863,12 @@ impl SettingsView {
                   .flex_1()
                   .min_w_0()
                   .gap_1()
-                  .child(div().text_size(FONT_LG).child("Instructions"))
+                  .child(div().text_size(FONT_LG).child(tr!("settings.instructions")))
                   .child(
                     div()
                       .text_size(FONT_SM)
                       .text_color(rgb(MUTED))
-                      .child("Added to the rewrite prompt."),
+                      .child(tr!("settings.instructions_detail")),
                   ),
               )
               .when(customized, |header| {
@@ -1905,9 +1892,9 @@ impl SettingsView {
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.reset_instruction(window, cx)))
                     .child(if armed {
-                      "Click again to reset"
+                      tr!("settings.reset_again")
                     } else {
-                      "Reset to default"
+                      tr!("settings.reset")
                     }),
                 )
               }),
@@ -1930,53 +1917,44 @@ impl SettingsView {
       .child(Self::tools_group(
         &settings,
         Tools::Chat,
-        "Chat",
-        "Agents catch up on unread conversations and your recent activity, and find, read, and search conversations."
-          .into(),
-        Some((
-          "Let agents send messages",
-          "Adds a tool that posts as you. Without it agents only read.",
-        )),
+        tr!("common.chat"),
+        tr!("settings.agent.chat").into(),
+        Some((tr!("settings.agent.allow_chat"), tr!("settings.agent.allow_chat_detail"))),
       ))
       .child(Self::tools_group(
         &settings,
         Tools::Mail,
-        "Mail",
-        "Agents list, search, and read your mail and labels. They change nothing unless you let them below.".into(),
-        Some((
-          "Let agents send and change mail",
-          "Adds tools that send new emails, replies, and forwards from your address, save drafts, archive, mark read, \
-           star, and label. What they send is real email. Without it agents only read.",
-        )),
+        tr!("common.mail"),
+        tr!("settings.agent.mail").into(),
+        Some((tr!("settings.agent.allow_mail"), tr!("settings.agent.allow_mail_detail"))),
       ))
       .child(Self::tools_group(
         &settings,
         Tools::Calendar,
-        "Calendar",
-        "Agents list your calendars and read their events.".into(),
+        tr!("common.calendar"),
+        tr!("settings.agent.calendar").into(),
         Some((
-          "Let agents change events",
-          "Adds tools that create, change, and delete events and answer invitations. Without it agents only read.",
+          tr!("settings.agent.allow_calendar"),
+          tr!("settings.agent.allow_calendar_detail"),
         )),
       ))
       .child(Self::tools_group(
         &settings,
         Tools::Meet,
-        "Meet",
+        tr!("common.meet"),
         // Only macOS has a call window, and so a call to act in.
         if cfg!(target_os = "macos") {
-          "Agents list your events with a Meet link in the next 7 days, and read the call you are in: who is in \
-           it, who speaks, and its chat."
+          tr!("settings.agent.meet_call")
         } else {
-          "Agents list your events with a Meet link in the next 7 days."
+          tr!("settings.agent.meet")
         }
         .into(),
         Some((
-          "Let agents act in Meet",
+          tr!("settings.agent.allow_meet"),
           if cfg!(target_os = "macos") {
-            "Adds tools that make a new meeting and act in the call you are in. Without it agents only read."
+            tr!("settings.agent.allow_meet_call_detail")
           } else {
-            "Adds the tool that makes a new meeting. Without it agents only read."
+            tr!("settings.agent.allow_meet_detail")
           },
         )),
       ));
@@ -1988,23 +1966,24 @@ impl SettingsView {
       McpStatus::Running { address } => (
         GREEN,
         if address.ip().is_loopback() {
-          format!("Running at http://{address}/mcp, for this computer only.")
+          tr!("settings.server.running_local", address = address)
         } else {
-          format!("Running at http://{address}/mcp.")
+          tr!("settings.server.running", address = address)
         },
       ),
       McpStatus::Failed(error) => (
         RED,
-        format!(
-          "Could not listen on {}: {error}. Change the address or port below.",
-          SocketAddr::new(settings.mcp_address, settings.mcp_port)
+        tr!(
+          "settings.server.failed",
+          address = SocketAddr::new(settings.mcp_address, settings.mcp_port),
+          error = error
         ),
       ),
-      McpStatus::Off => (MUTED, "Starts once you are signed in.".to_string()),
+      McpStatus::Off => (MUTED, tr!("settings.server.off").to_string()),
     };
     let listen = SocketAddr::new(settings.mcp_address, settings.mcp_port);
     let listen = if settings.mcp_address.is_loopback() {
-      format!("{listen}. This computer only.")
+      tr!("settings.server.local", address = listen)
     } else {
       listen.to_string()
     };
@@ -2013,7 +1992,7 @@ impl SettingsView {
       Self::pill(
         id,
         if self.copied == Some(access) {
-          "Copied"
+          tr!("settings.copied")
         } else {
           label
         },
@@ -2021,45 +2000,44 @@ impl SettingsView {
       .on_click(cx.listener(move |this, _, _, cx| this.copy(access, cx)))
     };
     let status = Self::card()
-      .child(Self::row("Status", state, true).child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgb(color))))
       .child(
-        Self::row("Address", listen, false).child(Self::pill("change-listen", "Change").on_click(cx.listener(
-          |this, _, window, cx| {
-            this.open_listen(window, cx);
-          },
-        ))),
+        Self::row(tr!("settings.server.status"), state, true)
+          .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgb(color))),
       )
+      .child(Self::row(tr!("settings.server.address"), listen, false).child(
+        Self::pill("change-listen", tr!("settings.server.change")).on_click(cx.listener(|this, _, window, cx| {
+          this.open_listen(window, cx);
+        })),
+      ))
       .child(
         Self::row(
-          "Link",
-          format!("http://{reach}/mcp with the token inside, for an agent that only takes a URL."),
+          tr!("settings.server.link"),
+          tr!("settings.server.link_detail", address = reach),
           false,
         )
-        .child(copy(Access::Link, "copy-link", "Copy link", cx)),
+        .child(copy(Access::Link, "copy-link", tr!("settings.server.copy_link"), cx)),
       )
       .child(
-        Self::row(
-          "Add to an agent",
-          "The command or settings that add the server to an agent, for every project.",
-          false,
-        )
-        .child(Self::pill("add-agent", "Choose").on_click(cx.listener(|this, _, window, cx| {
-          this.open_agent(window, cx);
-        }))),
+        Self::row(tr!("settings.agent.add"), tr!("settings.agent.add_detail"), false).child(
+          Self::pill("add-agent", tr!("settings.agent.choose")).on_click(cx.listener(|this, _, window, cx| {
+            this.open_agent(window, cx);
+          })),
+        ),
       )
       .child(
-        Self::row(
-          "Token",
-          "The server takes it, for an agent that takes the address and an Authorization: Bearer header.",
-          false,
-        )
-        .child(copy(Access::Token, "copy-token", "Copy token", cx)),
+        Self::row(tr!("settings.server.token"), tr!("settings.server.token_detail"), false).child(copy(
+          Access::Token,
+          "copy-token",
+          tr!("settings.server.copy_token"),
+          cx,
+        )),
       )
       .child(
-        Self::row("New token", "Cuts off every agent that has the current one.", false)
-          .child(Self::pill("new-token", "Replace").on_click(|_, _, cx| settings::replace_mcp_token(cx))),
+        Self::row(tr!("settings.server.new_token"), tr!("settings.server.new_token_detail"), false).child(
+          Self::pill("new-token", tr!("settings.server.replace")).on_click(|_, _, cx| settings::replace_mcp_token(cx)),
+        ),
       );
-    out.child(Self::group("Server", status))
+    out.child(Self::group(tr!("settings.server"), status))
   }
 
   /// One group of the MCP server's tools: its switch with what agents get, and its write switch when it has one
@@ -2087,7 +2065,7 @@ impl SettingsView {
     let detail = if feature {
       detail
     } else {
-      format!("{detail} {}", feature_off(title))
+      feature_off(title, &detail)
     };
     let flip = move |settings: &mut Settings| match tools {
       Tools::Chat => settings.mcp_chat.toggle(),
@@ -2095,12 +2073,14 @@ impl SettingsView {
       Tools::Calendar => settings.mcp_calendar.toggle(),
       Tools::Meet => settings.mcp_meet.toggle(),
     };
-    let mut card = Self::card().child(Self::row(format!("{title} tools"), detail, true).child(Self::gated_toggle(
-      ("mcp-tools", tools.ix()),
-      on,
-      feature,
-      flip,
-    )));
+    let mut card = Self::card().child(
+      Self::row(tr!("settings.agent.tools", feature = title), detail, true).child(Self::gated_toggle(
+        ("mcp-tools", tools.ix()),
+        on,
+        feature,
+        flip,
+      )),
+    );
     if let Some((label, what)) = write {
       let allowed = match tools {
         Tools::Calendar => settings.mcp_calendar_write,
@@ -2157,9 +2137,9 @@ impl Render for SettingsView {
       let selected = section == self.section;
       sections = sections.child(
         h_flex()
-          .id(section.title())
+          .id(("settings-section", section as usize))
           .h(px(36.))
-          .px_3()
+          .px_2()
           .gap_2p5()
           .items_center()
           .rounded(RADIUS_MD)
@@ -2255,6 +2235,24 @@ impl Render for SettingsView {
   }
 }
 
+#[derive(Clone)]
+struct LanguageChoice {
+  tag: Option<&'static str>,
+  name: &'static str,
+}
+
+impl SelectItem for LanguageChoice {
+  type Value = Option<&'static str>;
+
+  fn title(&self) -> SharedString {
+    self.name.into()
+  }
+
+  fn value(&self) -> &Self::Value {
+    &self.tag
+  }
+}
+
 /// One theme in a theme select; its value is the index into [`THEMES`].
 #[derive(Clone)]
 struct ThemeChoice {
@@ -2332,7 +2330,7 @@ impl SelectItem for FontChoice {
     self
       .family
       .as_ref()
-      .map_or_else(|| "System".into(), |family| family.clone().into())
+      .map_or_else(|| tr!("common.system").into(), |family| family.clone().into())
   }
 
   fn value(&self) -> &Option<String> {
@@ -2358,7 +2356,10 @@ struct ModelChoice {
 
 impl ModelChoice {
   fn harness_default() -> Self {
-    Self { id: None, label: HARNESS_DEFAULT.into() }
+    Self {
+      id: None,
+      label: tr!("settings.harness_default").into(),
+    }
   }
 }
 
@@ -2374,7 +2375,7 @@ impl SelectItem for ModelChoice {
   }
 }
 
-/// One effort in Rewrite's Effort select, shown with its first letter upper-cased; `None` is Harness default.
+/// One effort in the select. The label is localized, the saved value is the CLI argument.
 #[derive(Clone)]
 struct EffortChoice {
   effort: Option<String>,
@@ -2383,14 +2384,18 @@ struct EffortChoice {
 
 impl EffortChoice {
   fn new(effort: Option<String>) -> Self {
-    let label = effort.as_deref().map_or_else(
-      || HARNESS_DEFAULT.into(),
-      |effort| {
-        let mut chars = effort.chars();
-        let first = chars.next().into_iter().flat_map(char::to_uppercase);
-        first.chain(chars).collect::<String>().into()
-      },
-    );
+    let label = match effort.as_deref() {
+      None => tr!("settings.harness_default").into(),
+      Some("off") => tr!("common.off").into(),
+      Some("none") => tr!("common.none").into(),
+      Some("minimal") => tr!("settings.effort.minimal").into(),
+      Some("low") => tr!("settings.effort.low").into(),
+      Some("medium") => tr!("settings.effort.medium").into(),
+      Some("high") => tr!("settings.effort.high").into(),
+      Some("xhigh") => tr!("settings.effort.xhigh").into(),
+      Some("max") => tr!("settings.effort.max").into(),
+      Some(other) => other.to_owned().into(),
+    };
     Self { effort, label }
   }
 }

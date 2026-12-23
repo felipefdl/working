@@ -355,6 +355,22 @@ fn set<T>(unit: AudioUnit, property: u32, scope: u32, bus: u32, value: &T) -> Re
   if status == 0 { Ok(()) } else { Err(status) }
 }
 
+/// The operation that failed, with its Core Audio status when available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioError {
+  Permission,
+  NoUnit,
+  CreateUnit(i32),
+  StartUnit(i32),
+  StartMic(i32),
+  ChooseMic(i32),
+  ChooseSpeaker(i32),
+  MicFormat(i32),
+  SpeakerFormat(i32),
+  Capture(i32),
+  Playback(i32),
+}
+
 /// A call's microphone and speaker, running until dropped.
 pub struct Audio {
   /// Boxed so that the callbacks' pointer to it stays good.
@@ -368,7 +384,7 @@ impl Audio {
     choice: &CallAudio,
     microphone: flume::Sender<Frame>,
     speaker: flume::Receiver<Frame>,
-  ) -> Result<Self, String> {
+  ) -> Result<Self, AudioError> {
     let description = AudioComponentDescription {
       componentType: kAudioUnitType_Output,
       componentSubType: kAudioUnitSubType_VoiceProcessingIO,
@@ -379,13 +395,13 @@ impl Audio {
     // SAFETY: a valid description; null starts the search at the first component.
     let component = unsafe { AudioComponentFindNext(null_mut(), NonNull::from(&description)) };
     if component.is_null() {
-      return Err("this Mac has no voice processing unit".into());
+      return Err(AudioError::NoUnit);
     }
     let mut unit: AudioUnit = null_mut();
     // SAFETY: a component found above and a place for the instance.
     let made = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
     if made != 0 || unit.is_null() {
-      return Err(format!("the voice processing unit could not be made ({made})"));
+      return Err(AudioError::CreateUnit(made));
     }
     let audio = Self {
       state: Box::new(State {
@@ -402,17 +418,17 @@ impl Audio {
     // SAFETY: a configured unit.
     let status = unsafe { AudioUnitInitialize(unit) };
     if status != 0 {
-      return Err(format!("voice processing did not start ({status})"));
+      return Err(AudioError::StartUnit(status));
     }
     // SAFETY: an initialized unit.
     let status = unsafe { AudioOutputUnitStart(unit) };
     if status != 0 {
-      return Err(format!("the microphone did not start ({status})"));
+      return Err(AudioError::StartMic(status));
     }
     Ok(audio)
   }
 
-  fn configure(&self, choice: &CallAudio) -> Result<(), String> {
+  fn configure(&self, choice: &CallAudio) -> Result<(), AudioError> {
     let unit = self.state.unit;
     let all = all();
     let device = |name: &Option<String>, input: bool| chosen(&all, name.as_deref(), input);
@@ -425,7 +441,7 @@ impl Audio {
         MICROPHONE,
         &id,
       )
-      .map_err(|status| format!("the microphone could not be chosen ({status})"))?;
+      .map_err(AudioError::ChooseMic)?;
     }
     if let Some(id) = device(&choice.speaker, false) {
       set(
@@ -435,7 +451,7 @@ impl Audio {
         SPEAKER,
         &id,
       )
-      .map_err(|status| format!("the speaker could not be chosen ({status})"))?;
+      .map_err(AudioError::ChooseSpeaker)?;
     }
     let format = AudioStreamBasicDescription {
       mSampleRate: 48_000.,
@@ -455,9 +471,9 @@ impl Audio {
       MICROPHONE,
       &format,
     )
-    .map_err(|status| format!("the microphone's format was refused ({status})"))?;
+    .map_err(AudioError::MicFormat)?;
     set(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, SPEAKER, &format)
-      .map_err(|status| format!("the speaker's format was refused ({status})"))?;
+      .map_err(AudioError::SpeakerFormat)?;
     let context = std::ptr::from_ref::<State>(&self.state).cast_mut().cast::<c_void>();
     let capture = AURenderCallbackStruct {
       inputProc: Some(capture),
@@ -470,7 +486,7 @@ impl Audio {
       MICROPHONE,
       &capture,
     )
-    .map_err(|status| format!("the microphone could not be heard ({status})"))?;
+    .map_err(AudioError::Capture)?;
     let playback = AURenderCallbackStruct {
       inputProc: Some(playback),
       inputProcRefCon: context,
@@ -482,7 +498,7 @@ impl Audio {
       SPEAKER,
       &playback,
     )
-    .map_err(|status| format!("the speaker could not be played ({status})"))?;
+    .map_err(AudioError::Playback)?;
     // The switches of the Audio panel. A unit that refuses one keeps its own way.
     let bypass = u32::from(!choice.voice_processing);
     let gain = u32::from(choice.auto_gain);

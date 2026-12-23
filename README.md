@@ -70,6 +70,7 @@ Pick the layout that fits how you work, switch any time in Settings, and keep Ca
 - **Notifications and presence.** System notifications for messages, new mail, and event reminders, an unread badge, do-not-disturb schedules, and a custom status.
 - **Rewrite a draft.** `Cmd+Shift+R` rewrites your message through the Claude Code, Codex, or Pi CLI you already have.
 - **28 themes and your own fonts.** One theme for light, one for dark.
+- **English and Brazilian Portuguese.** Working follows your system language. To choose another, open **Settings › Appearance › Language** and restart Working. Dates and Google requests follow that choice. Your system still sets the 12- or 24-hour clock.
 - **MCP server.** Optional and local, with a switch for each group of tools: see [MCP server](#mcp-server).
 - **Updates itself.**
 

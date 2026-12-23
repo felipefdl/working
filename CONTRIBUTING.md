@@ -6,6 +6,10 @@ Working is personal MIT open source maintained by Felipe Lima. Useful patches ar
 
 American English in code, commits, docs, comments, and PR text.
 
+To add a language, copy [en.yml](crates/core/locales/en.yml) beside it under a BCP 47 name such as `es.yml`. Set `language.name` to the language's own name. Translate the values, not the keys. Keep `%{name}` and other named variables intact. You can move them within the sentence. For counts, use the [plural forms](https://cldr.unicode.org/index/cldr-spec/plural-rules) your language needs, with `.other` as the fallback.
+
+Rebuild with `just demo`, choose the new language in **Settings › Appearance › Language**, then quit and run `just demo` again. Missing messages fall back to English.
+
 ## Toolchain
 
 The MSRV, format, and Clippy settings are in [docs/rust-quality.md](docs/rust-quality.md#toolchain-and-configuration).

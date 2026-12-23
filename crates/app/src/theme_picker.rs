@@ -53,7 +53,7 @@ fn ordered(query: &str, dark_first: bool) -> Vec<usize> {
 
 impl ThemePicker {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Select a color theme"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("settings.select_theme")));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
       if matches!(event, InputEvent::Change) {
         this.refresh(cx);
@@ -147,7 +147,11 @@ impl Render for ThemePicker {
             .text_size(FONT_XS)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
-            .child(if item.dark { "Dark" } else { "Light" }),
+            .child(if item.dark {
+              tr!("settings.dark")
+            } else {
+              tr!("settings.light")
+            }),
         );
       }
       let selected = row == self.selected;
@@ -167,7 +171,7 @@ impl Render for ThemePicker {
           .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
           .child(div().text_size(FONT_LG).text_color(rgb(TEXT)).child(item.name))
           .when(self.saved.contains(&ix), |row| {
-            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child("Current"))
+            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(tr!("settings.current")))
           }),
       );
     }
@@ -179,7 +183,7 @@ impl Render for ThemePicker {
           .flex()
           .items_center()
           .text_color(rgb(MUTED))
-          .child("No matches"),
+          .child(tr!("settings.no_matches")),
       );
     }
 

@@ -430,7 +430,8 @@ fn meeting_lines(events: &[CalendarEvent], limit: usize) -> String {
   let mut out = String::new();
   for event in meetings.iter().take(limit) {
     let link = event.meet_url.as_deref().unwrap_or_default();
-    let _ = writeln!(out, "- [{}] {}: {link}", stamp(event.start), event.title);
+    let title = super::calendar::title_text(&event.title);
+    let _ = writeln!(out, "- [{}] {title}: {link}", stamp(event.start));
   }
   if meetings.len() > limit {
     let _ = writeln!(out, "({} more: pass a larger limit.)", meetings.len() - limit);
@@ -527,6 +528,17 @@ mod tests {
       .filter_map(|tool| tool["name"].as_str().map(str::to_string))
       .collect();
     assert_eq!(names, super::TOOLS);
+  }
+
+  #[test]
+  fn upcoming_shows_a_placeholder_only_for_a_missing_title() {
+    let events = [
+      event("", 1_794_896_400_000_000, Some("https://meet.google.com/abc-defg-hij")),
+      event("Sem título", 1_794_900_000_000_000, Some("https://meet.google.com/xyz-uvwx-yz")),
+    ];
+    let text = meeting_lines(&events, 2);
+    assert!(text.contains("] (No title): https://meet.google.com/abc-defg-hij\n"));
+    assert!(text.contains("] Sem título: https://meet.google.com/xyz-uvwx-yz\n"));
   }
 
   #[test]

@@ -3,12 +3,13 @@
 //! GNOME and the desktops built on its settings keep the choice in `org.gnome.desktop.interface` `clock-format`
 //! (`'24h'` or `'12h'`), which `org.freedesktop.portal.Settings` hands out. The portal call runs on a thread of its
 //! own and is given up after [`PORTAL_WAIT`], so a missing or slow portal never holds the UI thread long and never
-//! runs inside GPUI. When the portal has no answer (no session bus, no portal, a desktop without that key), the
-//! locale decides: a few territories write 12-hour times, the rest 24-hour, and an unset, `C`, or `POSIX` locale
-//! 12-hour.
+//! runs inside GPUI. If the portal has no answer, honor the POSIX time locale before the app's formatting region.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use icu_locale::Locale;
+use icu_locale::subtags::Region;
 use zbus::{Connection, OwnedVariant, Variant};
 
 const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -20,14 +21,15 @@ const KEY: &str = "clock-format";
 /// How long the first caller waits for the portal before the locale decides.
 const PORTAL_WAIT: Duration = Duration::from_millis(250);
 
-/// Territories whose locales write the hour in 12-hour form.
-const TWELVE_HOUR_TERRITORIES: &[&str] = &[
-  "AU", "BD", "CA", "EG", "IN", "JO", "KR", "MY", "NZ", "PH", "PK", "SA", "TW", "US",
-];
+static TIME_LOCALE: LazyLock<Option<Locale>> = LazyLock::new(|| time_locale(|name| std::env::var(name).ok()));
+
+pub fn format_region() -> Option<Region> {
+  TIME_LOCALE.as_ref()?.id.region
+}
 
 /// Whether the desktop, else the locale, shows the hour in 24-hour form.
-pub fn is_24_hour() -> bool {
-  portal().unwrap_or_else(|| locale_is_24_hour(&locale()))
+pub fn is_24_hour() -> Option<bool> {
+  portal().or_else(|| TIME_LOCALE.as_ref().map(super::locale_is_24_hour))
 }
 
 /// The portal's `clock-format`, when it answers in time.
@@ -71,52 +73,62 @@ fn text<'a>(value: &'a Variant<'_>) -> Option<&'a str> {
   }
 }
 
-/// The locale that sets the time format: the first set of `LC_ALL`, `LC_TIME`, and `LANG`.
-fn locale() -> String {
+/// The first usable POSIX time locale, independent of the language of translated messages.
+fn time_locale(read: impl Fn(&str) -> Option<String>) -> Option<Locale> {
   ["LC_ALL", "LC_TIME", "LANG"]
     .into_iter()
-    .filter_map(|name| std::env::var(name).ok())
-    .find(|value| !value.is_empty())
-    .unwrap_or_default()
-}
-
-/// Whether a POSIX locale name (`language[_TERRITORY][.codeset][@modifier]`) writes the hour in 24-hour form. An
-/// unset, `C`, or `POSIX` locale reads as 12-hour, as does a locale of [`TWELVE_HOUR_TERRITORIES`]; any other locale
-/// reads as 24-hour.
-fn locale_is_24_hour(locale: &str) -> bool {
-  let name = locale.split(['.', '@']).next().unwrap_or_default();
-  if name.is_empty() || name == "C" || name == "POSIX" {
-    return false;
-  }
-  let territory = name.split_once('_').map_or("", |(_, territory)| territory);
-  !TWELVE_HOUR_TERRITORIES.contains(&territory)
+    .filter_map(read)
+    .find_map(|raw| gchat_core::language::parse_locale(&raw))
 }
 
 #[cfg(test)]
 mod tests {
-  use super::locale_is_24_hour;
+  use icu_locale::locale;
+
+  use super::time_locale;
+
+  fn locale_is_24_hour(raw: &str) -> Option<bool> {
+    time_locale(|_| Some(raw.into())).as_ref().map(crate::clock::locale_is_24_hour)
+  }
+
+  #[test]
+  fn time_locale_uses_posix_precedence_and_skips_unusable_values() {
+    let resolve = |all: &str, time: &str| {
+      time_locale(|name| match name {
+        "LC_ALL" => Some(all.into()),
+        "LC_TIME" => Some(time.into()),
+        "LANG" => Some("en_US.UTF-8".into()),
+        _ => None,
+      })
+    };
+    assert_eq!(resolve("de_DE.UTF-8", "en_GB"), Some(locale!("de-DE")));
+    assert_eq!(resolve("", "en_GB.UTF-8"), Some(locale!("en-GB")));
+    assert_eq!(resolve("C.UTF-8", "POSIX"), Some(locale!("en-US")));
+    assert_eq!(resolve("invalid!", ""), Some(locale!("en-US")));
+    assert_eq!(time_locale(|_| None), None);
+  }
 
   #[test]
   fn twelve_hour_territories() {
-    assert!(!locale_is_24_hour("en_US.UTF-8"));
-    assert!(!locale_is_24_hour("en_AU.UTF-8"));
-    assert!(!locale_is_24_hour("en_IN"));
-    assert!(!locale_is_24_hour("ko_KR.UTF-8"));
+    assert_eq!(locale_is_24_hour("en_US.UTF-8"), Some(false));
+    assert_eq!(locale_is_24_hour("en_AU.UTF-8"), Some(false));
+    assert_eq!(locale_is_24_hour("en_IN"), Some(false));
+    assert_eq!(locale_is_24_hour("ko_KR.UTF-8"), Some(false));
   }
 
   #[test]
   fn other_territories_are_24_hour() {
-    assert!(locale_is_24_hour("en_GB.UTF-8"));
-    assert!(locale_is_24_hour("pt_BR.UTF-8"));
-    assert!(locale_is_24_hour("de_DE.UTF-8@euro"));
-    assert!(locale_is_24_hour("fr_FR"));
+    assert_eq!(locale_is_24_hour("en_GB.UTF-8"), Some(true));
+    assert_eq!(locale_is_24_hour("pt_BR.UTF-8"), Some(true));
+    assert_eq!(locale_is_24_hour("de_DE.UTF-8@euro"), Some(true));
+    assert_eq!(locale_is_24_hour("fr_FR"), Some(true));
   }
 
   #[test]
-  fn unset_and_posix_are_12_hour() {
-    assert!(!locale_is_24_hour(""));
-    assert!(!locale_is_24_hour("C"));
-    assert!(!locale_is_24_hour("C.UTF-8"));
-    assert!(!locale_is_24_hour("POSIX"));
+  fn unset_and_posix_leave_the_choice_to_the_region() {
+    assert_eq!(locale_is_24_hour(""), None);
+    assert_eq!(locale_is_24_hour("C"), None);
+    assert_eq!(locale_is_24_hour("C.UTF-8"), None);
+    assert_eq!(locale_is_24_hour("POSIX"), None);
   }
 }

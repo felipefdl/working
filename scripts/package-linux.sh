@@ -59,6 +59,7 @@ Type=Application
 Name=Working
 GenericName=Chat
 Comment=Google Chat on your desktop
+Comment[pt_BR]=Google Chat no seu computador
 Exec=working
 Icon=working
 Terminal=false

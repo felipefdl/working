@@ -35,7 +35,7 @@ impl EventEmitter<SwitcherEvent> for Switcher {}
 
 impl Switcher {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a conversation"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("shell.switcher.jump")));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
       if matches!(event, InputEvent::Change) {
         this.refresh(cx);
@@ -141,7 +141,7 @@ impl Render for Switcher {
           .flex()
           .items_center()
           .text_color(rgb(MUTED))
-          .child("No matches"),
+          .child(tr!("shell.switcher.no_matches")),
       );
     }
 

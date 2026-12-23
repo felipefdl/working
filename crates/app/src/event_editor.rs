@@ -104,25 +104,23 @@ fn instant(time: civil::DateTime) -> Micros {
   gchat_core::local_instant(time).unwrap_or_else(|| day_start(time.date()))
 }
 
-const fn repeat_label(repeat: Repeat) -> &'static str {
+fn repeat_label(repeat: Repeat) -> &'static str {
   match repeat {
-    Repeat::Never => "Does not repeat",
-    Repeat::Daily => "Daily",
-    Repeat::Weekly => "Weekly",
-    Repeat::Monthly => "Monthly",
-    Repeat::Yearly => "Yearly",
-    Repeat::Weekdays => "Every weekday",
+    Repeat::Never => tr!("calendar.repeat.never"),
+    Repeat::Daily => tr!("calendar.repeat.daily"),
+    Repeat::Weekly => tr!("calendar.repeat.weekly"),
+    Repeat::Monthly => tr!("calendar.repeat.monthly"),
+    Repeat::Yearly => tr!("calendar.repeat.yearly"),
+    Repeat::Weekdays => tr!("calendar.repeat.weekdays"),
   }
 }
 
 fn reminder_label(reminder: Reminder) -> String {
   match reminder {
-    Reminder::Default => "Default notification".into(),
-    Reminder::None => "No notification".into(),
-    Reminder::Minutes(0) => "At the start".into(),
-    Reminder::Minutes(60) => "1 hour before".into(),
-    Reminder::Minutes(1440) => "1 day before".into(),
-    Reminder::Minutes(minutes) => format!("{minutes} minutes before"),
+    Reminder::Default => tr!("calendar.notification_default").into(),
+    Reminder::None => tr!("calendar.notification_none").into(),
+    Reminder::Minutes(0) => tr!("calendar.at_start").into(),
+    Reminder::Minutes(minutes) => crate::calendar_layout::reminder_time(minutes),
   }
 }
 
@@ -210,17 +208,33 @@ impl EventEditor {
       }
       state
     };
-    let title = text("Add a title", held.map_or("", |event| event.title.as_str()), window, cx);
-    let location = text("Add a location", held.map_or("", |event| event.location.as_str()), window, cx);
-    let guest_input = text("Add guests by name or email", "", window, cx);
-    let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).placeholder("Add a description"));
+    let title = text(
+      tr!("calendar.add_title"),
+      held.map_or("", |event| event.title.as_str()),
+      window,
+      cx,
+    );
+    let location = text(
+      tr!("calendar.add_location"),
+      held.map_or("", |event| event.location.as_str()),
+      window,
+      cx,
+    );
+    let guest_input = text(tr!("calendar.add_guests"), "", window, cx);
+    let description = cx.new(|cx| {
+      TextareaState::new(window, cx)
+        .auto_grow(2, 6)
+        .placeholder(tr!("calendar.add_description"))
+    });
     if let Some(event) = held.filter(|event| !event.description.is_empty()) {
       let value = event.description.clone();
       description.update(cx, |state, cx| state.set_value(value, window, cx));
     }
     let date = |date: Date, window: &mut Window, cx: &mut Context<Self>| {
       cx.new(|cx| {
-        let mut state = DatePickerState::new(window, cx).date_format("%a, %b %-d, %Y");
+        let mut state = DatePickerState::new(window, cx)
+          .date_formatter(crate::dates::picker_date)
+          .first_day_of_week(crate::dates::first_weekday());
         state.set_date(date, window, cx);
         state
       })
@@ -379,9 +393,9 @@ impl EventEditor {
   /// Why the event cannot be saved as it stands.
   fn problem(&self) -> Option<&'static str> {
     if self.all_day {
-      return (self.end.date() < self.start.date()).then_some("The last day is before the first.");
+      return (self.end.date() < self.start.date()).then_some(tr!("calendar.invalid_days"));
     }
-    (self.end <= self.start).then_some("The end has to be after the start.")
+    (self.end <= self.start).then_some(tr!("calendar.invalid_times"))
   }
 
   fn save(&mut self, cx: &mut Context<Self>) {
@@ -628,7 +642,7 @@ impl EventEditor {
     let current = writable.iter().position(|calendar| calendar.id == self.calendar_id);
     let name = current
       .and_then(|index| writable.get(index))
-      .map_or_else(|| "Calendar".to_string(), |calendar| calendar.name.clone());
+      .map_or_else(|| tr!("common.calendar").to_string(), |calendar| calendar.name.clone());
     let editor = cx.entity();
     let choices: Vec<(SharedString, String)> = writable
       .iter()
@@ -659,10 +673,29 @@ impl EventEditor {
       .iter()
       .find(|calendar| calendar.id == self.calendar_id)
       .map(|calendar| calendar.color);
-    let named = EVENT_COLORS.iter().find(|(id, _, _)| Some(*id) == self.color_id);
-    let (label, shown) = named.map_or(("Calendar color", calendar_color), |(_, name, color)| (*name, Some(*color)));
-    let mut choices: Vec<(SharedString, Option<u8>)> = vec![("Calendar color".into(), None)];
-    choices.extend(EVENT_COLORS.iter().map(|(id, name, _)| ((*name).into(), Some(*id))));
+    // In Google Calendar color ID order. The core names are also MCP input and stay untranslated.
+    let labels: [&str; EVENT_COLORS.len()] = [
+      tr!("calendar.color.lavender"),
+      tr!("calendar.color.sage"),
+      tr!("calendar.color.grape"),
+      tr!("calendar.color.flamingo"),
+      tr!("calendar.color.banana"),
+      tr!("calendar.color.tangerine"),
+      tr!("calendar.color.peacock"),
+      tr!("calendar.color.graphite"),
+      tr!("calendar.color.blueberry"),
+      tr!("calendar.color.basil"),
+      tr!("calendar.color.tomato"),
+    ];
+    let (mut label, mut shown) = (tr!("calendar.color.calendar"), calendar_color);
+    let mut choices = Vec::with_capacity(EVENT_COLORS.len() + 1);
+    choices.push((label.into(), None));
+    for ((id, _, color), name) in EVENT_COLORS.iter().zip(labels) {
+      if Some(*id) == self.color_id {
+        (label, shown) = (name, Some(*color));
+      }
+      choices.push((name.into(), Some(*id)));
+    }
     h_flex()
       .id("event-color")
       .h(px(34.))
@@ -710,8 +743,9 @@ impl EventEditor {
   }
 
   fn busy_picker(&self, cx: &Context<Self>) -> Stateful<Div> {
-    let choices = vec![("Busy".into(), true), ("Free".into(), false)];
-    picker("event-busy", if self.busy { "Busy" } else { "Free" }).on_mouse_down(
+    let (busy, free) = (tr!("calendar.busy"), tr!("calendar.free"));
+    let choices = vec![(busy.into(), true), (free.into(), false)];
+    picker("event-busy", if self.busy { busy } else { free }).on_mouse_down(
       MouseButton::Left,
       Self::choose(choices, self.busy, |this, busy| this.busy = busy, cx),
     )
@@ -719,9 +753,9 @@ impl EventEditor {
 
   fn visibility_picker(&self, cx: &Context<Self>) -> Stateful<Div> {
     let label = |visibility: Visibility| match visibility {
-      Visibility::Default => "Default visibility",
-      Visibility::Public => "Public",
-      Visibility::Private => "Private",
+      Visibility::Default => tr!("calendar.visibility_default"),
+      Visibility::Public => tr!("calendar.public"),
+      Visibility::Private => tr!("calendar.private"),
     };
     let choices = [Visibility::Default, Visibility::Public, Visibility::Private]
       .into_iter()
@@ -756,14 +790,14 @@ impl EventEditor {
     h_flex()
       .pl(px(29.))
       .gap_1()
-      .child(chip("kind-event", "Event", EventKind::Event))
-      .child(chip("kind-away", "Out of office", EventKind::OutOfOffice))
-      .child(chip("kind-focus", "Focus time", EventKind::FocusTime))
+      .child(chip("kind-event", tr!("calendar.event"), EventKind::Event))
+      .child(chip("kind-away", tr!("calendar.out_of_office"), EventKind::OutOfOffice))
+      .child(chip("kind-focus", tr!("calendar.focus_time"), EventKind::FocusTime))
   }
 
   fn when_row(&self, cx: &Context<Self>) -> Div {
     let dash = || div().text_color(rgb(MUTED)).child("–");
-    let date = |state: &Entity<DatePickerState>| div().w(px(164.)).child(DatePicker::new(state));
+    let date = |state: &Entity<DatePickerState>| div().w(px(208.)).child(DatePicker::new(state));
     let times = if self.all_day {
       h_flex()
         .gap_2()
@@ -799,7 +833,7 @@ impl EventEditor {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.set_all_day(!all_day, window, cx)))
             .child(switch(all_day, 16.))
-            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("All day")),
+            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(tr!("common.all_day"))),
         )
       })
       .when(can_repeat, |options| options.child(self.repeat_picker(cx)));
@@ -834,12 +868,7 @@ impl EventEditor {
           cx.notify();
         }))
         .child(switch(on, 16.))
-        .child(
-          div()
-            .text_size(FONT_MD)
-            .text_color(rgb(TEXT))
-            .child("Add Google Meet video conferencing"),
-        )
+        .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(tr!("calendar.add_meet")))
         .into_any_element()
     };
     row(Icon::Video).child(content)
@@ -847,7 +876,11 @@ impl EventEditor {
 
   fn footer(&self, cx: &Context<Self>) -> Div {
     let notify = self.notify;
-    let label = if self.saving { "Saving…" } else { "Save" };
+    let label = if self.saving {
+      tr!("calendar.saving")
+    } else {
+      tr!("common.save")
+    };
     h_flex()
       .h(px(56.))
       .px_4()
@@ -873,16 +906,19 @@ impl EventEditor {
             .pr_2()
             .items_center()
             .cursor_pointer()
-            .tooltip(hint("Send the guests an email about this"))
+            .tooltip(hint(tr!("calendar.notify_hint")))
             .on_click(cx.listener(move |this, _, _, cx| {
               this.notify = !notify;
               cx.notify();
             }))
             .child(switch(notify, 16.))
-            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("Email guests")),
+            .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(tr!("calendar.notify"))),
         )
       })
-      .child(plain_button("event-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))))
+      .child(
+        plain_button("event-cancel", tr!("common.cancel"))
+          .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+      )
       .child(
         primary_button("event-save", label, !self.saving)
           .when(!self.saving, |save| save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
@@ -894,10 +930,10 @@ impl Render for EventEditor {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let calendars = self.store.read(cx).calendar.calendars.clone();
     let heading = match &self.editing {
-      None => "New event",
-      Some((_, EditScope::All)) => "Edit all events",
-      Some((event, _)) if event.series.is_some() => "Edit this event",
-      Some(_) => "Edit event",
+      None => tr!("calendar.new_event"),
+      Some((_, EditScope::All)) => tr!("calendar.edit_all"),
+      Some((event, _)) if event.series.is_some() => tr!("calendar.edit_this"),
+      Some(_) => tr!("calendar.edit"),
     };
     let plain = self.plain();
     let fields = v_flex()

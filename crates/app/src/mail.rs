@@ -23,8 +23,8 @@ use crate::images::Images;
 use crate::mail_body::{Bodies, PageEvent, other_background, serve_image};
 use crate::mail_compose::{ComposeDraft, ComposeForm};
 use crate::mail_logic::{
-  LIST_WIDTH, attachment, empty_text, expanded, mailbox_label, mailboxes, one_line, person, recipients_line,
-  senders_line, size_text, splits, step,
+  LIST_WIDTH, attachment, display_subject, empty_text, expanded, mailbox_label, mailboxes, one_line, person,
+  recipients_line, senders_line, size_text, splits, step,
 };
 use crate::mail_write::{Archived, Draft, ReplyBox};
 use crate::settings::Settings;
@@ -106,8 +106,8 @@ pub struct MailView {
 
 impl MailView {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
-    let label_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter labels"));
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("mail.search")));
+    let label_filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("mail.filter_labels")));
     let subs = vec![
       cx.observe_in(&store, window, |this, _, window, cx| this.sync(window, cx)),
       cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| {
@@ -457,7 +457,7 @@ impl MailView {
       && !reader_failed
     {
       let retry = pill("mail-retry")
-        .child("Retry")
+        .child(tr!("common.retry"))
         .text_color(rgb(ACCENT))
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
       return Some(
@@ -470,7 +470,9 @@ impl MailView {
       );
     }
     match (&self.mailbox, list) {
-      (Mailbox::Search(_), Some(list)) if list.loaded && list.loading => Some(line("Searching…".into(), MUTED)),
+      (Mailbox::Search(_), Some(list)) if list.loaded && list.loading => {
+        Some(line(tr!("mail.searching").into(), MUTED))
+      },
       _ => None,
     }
   }
@@ -497,11 +499,11 @@ impl MailView {
     if !loaded {
       return match list.and_then(|list| list.failed.clone()) {
         Some(error) => failure(error, "mail-list-retry", cx.listener(|this, _, _, cx| this.reload(cx))),
-        None => note("Loading…"),
+        None => note(tr!("common.loading")),
       };
     }
     let Some(list) = list else {
-      return note("Loading…");
+      return note(tr!("common.loading"));
     };
     if list.threads.is_empty() {
       return note(empty_text(&self.mailbox));
@@ -573,7 +575,10 @@ impl MailView {
             line(senders_line(&thread.senders, thread.messages, self.my_email(cx)), FONT_LG, TEXT)
               .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)),
           )
-          .child(line(thread.subject.clone(), FONT_MD, TEXT).when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)))
+          .child(
+            line(display_subject(&thread.subject).to_owned(), FONT_MD, TEXT)
+              .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD)),
+          )
           .child(line(thread.snippet.clone(), FONT_SM, MUTED)),
       )
       .child(
@@ -604,9 +609,9 @@ impl MailView {
   /// The row after the last thread while Gmail has older ones: a click asks for the next page.
   fn more_row(&self, loading: bool, cx: &Context<Self>) -> AnyElement {
     let label = if loading {
-      "Loading…"
+      tr!("common.loading")
     } else {
-      "Load older mail"
+      tr!("mail.load_older")
     };
     let line = h_flex()
       .id("mail-more")
@@ -634,7 +639,7 @@ impl MailView {
     let store = self.store.read(cx);
     let mail = &store.mail;
     let thread = mail.open.as_deref().and_then(|id| find_thread(mail, &self.mailbox, id));
-    let subject = thread.map_or_else(String::new, |thread| thread.subject.clone());
+    let subject = thread.map_or_else(String::new, |thread| display_subject(&thread.subject).to_owned());
     let back = narrow.then(|| {
       div()
         .id("mail-back")
@@ -675,7 +680,7 @@ impl MailView {
           "mail-thread-retry",
           cx.listener(|this, _, _, cx| this.reopen(cx)),
         ),
-        _ => note("Loading…"),
+        _ => note(tr!("common.loading")),
       },
     };
     v_flex()
@@ -762,11 +767,11 @@ impl MailView {
     let flipped = cx.global::<Settings>().mail_other_background;
     let contrast = (!message.html.trim().is_empty()).then(|| {
       let tip = if flipped {
-        "Show every email on the theme's background"
+        tr!("mail.background_theme")
       } else if crate::theme::is_light() {
-        "Show every email on a dark background"
+        tr!("mail.background_dark")
       } else {
-        "Show every email on a light background"
+        tr!("mail.background_light")
       };
       div()
         .id(("mail-contrast", ix))
@@ -921,7 +926,7 @@ fn find_thread<'a>(mail: &'a MailData, mailbox: &Mailbox, id: &str) -> Option<&'
 /// When an email arrived, in full: `Today, 1:50 PM`, `Tuesday, Nov 3, 9:05 AM`.
 fn full_time(time: gchat_core::Micros) -> String {
   let clock = util::clock_text(&util::local(time), crate::clock::is_24_hour());
-  format!("{}, {clock}", util::date_label(time))
+  tr!("mail.timestamp", date = util::date_label(time), time = clock)
 }
 
 /// Audio plays in place. Other files open in the viewer.
@@ -994,7 +999,7 @@ fn failure(
     .gap_3()
     .px_6()
     .child(div().text_center().text_color(rgb(MUTED)).child(error))
-    .child(pill(id).child("Retry").text_color(rgb(ACCENT)).on_click(retry))
+    .child(pill(id).child(tr!("common.retry")).text_color(rgb(ACCENT)).on_click(retry))
     .into_any_element()
 }
 
@@ -1013,7 +1018,7 @@ impl Render for MailView {
       } else if narrow {
         self.list_column(cx)
       } else {
-        note("Pick a thread to read it.")
+        note(tr!("mail.pick_thread"))
       }
     };
     let body = if split {

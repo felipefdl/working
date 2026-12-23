@@ -25,7 +25,7 @@ pub trait Choice: Copy + PartialEq + 'static {
 
 impl Choice for Layout {
   const ALL: &'static [Self] = &Self::ALL;
-  const PLACEHOLDER: &'static str = "Select a layout";
+  const PLACEHOLDER: &'static str = "settings.select_layout";
 
   fn label(self) -> &'static str {
     Self::label(self)
@@ -42,12 +42,12 @@ impl Choice for Layout {
 
 impl Choice for MessageStyle {
   const ALL: &'static [Self] = &[Self::Comfortable, Self::Compact, Self::Irc];
-  const PLACEHOLDER: &'static str = "Select a message style";
+  const PLACEHOLDER: &'static str = "settings.select_style";
 
   fn label(self) -> &'static str {
     match self {
-      Self::Comfortable => "Comfortable",
-      Self::Compact => "Compact",
+      Self::Comfortable => tr!("settings.comfortable"),
+      Self::Compact => tr!("settings.compact"),
       Self::Irc => "IRC",
     }
   }
@@ -94,7 +94,7 @@ fn matching<T: Choice>(query: &str) -> Vec<T> {
 
 impl<T: Choice> ChoicePicker<T> {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(T::PLACEHOLDER));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!(T::PLACEHOLDER)));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
       if matches!(event, InputEvent::Change) {
         this.refresh(cx);
@@ -167,7 +167,7 @@ impl<T: Choice> Render for ChoicePicker<T> {
           .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
           .child(div().text_size(FONT_LG).text_color(rgb(TEXT)).child(value.label()))
           .when(value == self.saved, |row| {
-            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child("Current"))
+            row.child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(tr!("settings.current")))
           }),
       );
     }
@@ -179,7 +179,7 @@ impl<T: Choice> Render for ChoicePicker<T> {
           .flex()
           .items_center()
           .text_color(rgb(MUTED))
-          .child("No matches"),
+          .child(tr!("settings.no_matches")),
       );
     }
 

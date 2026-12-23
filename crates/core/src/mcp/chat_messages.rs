@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::chat::{Reads, SENDING_OFF, directory, find_message, label, mentions, offline, resolve};
+use super::chat::{Reads, SENDING_OFF, button_label, directory, find_message, label, mentions, offline, resolve};
 use super::shared::{loose_flag, loose_switch, loose_text, parse, read_only, writes};
 use crate::engine::{Carried, Engine};
 use crate::model::{CardAction, Group, Message, Reaction, User, is_unicode_emoji};
@@ -452,22 +452,25 @@ fn card_button<'a>(message: &'a Message, button: &str) -> Result<(&'a str, &'a C
     .collect();
   let named: Vec<_> = buttons
     .iter()
-    .filter(|(_, button)| button.label.trim().eq_ignore_ascii_case(wanted))
+    .filter(|(_, button)| button_label(button).trim().eq_ignore_ascii_case(wanted))
     .collect();
   match named.as_slice() {
     [(card, button)] => match (&button.action, &button.url) {
       (Some(action), _) => Ok((card, action)),
       (None, Some(url)) => Err(format!(
         "Nothing was changed: \"{}\" only opens a link, {url}. Open it in a browser instead.",
-        button.label
+        button_label(button)
       )),
-      (None, None) => Err(format!("Nothing was changed: \"{}\" does nothing when pressed.", button.label)),
+      (None, None) => Err(format!(
+        "Nothing was changed: \"{}\" does nothing when pressed.",
+        button_label(button)
+      )),
     },
     [] => {
       let pressable: Vec<String> = buttons
         .iter()
         .filter(|(_, button)| button.action.is_some())
-        .map(|(_, button)| format!("[{}]", button.label))
+        .map(|(_, button)| format!("[{}]", button_label(button)))
         .collect();
       let offer = if pressable.is_empty() {
         "Its card has no button that calls the app back.".to_string()
@@ -769,6 +772,7 @@ mod tests {
       id: GroupId::Space(id.into()),
       kind: GroupKind::Space,
       name: name.into(),
+      name_source: crate::model::GroupName::Named,
       avatar_url: None,
       emoji: None,
       member_ids: Vec::new(),
@@ -801,6 +805,7 @@ mod tests {
       sender_name: "Jordan Park".into(),
       sender_avatar: None,
       text: "Ship it?".into(),
+      notice: None,
       spans: Vec::new(),
       time: 1,
       update_time: 0,

@@ -277,7 +277,7 @@ impl Menu {
         Item::All => (
           avatar(images, cx, None, None, "all", 28.),
           "all".to_string(),
-          "Notify everyone in this space".to_string(),
+          tr!("conversation.notify_all").to_string(),
         ),
         Item::Command(command) => (
           avatar(images, cx, command.bot_avatar.as_deref(), None, &command.bot_name, 28.),

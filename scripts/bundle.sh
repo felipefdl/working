@@ -19,6 +19,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/Working"
 cp crates/app/assets/Info.plist "$app/Contents/Info.plist"
+cp -R crates/app/assets/*.lproj "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" \
   "$app/Contents/Info.plist"
 # Notification sounds the settings offer: a notification can only play a sound that sits in the app.

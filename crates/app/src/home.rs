@@ -104,36 +104,36 @@ fn heading(store: &Store) -> String {
   let name = |group: Option<&GroupId>| group.and_then(|group| store.group(group)).map(|conv| conv.g.name.as_str());
   match (&store.search, name(store.search_scope.as_ref())) {
     (Some(search), _) => search_title(&search.query, name(search.group.as_ref()), search.hits.is_some()),
-    (None, Some(name)) => format!("Search in {name}"),
-    (None, None) if !store.query.is_empty() => "Conversations (Enter searches messages)".into(),
-    (None, None) => "Home".into(),
+    (None, Some(name)) => tr!("shell.search.in_chat", name = name),
+    (None, None) if !store.query.is_empty() => tr!("shell.search.conversations").into(),
+    (None, None) => tr!("common.home").into(),
   }
 }
 
 /// The title of a message search, under way or `done`: for what, and the conversation it looked in, if only one.
 fn search_title(query: &str, place: Option<&str>, done: bool) -> String {
-  let place = place.map_or_default(|name| format!(" in {name}"));
-  if done {
-    format!("Results for \"{query}\"{place}")
-  } else {
-    format!("Searching messages for \"{query}\"{place}…")
+  match (done, place) {
+    (true, None) => tr!("shell.search.results", query = query),
+    (true, Some(name)) => tr!("shell.search.results_in", query = query, name = name),
+    (false, None) => tr!("shell.search.pending", query = query),
+    (false, Some(name)) => tr!("shell.search.pending_in", query = query, name = name),
   }
 }
 
 /// What Home says when it has no rows.
 fn empty_text(store: &Store) -> &'static str {
   if store.search.as_ref().is_some_and(|search| search.hits.is_none()) {
-    "Searching…"
+    tr!("shell.search.searching")
   } else if store.search.is_some() {
-    "No results"
+    tr!("shell.search.no_results")
   } else if store.search_scope.is_some() {
-    "Press Enter to search this conversation's messages."
+    tr!("shell.search.in_chat_hint")
   } else if !store.query.is_empty() {
-    "No conversations match. Press Enter to search messages."
+    tr!("shell.search.no_conversations")
   } else if store.unread_only {
-    "No unread conversations"
+    tr!("shell.list.no_unread")
   } else {
-    "No conversations yet"
+    tr!("shell.list.none_yet")
   }
 }
 
@@ -224,7 +224,7 @@ pub fn unread_toggle(on: bool) -> Stateful<Div> {
     .gap_2()
     .items_center()
     .cursor_pointer()
-    .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("Unread"))
+    .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(tr!("common.unread")))
     .child(switch(on, 18.))
 }
 
@@ -256,13 +256,18 @@ fn select_conversation(typing: bool) -> Div {
     .justify_center()
     .gap_4()
     .child(icon(Icon::Thread, 40., MUTED).opacity(0.5))
-    .child(div().text_size(FONT_TITLE).text_color(rgb(TEXT)).child("Select a conversation"))
+    .child(
+      div()
+        .text_size(FONT_TITLE)
+        .text_color(rgb(TEXT))
+        .child(tr!("shell.list.select_conversation")),
+    )
     .child(
       v_flex()
         .gap_2()
-        .when(typing, |hints| hints.child(hint("enter", "Search messages")))
-        .child(hint("secondary-n", "New chat"))
-        .child(hint(crate::keys::NEXT_CONVERSATION, "Next conversation")),
+        .when(typing, |hints| hints.child(hint("enter", tr!("shell.search.messages"))))
+        .child(hint("secondary-n", tr!("shell.list.new_chat")))
+        .child(hint(crate::keys::NEXT_CONVERSATION, tr!("shell.list.next_conversation"))),
     )
 }
 
@@ -334,7 +339,7 @@ pub fn conv_row(
       .min_w_0()
       .gap_1()
       .text_size(FONT_MD)
-      .child(div().flex_shrink_0().text_color(rgb(RED)).child("Draft:"))
+      .child(div().flex_shrink_0().text_color(rgb(RED)).child(tr!("shell.list.draft")))
       .child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(emoji_font::text(line))),
     None => div()
       .truncate()

@@ -7,7 +7,7 @@ use gchat_core::fuzzy::Fuzzy;
 use gchat_core::{
   AttachmentKind, Calendar, CalendarEvent, Command, Connection, Core, Event, Group, GroupId, GroupInfo, GroupKind,
   MailCompose, MailLabel, MailMessage, MailReply, MailSignature, MailThread, Mailbox, Message, Micros, Notify,
-  Placement, ReadReceipt, SearchHit, SectionId, Shortcut, SidebarSection, Snippet, User,
+  Placement, ReadReceipt, SearchHit, SectionId, Shortcut, SidebarSection, SignOutReason, Snippet, User,
 };
 use gpui_kit::*;
 
@@ -58,12 +58,13 @@ impl std::hash::Hash for Section {
 impl Section {
   pub fn title(&self) -> &str {
     match self {
-      Self::Shortcuts => "Shortcuts",
+      Self::Shortcuts => tr!("engine.shortcuts"),
+      Self::Custom { name, .. } if name.is_empty() => tr!("engine.section"),
       Self::Custom { name, .. } => name,
-      Self::Dms => "Direct messages",
-      Self::Apps => "Apps",
-      Self::Spaces => "Spaces",
-      Self::Meetings => "Meetings",
+      Self::Dms => tr!("engine.direct_messages"),
+      Self::Apps => tr!("engine.apps"),
+      Self::Spaces => tr!("common.spaces"),
+      Self::Meetings => tr!("engine.meetings"),
     }
   }
 
@@ -108,7 +109,7 @@ impl Section {
   }
 }
 
-/// A group with what its rows draw worked out once: the lowercase name for filtering, the sidebar section, the name,
+/// A group with what its rows draw worked out once: the lowercase name for sorting, the sidebar section, the name,
 /// and the preview line.
 pub struct Conv {
   pub g: Group,
@@ -211,12 +212,12 @@ impl Kind {
     }
   }
 
-  pub const fn title(self) -> &'static str {
+  pub fn title(self) -> &'static str {
     match self {
-      Self::People => "People",
-      Self::Groups => "Groups",
-      Self::Spaces => "Spaces",
-      Self::Apps => "Apps",
+      Self::People => tr!("engine.people"),
+      Self::Groups => tr!("engine.groups"),
+      Self::Spaces => tr!("common.spaces"),
+      Self::Apps => tr!("engine.apps"),
     }
   }
 
@@ -643,7 +644,7 @@ pub struct Store {
   pub images: Images,
   pub me: Option<User>,
   pub connection: Connection,
-  pub signed_out: Option<String>,
+  pub signed_out: Option<SignOutReason>,
   groups: HashMap<GroupId, Arc<Conv>>,
   /// Every conversation by `sort_time` descending, hidden and blocked ones included: what a search looks through, so
   /// they can be found again.
@@ -756,7 +757,7 @@ impl Store {
       images,
       me: None,
       connection: Connection::Connecting,
-      signed_out: (!gchat_core::has_session()).then(|| "Sign in to start.".into()),
+      signed_out: (!gchat_core::has_session()).then_some(SignOutReason::FirstSignIn),
       groups: HashMap::new(),
       every: Vec::new(),
       all: Vec::new(),
@@ -1395,7 +1396,8 @@ impl Store {
     let sender = thread.senders.last().map_or("Gmail", crate::mail_logic::person);
     let key = format!("{MAIL_KEY}{}", thread.id);
     let sound = settings.sound.resolved();
-    crate::notify::post(&key, &key, sender, Some(&thread.subject), &thread.snippet, sound);
+    let subject = crate::mail_logic::display_subject(&thread.subject);
+    crate::notify::post(&key, &key, sender, Some(subject), &thread.snippet, sound);
   }
 
   /// An event's reminder came: a notification with its title, when it starts, its time, and where, unless reminders
@@ -1406,19 +1408,23 @@ impl Store {
     }
     let key = format!("{EVENT_KEY}{}/{}", event.calendar_id, event.id);
     let when = if event.all_day {
-      "All day".to_string()
+      tr!("common.all_day").to_string()
     } else {
       crate::calendar_layout::clock_range(event.start, event.end)
     };
-    let place = if event.location.trim().is_empty() {
-      event.meet_url.as_ref().map(|_| "Google Meet".to_string())
-    } else {
-      Some(event.location.trim().to_string())
+    let place = match event.location.trim() {
+      "" => event.meet_url.as_ref().map(|_| "Google Meet"),
+      location => Some(location),
     };
-    let body = place.map_or_else(|| when.clone(), |place| format!("{when}, {place}"));
+    let body = if let Some(place) = place {
+      tr!("engine.when_and_where", when = when, place = place)
+    } else {
+      when
+    };
     let lead = crate::calendar_layout::starts_in(minutes);
     let sound = cx.global::<Settings>().sound.resolved();
-    crate::notify::post(&key, &key, &event.title, Some(&lead), &body, sound);
+    let title = crate::calendar_layout::event_title(&event.title);
+    crate::notify::post(&key, &key, title, Some(&lead), &body, sound);
     self.calendar.reminded.retain(|(held, _)| *held != key);
     self.calendar.reminded.push((key, event));
     if self.calendar.reminded.len() > REMINDED_LIMIT {
@@ -1549,7 +1555,12 @@ impl Store {
 
   fn rebuild(&mut self) {
     let mut every: Vec<Arc<Conv>> = self.groups.values().cloned().collect();
-    every.sort_by(|a, b| b.g.sort_time.cmp(&a.g.sort_time).then_with(|| a.g.name.cmp(&b.g.name)));
+    every.sort_by(|a, b| {
+      b.g
+        .sort_time
+        .cmp(&a.g.sort_time)
+        .then_with(|| a.g.sort_name().cmp(b.g.sort_name()))
+    });
     self.all = every.iter().filter(|conv| listed(&conv.g)).cloned().collect();
     self.every = every;
     // A conversation that is gone (left, or deleted) is no place to search.
@@ -1596,11 +1607,11 @@ impl Store {
       .collect();
     if query.is_empty() {
       if self.list_sort == Sort::Alphabetical {
-        shown.sort_by(|a, b| name_key(a).cmp(name_key(b)));
+        shown.sort_by(|a, b| a.lower.cmp(&b.lower));
       }
     } else {
       shown = Fuzzy::new(query)
-        .rank(shown, |conv| conv.g.name.as_str())
+        .rank(shown, |conv| conv.g.sort_name())
         .into_iter()
         .map(|(_, conv)| conv)
         .collect();
@@ -2672,11 +2683,6 @@ impl Store {
   }
 }
 
-/// A conversation's name for A to Z order: "Group: Ana" sorts under A, as in the web app.
-fn name_key(conv: &Conv) -> &str {
-  conv.lower.trim_start_matches("group: ")
-}
-
 /// Where a conversation stands within its sidebar section or IRC kind: pinned first, then the others, then the muted
 /// ones, as the web app sinks a muted conversation to the bottom of its section. A pinned muted one stays pinned.
 const fn standing(group: &Group) -> u8 {
@@ -2703,10 +2709,9 @@ const fn list_key(group: &Group, irc: bool) -> (u8, u8) {
 /// others in `sort` with the muted ones after the rest, each part keeping that order.
 fn section_order(members: Vec<&Arc<Conv>>, sort: Sort) -> (Vec<&Arc<Conv>>, Vec<&Arc<Conv>>) {
   let (mut pinned, mut unpinned): (Vec<&Arc<Conv>>, Vec<&Arc<Conv>>) = members.into_iter().partition(|c| c.g.pinned);
-  // "Group: Ana" sorts under A, as in the web app.
-  pinned.sort_by(|a, b| name_key(a).cmp(name_key(b)));
+  pinned.sort_by(|a, b| a.lower.cmp(&b.lower));
   if sort == Sort::Alphabetical {
-    unpinned.sort_by(|a, b| name_key(a).cmp(name_key(b)));
+    unpinned.sort_by(|a, b| a.lower.cmp(&b.lower));
   }
   unpinned.sort_by_key(|c| standing(&c.g));
   (pinned, unpinned)
@@ -2715,7 +2720,7 @@ fn section_order(members: Vec<&Arc<Conv>>, sort: Sort) -> (Vec<&Arc<Conv>>, Vec<
 /// The `Conv` of a group. `me` is the signed-in user's id, empty until the core says it: their own last message is
 /// led by "You".
 fn conv(group: Group, me: &str) -> Conv {
-  let lower = group.name.to_lowercase();
+  let lower = group.sort_name().to_lowercase();
   let section = Section::of(&group);
   let name = SharedString::from(group.name.clone());
   let preview = group
@@ -2728,7 +2733,7 @@ fn conv(group: Group, me: &str) -> Conv {
 /// A last message on one line, at most 240 characters of it, led by "You" or its sender's name.
 fn preview_line(snippet: &Snippet, me: &str) -> SharedString {
   let sender = if !me.is_empty() && snippet.sender_id == me {
-    "You"
+    tr!("common.you")
   } else {
     snippet.sender_name.as_str()
   };
@@ -2741,7 +2746,7 @@ fn preview_line(snippet: &Snippet, me: &str) -> SharedString {
   if sender.is_empty() {
     text.into()
   } else {
-    format!("{sender}: {text}").into()
+    tr!("engine.preview", sender = sender, text = text).into()
   }
 }
 
@@ -2850,6 +2855,7 @@ mod tests {
       id: GroupId::Dm("1".into()),
       kind,
       name: "Ada".into(),
+      name_source: gchat_core::GroupName::Named,
       avatar_url: None,
       emoji: None,
       member_ids: Vec::new(),
@@ -2899,6 +2905,20 @@ mod tests {
     assert_eq!(Section::Dms.title(), "Direct messages");
   }
 
+  #[test]
+  fn a_custom_section_keeps_its_identity_before_its_name_arrives() {
+    let missing = Section::Custom { id: "dms".into(), name: String::new() };
+    let named = Section::Custom {
+      id: "dms".into(),
+      name: Section::Dms.title().into(),
+    };
+    assert_eq!(missing.title(), "Section");
+    assert_eq!(missing, named);
+    assert_eq!(missing.key(), named.key());
+    assert_ne!(named.key(), Section::Dms.key());
+    assert_eq!(named.title(), Section::Dms.title());
+  }
+
   fn dm(id: &str) -> GroupId {
     GroupId::Dm(id.into())
   }
@@ -2939,6 +2959,15 @@ mod tests {
     g.name = id.into();
     g.sort_time = NOW - days_ago * DAY_MICROS;
     g
+  }
+
+  #[test]
+  fn a_literal_group_prefix_in_a_space_name_is_part_of_the_sort_key() {
+    let alpha = Arc::new(conv(chat("Group: Alpha", GroupKind::Space, 1), ""));
+    let delta = Arc::new(conv(chat("Delta", GroupKind::Space, 2), ""));
+    let (_, ordered) = section_order(vec![&alpha, &delta], Sort::Alphabetical);
+    assert_eq!(ordered[0].g.name, "Delta");
+    assert_eq!(ordered[1].g.name, "Group: Alpha");
   }
 
   #[test]

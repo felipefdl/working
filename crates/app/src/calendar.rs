@@ -529,9 +529,9 @@ impl CalendarView {
       return Some(line(error.clone(), RED));
     }
     if data.writing {
-      return Some(line("Saving…".into(), MUTED));
+      return Some(line(tr!("calendar.saving").into(), MUTED));
     }
-    (!data.loaded).then(|| line("Loading…".into(), MUTED))
+    (!data.loaded).then(|| line(tr!("common.loading").into(), MUTED))
   }
 
   fn toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -546,9 +546,9 @@ impl CalendarView {
         round_button("calendar-panel", Icon::List)
           .when(panel_open, |button| button.bg(rgb(ROW_SELECTED)))
           .tooltip(hint(if panel_open {
-            "Hide the calendars"
+            tr!("calendar.hide_calendars")
           } else {
-            "Show the calendars"
+            tr!("calendar.show_calendars")
           }))
           .on_click(|_, _, cx| {
             Settings::update(cx, |settings| settings.calendar_panel_closed.toggle());
@@ -556,20 +556,20 @@ impl CalendarView {
       )
       .child(
         pill("calendar-today")
-          .child("Today")
-          .tooltip(|window, cx| Tooltip::new(today().strftime("%A, %B %-d").to_string()).build(window, cx))
+          .child(tr!("common.today"))
+          .tooltip(|window, cx| Tooltip::new(crate::dates::full_weekday_month_day(today())).build(window, cx))
           .on_click(cx.listener(|this, _, _, cx| this.go_today(cx))),
       )
       .child(
         h_flex()
           .child(
             round_button("calendar-previous", Icon::ChevronLeft)
-              .tooltip(hint("Previous"))
+              .tooltip(hint(tr!("calendar.previous")))
               .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
           )
           .child(
             round_button("calendar-next", Icon::ChevronRight)
-              .tooltip(hint("Next"))
+              .tooltip(hint(tr!("calendar.next")))
               .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
           ),
       )
@@ -600,10 +600,10 @@ impl CalendarView {
           .text_color(rgb(BG))
           .cursor_pointer()
           .hover(|style| style.opacity(0.9))
-          .tooltip(hint("New event (C)"))
+          .tooltip(hint(tr!("calendar.new_event_hint")))
           .on_click(cx.listener(|this, _, window, cx| this.new_event(None, window, cx)))
           .child(icon(Icon::Plus, 15., BG))
-          .child("New event"),
+          .child(tr!("calendar.new_event")),
       )
   }
 
@@ -627,14 +627,15 @@ impl CalendarView {
         .justify_center()
         .text_size(FONT_XS)
     };
-    let mut grid = v_flex().child(
+    let weeks = month_weeks(month);
+    let mut grid = v_flex().children(weeks.first().map(|week| {
       h_flex().children(
-        ["S", "M", "T", "W", "T", "F", "S"]
-          .into_iter()
-          .map(|letter| cell().text_color(rgb(MUTED)).child(letter)),
-      ),
-    );
-    for (week_ix, week) in month_weeks(month).into_iter().enumerate() {
+        week
+          .iter()
+          .map(|day| cell().text_color(rgb(MUTED)).child(crate::dates::narrow_weekday(*day))),
+      )
+    }));
+    for (week_ix, week) in weeks.into_iter().enumerate() {
       let mut row = h_flex();
       for (day_ix, day) in week.into_iter().enumerate() {
         if day.month() != month.month() {
@@ -746,7 +747,7 @@ impl CalendarView {
           .text_size(FONT_MD)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(TEXT))
-          .child(month.strftime("%B %Y").to_string()),
+          .child(crate::dates::month_year(month)),
       )
       .child(
         round_button("mini-previous", Icon::ChevronLeft).on_click(cx.listener(|this, _, _, cx| {
@@ -778,10 +779,10 @@ impl CalendarView {
           .child(self.mini_month(month, 0, None, cx)),
       )
       .when(!mine.is_empty(), |panel| {
-        panel.child(Self::calendar_list("My calendars", &mine, &hidden))
+        panel.child(Self::calendar_list(tr!("calendar.my_calendars"), &mine, &hidden))
       })
       .when(!others.is_empty(), |panel| {
-        panel.child(Self::calendar_list("Other calendars", &others, &hidden))
+        panel.child(Self::calendar_list(tr!("calendar.other_calendars"), &others, &hidden))
       })
   }
 }
@@ -869,6 +870,9 @@ pub fn ask_scope(
     let then = then.clone();
     MenuItem::new(label, move |window, cx| then(scope, window, cx))
   };
-  let items = vec![item("This event", EditScope::This), item("All events", EditScope::All)];
+  let items = vec![
+    item(tr!("calendar.this_event"), EditScope::This),
+    item(tr!("calendar.all_events"), EditScope::All),
+  ];
   menu::show(at, items, window, cx);
 }

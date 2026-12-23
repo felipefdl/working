@@ -68,7 +68,7 @@ pub fn show(message: Arc<Message>, window: &mut Window, cx: &mut App) {
 
 impl ForwardDialog {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in Chat"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("conversation.search_chat")));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
       if matches!(event, InputEvent::Change) {
         this.refresh(cx);
@@ -278,7 +278,7 @@ impl Render for ForwardDialog {
         .pt_3()
         .text_size(FONT_MD)
         .text_color(rgb(MUTED))
-        .child("No conversations match")
+        .child(tr!("conversation.no_conversations"))
         .into_any_element()
     } else {
       uniform_list(
@@ -328,7 +328,7 @@ impl Render for ForwardDialog {
               .flex_shrink_0()
               .text_size(FONT_XL)
               .font_weight(FontWeight::SEMIBOLD)
-              .child("Forward message"),
+              .child(tr!("conversation.forward")),
           )
           .child(
             h_flex()
@@ -361,12 +361,14 @@ impl Render for ForwardDialog {
               .border_t_1()
               .border_color(rgb(BORDER))
               .child(
-                plain_button("forward-cancel", "Cancel")
+                plain_button("forward-cancel", tr!("common.cancel"))
                   .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
               )
-              .child(primary_button("forward-next", "Next", can_next).when(can_next, |next| {
-                next.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
-              })),
+              .child(
+                primary_button("forward-next", tr!("conversation.next"), can_next).when(can_next, |next| {
+                  next.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
+                }),
+              ),
           )
           .focus_trap("forward-dialog", &self.focus),
       );

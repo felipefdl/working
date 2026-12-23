@@ -84,7 +84,7 @@ pub struct Meeting {
 /// `1:45 – 2:45 PM` (`13:45 – 14:45` when `h24`), or `All day`: when a meeting is, through `util::range_text`.
 fn time_text(event: &CalendarEvent, h24: bool) -> String {
   if event.all_day {
-    "All day".into()
+    tr!("common.all_day").into()
   } else {
     crate::util::range_text(local(event.start).time(), local(event.end).time(), h24)
   }
@@ -118,7 +118,7 @@ pub fn meetings_on(events: &[CalendarEvent], day: Date, hidden: &[String], h24: 
     .into_iter()
     .filter(|(event, url)| seen.insert((event.all_day, event.start, event.end, *url)))
     .map(|(event, url)| Meeting {
-      title: event.title.clone(),
+      title: crate::calendar_layout::event_title(&event.title).to_owned(),
       when: time_text(event, h24),
       url: url.to_string(),
     })
@@ -142,21 +142,16 @@ pub fn set_hidden(saved: &mut Vec<String>, listed: &[String], hide: bool) {
   }
 }
 
-/// `Fri, Nov 13`.
-fn date_label(day: Date) -> String {
-  day.strftime("%a, %b %-d").to_string()
-}
-
 /// What the list says when `day` has no meetings: `today` is the day on the calendar now.
 pub fn empty_title(day: Date, today: Date) -> String {
   if day == today {
-    "No meetings scheduled for today".into()
+    tr!("calendar.meet.no_meetings_today").into()
   } else {
-    format!("No meetings scheduled for {}", date_label(day))
+    tr!("calendar.meet.no_meetings_on", day = crate::dates::weekday_day(day))
   }
 }
 
-/// The days of the week strip that shows `day`, Sunday first.
+/// The days of the week strip that shows `day`, in the region's week order.
 pub fn week_of(day: Date) -> Vec<Date> {
   days(Mode::Week, day)
 }
@@ -343,6 +338,16 @@ mod tests {
   }
 
   #[test]
+  fn the_meetings_list_supplies_a_title_only_for_missing_text() {
+    let day = date(2026, 11, 13);
+    let events = [
+      meeting(day, (9, 0), (10, 0), ""),
+      meeting(day, (11, 0), (12, 0), " (No title) "),
+    ];
+    assert_eq!(titles(&meetings_on(&events, day, &[], false)), ["(No title)", " (No title) "]);
+  }
+
+  #[test]
   fn the_same_meeting_on_two_calendars_is_listed_once() {
     let day = date(2026, 11, 13);
     let mut copy = meeting(day, (9, 0), (10, 0), "copy");
@@ -432,7 +437,6 @@ mod tests {
     let today = date(2026, 11, 13);
     assert_eq!(empty_title(today, today), "No meetings scheduled for today");
     assert_eq!(empty_title(date(2026, 11, 20), today), "No meetings scheduled for Fri, Nov 20");
-    assert_eq!(date_label(today), "Fri, Nov 13");
   }
 
   #[test]

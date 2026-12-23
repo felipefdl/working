@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use gchat_core::SessionCookie;
+use gchat_core::{SessionCookie, SignOutReason};
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,9 +24,12 @@ use crate::theme::{
 use crate::ui::{Icon, icon};
 use crate::webview;
 
-const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?continue=https://chat.google.com/&hl=en";
 const SECURITY_CODE_URL: &str = "https://g.co/sc";
 const SECURITY_CODE_PAGE: &str = "https://myaccount.google.com/signinoptions/two-step-verification/security-code";
+
+fn login_url(language: &str) -> String {
+  format!("https://accounts.google.com/ServiceLogin?continue=https://chat.google.com/&hl={language}")
+}
 
 enum Nav {
   Loaded(String),
@@ -77,7 +80,7 @@ impl WelcomeView {
       if store.read(cx).signed_out.is_some() {
         this.connecting = false;
         this.saving = false;
-        this.error = Some("Couldn't open Google Chat with that session. Sign in again.".into());
+        this.error = Some(tr!("auth.session_refused").into());
         cx.notify();
       }
     });
@@ -146,7 +149,7 @@ impl WelcomeView {
             allow_navigation(url, true, &nav_tx);
             NewWindowResponse::Deny
           })
-          .with_url(LOGIN_URL)
+          .with_url(login_url(gchat_core::language::tag()))
       },
       window,
       cx,
@@ -170,7 +173,7 @@ impl WelcomeView {
       Err(error) => {
         tracing::error!("failed to open the sign-in page: {error}");
         self.phase = Phase::Welcome;
-        self.error = Some("Couldn't open the sign-in page.".into());
+        self.error = Some(tr!("auth.open_failed").into());
         cx.notify();
         return;
       },
@@ -214,7 +217,7 @@ impl WelcomeView {
         this
           .update(cx, |this, cx| {
             this.saving = false;
-            this.error = Some("Couldn't read the Google session.".into());
+            this.error = Some(tr!("auth.read_failed").into());
             cx.notify();
           })
           .ok();
@@ -254,7 +257,11 @@ impl WelcomeView {
           .text_size(FONT_LG)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
-          .child(if signing { "Sign in" } else { "Working" }),
+          .child(if signing {
+            tr!("auth.sign_in")
+          } else {
+            "Working"
+          }),
       )
       .child(div().flex_1())
       .when(signing, |bar| {
@@ -279,21 +286,21 @@ impl WelcomeView {
               .text_right()
               .text_size(FONT_SM)
               .text_color(rgb(MUTED))
-              .child("For passkeys, choose \"Try another way\",\nthen \"Get a one-time security code\" if offered."),
+              .child(tr!("auth.passkey_help")),
           )
           .child(
             action("security-code")
               .gap_1()
               .text_color(rgb(ACCENT))
               .on_click(|_, _, cx| cx.open_url(SECURITY_CODE_URL))
-              .child("Get a code with your passkey")
+              .child(tr!("auth.passkey_code"))
               .child(icon(Icon::ExternalLink, 14., ACCENT)),
           )
           .child(
             action("welcome-cancel")
               .text_color(rgb(MUTED))
               .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
-              .child("Cancel"),
+              .child(tr!("common.cancel")),
           )
       });
     chrome::top_bar(row, TOP_BAR_HEIGHT)
@@ -318,12 +325,7 @@ impl WelcomeView {
           .text_color(rgb(TEXT))
           .child("Working"),
       )
-      .child(
-        div()
-          .text_size(FONT_LG)
-          .text_color(rgb(MUTED))
-          .child("Google Chat on your desktop"),
-      )
+      .child(div().text_size(FONT_LG).text_color(rgb(MUTED)).child(tr!("auth.subtitle")))
       .child(
         div()
           .id("sign-in")
@@ -345,9 +347,9 @@ impl WelcomeView {
               .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
           })
           .child(if busy {
-            "Signing in"
+            tr!("auth.signing_in")
           } else {
-            "Sign in with Google"
+            tr!("auth.with_google")
           }),
       )
       .child(
@@ -368,22 +370,22 @@ impl WelcomeView {
     if let Some(error) = &self.error {
       return Some(error.clone());
     }
-    self
-      .store
-      .read(cx)
-      .signed_out
-      .as_deref()
-      .filter(|text| text.contains("expired") || text.contains("sign in again"))
-      .map(SharedString::from)
+    self.store.read(cx).signed_out.as_ref().and_then(sign_out_status)
+  }
+}
+
+fn sign_out_status(reason: &SignOutReason) -> Option<SharedString> {
+  match reason {
+    SignOutReason::FirstSignIn | SignOutReason::Unavailable(_) => None,
+    SignOutReason::Expired | SignOutReason::Service(_) => Some(reason.to_string().into()),
   }
 }
 
 fn persist_session(cookies: Vec<SessionCookie>) -> Result<(), SharedString> {
   if !session_looks_complete(&cookies) {
-    return Err("Google Chat did not finish signing in.".into());
+    return Err(tr!("auth.incomplete").into());
   }
-  gchat_core::write_session_cookies(&cookies)
-    .map_err(|_| SharedString::from("Couldn't save the session. Try signing in again."))
+  gchat_core::write_session_cookies(&cookies).map_err(|_| SharedString::from(tr!("auth.save_failed")))
 }
 
 fn chat_signed_in(url: &str) -> bool {
@@ -425,8 +427,35 @@ impl Render for WelcomeView {
 
 #[cfg(test)]
 mod tests {
-  use super::{Nav, allow_navigation, chat_signed_in, session_looks_complete};
-  use gchat_core::SessionCookie;
+  use super::{Nav, allow_navigation, chat_signed_in, login_url, session_looks_complete, sign_out_status};
+  use gchat_core::{SessionCookie, SignOutReason};
+
+  #[test]
+  fn only_google_refusals_show_a_sign_in_prompt() {
+    assert!(sign_out_status(&SignOutReason::FirstSignIn).is_none());
+    assert!(sign_out_status(&SignOutReason::Unavailable("expired".into())).is_none());
+    assert!(sign_out_status(&SignOutReason::Expired).is_some());
+    for service in ["Gmail", "Google Calendar"] {
+      let status = sign_out_status(&SignOutReason::Service(service)).expect("service prompt");
+      assert!(status.contains(service));
+    }
+  }
+
+  #[test]
+  fn login_language_keeps_chat_as_the_destination() {
+    for language in ["en", "pt-BR"] {
+      let url = login_url(language);
+      let uri = url.parse::<wry::http::Uri>().expect("sign-in URL");
+      assert_eq!(uri.scheme_str(), Some("https"));
+      assert_eq!(uri.host(), Some("accounts.google.com"));
+      assert_eq!(uri.path(), "/ServiceLogin");
+      assert_eq!(uri.query().unwrap(), format!("continue=https://chat.google.com/&hl={language}"));
+      assert!(!chat_signed_in(&url));
+      let (tx, rx) = flume::unbounded();
+      assert!(allow_navigation(url, false, &tx));
+      assert!(rx.is_empty());
+    }
+  }
 
   fn cookie(name: &str, domain: &str) -> SessionCookie {
     SessionCookie {

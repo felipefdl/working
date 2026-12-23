@@ -97,13 +97,13 @@ impl ViewRow {
     Self::ALL.into_iter().zip(on).filter_map(|(row, on)| on.then_some(row))
   }
 
-  const fn name(self) -> &'static str {
+  fn name(self) -> &'static str {
     match self {
-      Self::Mentions => "Mentions",
-      Self::Starred => "Starred",
-      Self::Calendar => "Calendar",
-      Self::Meet => "Meet",
-      Self::Mail => "Mail",
+      Self::Mentions => tr!("common.mentions"),
+      Self::Starred => tr!("common.starred"),
+      Self::Calendar => tr!("common.calendar"),
+      Self::Meet => tr!("common.meet"),
+      Self::Mail => tr!("common.mail"),
     }
   }
 
@@ -287,9 +287,9 @@ impl ConvList {
   /// `Settings::list_window`: a muted centered line, in IRC a monospaced one between rules, as WeeChat's.
   fn older_row(&self, store: &Store, irc: bool) -> Stateful<Div> {
     let label = if store.list.show_older {
-      "Hide older".to_string()
+      tr!("shell.list.hide_older").to_string()
     } else {
-      format!("Show {} older", store.list.older.len())
+      trn!("shell.list.show_older", store.list.older.len())
     };
     let handle = self.store.clone();
     let line = h_flex()
@@ -453,15 +453,25 @@ impl ConvList {
       .when(narrow, gpui_kit::Styled::gap_0p5)
       .when(!narrow, gpui_kit::Styled::gap_1)
       .when(show_mentions, |actions| {
-        actions.child(fit(shortcut_button("mentions", Icon::AtSign, "Mentions", Shortcut::Mentions)))
+        actions.child(fit(shortcut_button(
+          "mentions",
+          Icon::AtSign,
+          tr!("common.mentions"),
+          Shortcut::Mentions,
+        )))
       })
       .when(show_starred, |actions| {
-        actions.child(fit(shortcut_button("starred", Icon::Star, "Starred", Shortcut::Starred)))
+        actions.child(fit(shortcut_button(
+          "starred",
+          Icon::Star,
+          tr!("common.starred"),
+          Shortcut::Starred,
+        )))
       })
       .when(show_calendar, |actions| {
         actions.child(fit(
           header_button("calendar", Icon::Calendar, store.view == View::Calendar)
-            .tooltip(place_tip("Calendar", Place::Calendar))
+            .tooltip(place_tip(tr!("common.calendar"), Place::Calendar))
             .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Calendar))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCalendar), cx)),
         ))
@@ -469,7 +479,7 @@ impl ConvList {
       .when(show_meet, |actions| {
         actions.child(fit(
           header_button("meet", Icon::Video, store.view == View::Meet)
-            .tooltip(place_tip("Meet", Place::Meet))
+            .tooltip(place_tip(tr!("common.meet"), Place::Meet))
             .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Meet))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMeet), cx)),
         ))
@@ -479,7 +489,7 @@ impl ConvList {
         actions.child(fit(
           header_button("mail", Icon::Mail, store.view == View::Mail)
             .relative()
-            .tooltip(place_tip("Mail", Place::Mail))
+            .tooltip(place_tip(tr!("common.mail"), Place::Mail))
             .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Mail))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMail), cx))
             .when(unread > 0, |button| {
@@ -500,7 +510,7 @@ impl ConvList {
             .truncate()
             .text_size(FONT_TITLE)
             .text_color(rgb(TEXT))
-            .child("Chats"),
+            .child(tr!("common.chats")),
         )
       })
       .child(views)
@@ -539,13 +549,13 @@ impl ConvList {
       .items_center()
       .child(
         icon_button("sort-list", Icon::ArrowDownAZ, false, CHIP_HEIGHT, 14.)
-          .tooltip(hint("Sort"))
+          .tooltip(hint(tr!("shell.list.sort")))
           .on_mouse_down(MouseButton::Left, sort_menu(cx)),
       )
       .child(
         icon_button("unread-only", Icon::ListFilter, on, CHIP_HEIGHT, 14.)
           .relative()
-          .tooltip(hint("Unread only"))
+          .tooltip(hint(tr!("shell.list.unread_only")))
           .on_click(cx.listener(move |this, _, _, cx| this.set_only_unread(!on, cx)))
           .when(unread, |button| button.child(unread_dot())),
       )
@@ -573,8 +583,8 @@ impl ConvList {
     let label = chip_label(&store.pane);
     let current = match (&store.pane, store.unread_only) {
       (_, false) => label.to_string(),
-      (Pane::All, true) => "Unread".to_string(),
-      (Pane::Kind(_) | Pane::Section(_) | Pane::Shortcut(_), true) => format!("{label}, unread"),
+      (Pane::All, true) => tr!("common.unread").to_string(),
+      (Pane::Kind(_) | Pane::Section(_) | Pane::Shortcut(_), true) => tr!("shell.list.unread_filter", label = label),
     };
     let handle = self.store.clone();
     // Where the line was last laid out (window coordinates), written as it is prepainted, so the menu opens under it.
@@ -623,7 +633,7 @@ impl ConvList {
         let only = store.unread_only;
         let flipper = handle.clone();
         items.push(
-          menu::MenuItem::new("Unread only", move |_, cx| {
+          menu::MenuItem::new(tr!("shell.list.unread_only"), move |_, cx| {
             flipper.update(cx, |store, cx| store.set_unread_only(!only, cx));
           })
           .checked(only)
@@ -712,11 +722,11 @@ fn open_row(
 /// The name of a pane: the title of the Rail list, and the tooltip of its button.
 pub fn pane_title(pane: &Pane) -> &str {
   match pane {
-    Pane::All => "All chats",
+    Pane::All => tr!("shell.list.all_chats"),
     Pane::Kind(kind) => kind.title(),
     Pane::Section(section) => section.title(),
-    Pane::Shortcut(Shortcut::Mentions) => "Mentions",
-    Pane::Shortcut(Shortcut::Starred) => "Starred",
+    Pane::Shortcut(Shortcut::Mentions) => tr!("common.mentions"),
+    Pane::Shortcut(Shortcut::Starred) => tr!("common.starred"),
   }
 }
 
@@ -733,7 +743,9 @@ pub fn buffer_name(g: &Group) -> String {
 
 /// The tooltip of a New chat button: its name and keyboard shortcut.
 pub fn new_chat_tip(window: &mut Window, cx: &mut App) -> AnyView {
-  Tooltip::new("New chat").action(&OpenNewChat, None).build(window, cx)
+  Tooltip::new(tr!("shell.list.new_chat"))
+    .action(&OpenNewChat, None)
+    .build(window, cx)
 }
 
 /// The tooltip of a view's button: its name, and its number key while it has one.
@@ -796,13 +808,13 @@ fn row_count(store: &Store) -> usize {
 /// What the list says when it has no rows.
 fn empty_text(store: &Store) -> &'static str {
   match &store.pane {
-    Pane::Shortcut(_) if shortcut_hits(store).is_none() => "Loading…",
-    Pane::Shortcut(Shortcut::Mentions) => "No one has mentioned you yet.",
-    Pane::Shortcut(Shortcut::Starred) => "Messages you star in Google Chat show here.",
-    _ if !store.query.is_empty() => "No conversations match. Press Enter to search messages.",
-    _ if store.unread_only => "No unread conversations",
-    Pane::Section(_) | Pane::Kind(_) => "No conversations here",
-    Pane::All => "No conversations yet",
+    Pane::Shortcut(_) if shortcut_hits(store).is_none() => tr!("common.loading"),
+    Pane::Shortcut(Shortcut::Mentions) => tr!("shell.list.no_mentions"),
+    Pane::Shortcut(Shortcut::Starred) => tr!("shell.list.no_starred"),
+    _ if !store.query.is_empty() => tr!("shell.search.no_conversations"),
+    _ if store.unread_only => tr!("shell.list.no_unread"),
+    Pane::Section(_) | Pane::Kind(_) => tr!("shell.list.none_here"),
+    Pane::All => tr!("shell.list.none_yet"),
   }
 }
 
@@ -821,7 +833,7 @@ fn chip_panes(store: &Store) -> impl Iterator<Item = Pane> + '_ {
 /// The name on a filter's chip. Short, so the chips keep to one line at the list's default width.
 fn chip_label(pane: &Pane) -> &str {
   match pane {
-    Pane::All => "All",
+    Pane::All => tr!("shell.list.all"),
     Pane::Kind(_) | Pane::Section(_) | Pane::Shortcut(_) => pane_title(pane),
   }
 }
@@ -919,7 +931,7 @@ fn sort_menu(cx: &App) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'sta
 /// picking one writes it.
 pub fn sort_button(id: &'static str, cx: &App) -> Stateful<Div> {
   header_button(id, Icon::ArrowDownAZ, false)
-    .tooltip(hint("Sort"))
+    .tooltip(hint(tr!("shell.list.sort")))
     .on_mouse_down(MouseButton::Left, sort_menu(cx))
 }
 

@@ -230,7 +230,7 @@ impl Server {
         hints.insert("sound-name", Variant::from("message-new-instant"));
       },
     }
-    let actions = [DEFAULT_ACTION, "Open"];
+    let actions = [DEFAULT_ACTION, tr!("common.open")];
     let shown = zbus::block_on(self.connection.call_method(
       Some(BUS_NAME),
       PATH,

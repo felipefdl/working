@@ -38,8 +38,6 @@ const AMBIENT_EVERY: Duration = Duration::from_secs(75);
 const MAIL_ARRIVES: Duration = Duration::from_secs(20);
 /// When a person answers the user's reply back.
 const MAIL_ANSWERS: Duration = Duration::from_secs(15);
-/// What a mail command about a thread the demo does not have answers.
-const MAIL_GONE: &str = "This email is no longer there.";
 /// When the reminder for the event about to start comes, after `Command::WatchEvents(true)`.
 const REMINDER_COMES: Duration = Duration::from_secs(30);
 
@@ -117,12 +115,12 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
   if url.starts_with("demo:image/") {
     return image::photo(url)
       .map(|photo| photo.bytes.to_vec())
-      .ok_or_else(|| "The demo has no such photo.".into());
+      .ok_or_else(|| tr!("engine.demo_missing_photo").into());
   }
   if url.starts_with("demo:emoji/") {
     return emoji::image(url)
       .map(<[u8]>::to_vec)
-      .ok_or_else(|| "The demo has no such emoji.".into());
+      .ok_or_else(|| tr!("engine.demo_missing_emoji").into());
   }
   if let Some(name) = url.strip_prefix("demo:file/") {
     return Ok(mail::file(name).map_or_else(|| data::file_body(name).into_bytes(), <[u8]>::to_vec));
@@ -130,7 +128,7 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
   if let Some(path) = url.strip_prefix("demo:upload/").or_else(|| url.strip_prefix("file://")) {
     return std::fs::read(path).map_err(|error| error.to_string());
   }
-  Err("The demo has no network.".into())
+  Err(tr!("engine.demo_offline").into())
 }
 
 /// Something the demo does later.
@@ -324,14 +322,14 @@ impl Demo {
         chips,
       } => {
         if matches!(quote, Some(Quoting::Forward { .. })) && topic_id.is_some() {
-          return self.emit(Event::Error("A message can be forwarded only as a new message.".into()));
+          return self.emit(Event::Error(tr!("engine.forward_new").into()));
         }
         let quote = match quote {
           None => None,
           Some(Quoting::Reply(id)) => self.held(&group, &id).map(|quoted| (quoted, None)),
           Some(Quoting::Forward { group: source, message_id }) => {
             let Some(quoted) = self.held(&source, &message_id) else {
-              return self.emit(Event::Error("The message to forward is no longer loaded.".into()));
+              return self.emit(Event::Error(tr!("engine.forward_missing").into()));
             };
             Some((quoted, self.groups.get(&source).map(|held| held.name.clone())))
           },
@@ -489,7 +487,7 @@ impl Demo {
   fn open_mail(&self, thread: String) {
     match self.mail.open(&thread) {
       Some(messages) => self.emit(Event::MailMessages { thread, messages: Arc::new(messages) }),
-      None => self.emit(Event::MailFailed(MAIL_GONE.into())),
+      None => self.emit(Event::MailFailed(tr!("engine.missing_mail").into())),
     }
   }
 
@@ -544,7 +542,7 @@ impl Demo {
       self.mail_changed(&before);
       self.emit(Event::MailWritten(Ok(())));
     } else {
-      self.emit(Event::MailWritten(Err(MAIL_GONE.into())));
+      self.emit(Event::MailWritten(Err(tr!("engine.missing_mail").into())));
     }
   }
 
@@ -553,7 +551,7 @@ impl Demo {
   fn reply_mail(&mut self, reply: &MailReply) {
     let before = self.mail.snapshot();
     let Some((messages, answers)) = self.mail.reply(reply, now_micros()) else {
-      self.emit(Event::MailWritten(Err(MAIL_GONE.into())));
+      self.emit(Event::MailWritten(Err(tr!("engine.missing_mail").into())));
       return;
     };
     self.mail_changed(&before);
@@ -764,14 +762,8 @@ impl Demo {
     }
     if is_new {
       self.update_group(&group, |group| {
-        let text = message.preview();
         group.sort_time = group.sort_time.max(message.time);
-        group.snippet = Some(Snippet {
-          sender_id: message.sender_id.clone(),
-          sender_name: message.sender_name.clone(),
-          text,
-          time: message.time,
-        });
+        group.snippet = Some(Snippet::from_message(message));
         // A new message brings a hidden conversation back.
         group.hidden = false;
         if message.sender_id == ME {
@@ -859,9 +851,9 @@ impl Demo {
     match kind {
       GroupKind::Dm => self.update_group(group, |group| group.blocked = blocked),
       GroupKind::Space if blocked => self.remove_group(group),
-      GroupKind::Space => self.emit(Event::Error("A space cannot be unblocked here.".into())),
+      GroupKind::Space => self.emit(Event::Error(tr!("engine.unblock_space").into())),
       GroupKind::GroupDm | GroupKind::App => {
-        self.emit(Event::Error("Only a person or a space can be blocked.".into()));
+        self.emit(Event::Error(tr!("engine.block_kind").into()));
       },
     }
   }
@@ -870,7 +862,7 @@ impl Demo {
     match self.groups.get(group).map(|held| held.kind) {
       Some(GroupKind::Space | GroupKind::GroupDm) => self.remove_group(group),
       Some(GroupKind::Dm | GroupKind::App) => {
-        self.emit(Event::Error("Only a space or a group conversation can be left.".into()));
+        self.emit(Event::Error(tr!("engine.leave_kind").into()));
       },
       None => {},
     }
@@ -879,7 +871,7 @@ impl Demo {
   fn delete_conversation(&mut self, group: &GroupId) {
     match self.groups.get(group).map(|held| held.kind) {
       Some(GroupKind::Space) => self.remove_group(group),
-      Some(_) => self.emit(Event::Error("Only a space can be deleted.".into())),
+      Some(_) => self.emit(Event::Error(tr!("engine.delete_kind").into())),
       None => {},
     }
   }
@@ -916,7 +908,7 @@ impl Demo {
           .iter()
           .find(|held| matches!(&held.id, SectionId::Custom(known) if *known == id))
         else {
-          return self.emit(Event::Error("That section is no longer there.".into()));
+          return self.emit(Event::Error(tr!("engine.missing_section").into()));
         };
         Placement::Custom { name: held.name.clone(), id }
       },
@@ -991,6 +983,7 @@ impl Demo {
       let typed = crate::markup::reparse(&message.text, &message.spans, text, chips);
       message.spans = crate::convert::pending_spans(&typed);
       message.text = typed.text;
+      message.notice = None;
       message.edited = true;
       message.update_time = now_micros();
     });
@@ -1261,7 +1254,7 @@ impl Demo {
     ids.sort();
     ids.dedup();
     if ids.is_empty() {
-      return self.emit(Event::ChatFailed("Pick at least one person.".into()));
+      return self.emit(Event::ChatFailed(tr!("engine.pick_member").into()));
     }
     let kind = if ids.len() == 1 {
       GroupKind::Dm
@@ -1286,6 +1279,7 @@ impl Demo {
       id: id.clone(),
       kind,
       name,
+      name_source: crate::model::GroupName::Participants,
       avatar_url: None,
       emoji: None,
       member_ids: ids.clone(),
@@ -1317,7 +1311,7 @@ impl Demo {
 fn mcp_status(config: Option<&McpConfig>) -> McpStatus {
   match config {
     Some(config) if config.chat || config.mail || config.calendar || config.meet => {
-      McpStatus::Failed("Agents are off in demo mode".into())
+      McpStatus::Failed(tr!("engine.demo_agents_off").into())
     },
     _ => McpStatus::Off,
   }

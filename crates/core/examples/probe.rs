@@ -2,6 +2,7 @@
 //! `cargo run -p gchat-core --example probe [seconds-to-listen]`
 //!
 //! `just probe` sets `WORKING_READONLY=1`. This binary prints diagnostics on purpose.
+//! Set `WORKING_PROBE_LANGUAGE` to a catalog tag such as `pt-BR` to exercise localized Google responses.
 
 #![allow(
   clippy::print_stdout,
@@ -27,6 +28,7 @@ fn main() {
     .try_init();
   let listen = std::env::args().nth(1).and_then(|value| value.parse().ok()).unwrap_or(20u64);
   let started = Instant::now();
+  gchat_core::language::initialize(std::env::var("WORKING_PROBE_LANGUAGE").ok().as_deref());
   let core = Core::start();
   let deadline = started + Duration::from_secs(listen);
   let mut jumped = false;

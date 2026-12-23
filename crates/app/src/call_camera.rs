@@ -171,6 +171,15 @@ const fn key(key: &'static CFString) -> &'static NSString {
   unsafe { &*std::ptr::from_ref(key).cast::<NSString>() }
 }
 
+/// Why the camera could not be opened for the call.
+#[derive(Debug)]
+pub enum CameraError {
+  Missing,
+  Open(String),
+  Busy,
+  NoVideo,
+}
+
 /// The camera, on until dropped.
 pub struct Camera {
   session: Option<Session>,
@@ -187,17 +196,17 @@ impl Camera {
     chosen: Option<&str>,
     frames: flume::Sender<Screen>,
     preview: flume::Sender<Picture>,
-  ) -> Result<Self, String> {
+  ) -> Result<Self, CameraError> {
     let named = chosen.and_then(|chosen| {
       // SAFETY: a getter of a valid device.
       all()?
         .iter()
         .find(|device| unsafe { device.localizedName() }.to_string() == chosen)
     });
-    let device = named.or_else(system).ok_or("this Mac has no camera")?;
+    let device = named.or_else(system).ok_or(CameraError::Missing)?;
     // SAFETY: a valid device; the error comes back as a value.
     let input = unsafe { AVCaptureDeviceInput::deviceInputWithDevice_error(&device) }
-      .map_err(|error| format!("the camera could not be opened: {}", error.localizedDescription()))?;
+      .map_err(|error| CameraError::Open(error.localizedDescription().to_string()))?;
     let listener: Retained<Listener> = {
       let this = Listener::alloc().set_ivars(Taker { frames, preview, last: Mutex::new(None) });
       // SAFETY: plain NSObject initializer.
@@ -231,7 +240,7 @@ impl Camera {
         session.setSessionPreset(AVCaptureSessionPreset1280x720);
       }
       if !session.canAddInput(&input) {
-        return Err("the camera is in use in a way that leaves no room for the call".into());
+        return Err(CameraError::Busy);
       }
       session.addInput(&input);
       let output = AVCaptureVideoDataOutput::new();
@@ -240,7 +249,7 @@ impl Camera {
       output.setAlwaysDiscardsLateVideoFrames(true);
       output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*listener)), Some(&queue));
       if !session.canAddOutput(&output) {
-        return Err("the camera cannot give the call its pictures".into());
+        return Err(CameraError::NoVideo);
       }
       session.addOutput(&output);
       session

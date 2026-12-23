@@ -92,9 +92,9 @@ pub fn releases() -> Vec<Release<'static>> {
 /// A release's day as the dialog writes it: `Nov 24`, with the year when it is not `today`'s.
 fn date_label(date: Date, today: Date) -> String {
   if date.year() == today.year() {
-    date.strftime("%b %-d").to_string()
+    crate::dates::day(date)
   } else {
-    date.strftime("%b %-d, %Y").to_string()
+    crate::dates::short_date(date)
   }
 }
 
@@ -256,7 +256,7 @@ impl Render for WhatsNew {
                   .flex_1()
                   .text_size(FONT_XL)
                   .font_weight(FontWeight::SEMIBOLD)
-                  .child("What's new in Working"),
+                  .child(tr!("shell.changelog.title")),
               )
               .child(
                 div()
@@ -298,7 +298,7 @@ impl Render for WhatsNew {
               .border_t_1()
               .border_color(rgb(BORDER))
               .child(
-                primary_button("whats-new-done", "Got it", true)
+                primary_button("whats-new-done", tr!("shell.changelog.done"), true)
                   .on_click(cx.listener(|_, _, _, cx| cx.emit(WhatsNewEvent::Close))),
               ),
           ),

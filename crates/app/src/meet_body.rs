@@ -31,7 +31,7 @@ const LIST_MIN_HEIGHT: f32 = 120.0;
 /// Widest the Calls tab gets.
 const CALLS_WIDTH: f32 = 560.0;
 /// The date and its calendar icon, which open the date picker.
-const DATE_WIDTH: f32 = 132.0;
+const DATE_WIDTH: f32 = 164.0;
 /// One day of the week strip.
 const DAY_WIDTH: f32 = 38.0;
 /// One person of the Calls list, with the air around its row.
@@ -95,26 +95,26 @@ impl MeetView {
                 .text_size(FONT_SM)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
-                .child("Calendars"),
+                .child(tr!("calendar.meet.calendars")),
             )
             .child(Self::calendar_action(
               "meet-calendars-all",
-              "Select all",
+              tr!("calendar.meet.select_all"),
               can_select,
               move |_, _, cx| CalendarView::set_calendars_hidden(&shown_ids, false, cx),
             ))
             .child(Self::calendar_action(
               "meet-calendars-none",
-              "Deselect all",
+              tr!("calendar.meet.deselect_all"),
               can_deselect,
               move |_, _, cx| CalendarView::set_calendars_hidden(&ids, true, cx),
             )),
         )
         .when(!mine.is_empty(), |panel| {
-          panel.child(Self::calendar_list("My calendars", &mine, &hidden))
+          panel.child(Self::calendar_list(tr!("calendar.my_calendars"), &mine, &hidden))
         })
         .when(!others.is_empty(), |panel| {
-          panel.child(Self::calendar_list("Other calendars", &others, &hidden))
+          panel.child(Self::calendar_list(tr!("calendar.other_calendars"), &others, &hidden))
         }),
     )
   }
@@ -220,13 +220,13 @@ impl MeetView {
       .child(div().flex_1())
       .child(
         round_button("meet-week-previous", Icon::ChevronLeft)
-          .tooltip(hint("Previous week"))
+          .tooltip(hint(tr!("calendar.meet.previous_week")))
           .on_click(cx.listener(|this, _, window, cx| this.step_week(false, window, cx))),
       )
       .children(week.into_iter().enumerate().map(|(ix, day)| self.day_cell(ix, day, cx)))
       .child(
         round_button("meet-week-next", Icon::ChevronRight)
-          .tooltip(hint("Next week"))
+          .tooltip(hint(tr!("calendar.meet.next_week")))
           .on_click(cx.listener(|this, _, window, cx| this.step_week(true, window, cx))),
       )
   }
@@ -251,7 +251,7 @@ impl MeetView {
           .text_size(FONT_XS)
           .text_color(rgb(if now { ACCENT } else { MUTED }))
           .when(now, |label| label.font_weight(FontWeight::MEDIUM))
-          .child(day.strftime("%a").to_string()),
+          .child(crate::dates::weekday(day)),
       )
       .child(
         div()
@@ -295,7 +295,7 @@ impl MeetView {
           .rounded(RADIUS_LG)
           .cursor_pointer()
           .hover(|style| style.bg(rgb(ROW_HOVER)))
-          .tooltip(hint("Join the meeting"))
+          .tooltip(hint(tr!("calendar.meet.join_meeting")))
           .on_click(move |_, _, cx| crate::call::open(&url, cx))
           .child(
             div()
@@ -334,12 +334,12 @@ impl MeetView {
     let busy = store.meet.creating.is_some();
     let ids: Vec<String> = store.calendar.calendars.iter().map(|calendar| calendar.id.clone()).collect();
     let (title, advice) = match bulk_choices(&ids, &cx.global::<Settings>().calendar_hidden) {
-      (true, false) => ("No calendars selected".into(), "Choose calendars to see their meetings"),
+      (true, false) => (tr!("calendar.meet.no_calendars").into(), tr!("calendar.meet.choose_calendars")),
       (true, true) => (
-        "No meetings on the selected calendars".into(),
-        "Choose more calendars to see their meetings",
+        tr!("calendar.meet.no_meetings_selected").into(),
+        tr!("calendar.meet.choose_more_calendars"),
       ),
-      (false, _) => (empty_title(self.day, today()), "Schedule a meeting or enjoy the free time"),
+      (false, _) => (empty_title(self.day, today()), tr!("calendar.meet.free_time")),
     };
     // Auto margins center the text while it fits, and leave its top in reach of the scroll when it does not.
     v_flex().id("meet-empty").flex_1().min_h_0().overflow_y_scroll().child(
@@ -371,7 +371,7 @@ impl MeetView {
       .bg(rgb(FIELD))
       .child(icon(Icon::Search, 15., MUTED))
       .child(div().flex_1().child(Input::new(&self.search).appearance(false).bordered(false)));
-    let call = solid_button("meet-call", Icon::Phone, "Call", ready).when(ready, |button| {
+    let call = solid_button("meet-call", Icon::Phone, tr!("calendar.meet.call"), ready).when(ready, |button| {
       button.on_click(cx.listener(|this, _, _, cx| this.call_picked(cx)))
     });
     let people = if self.people.is_empty() {
@@ -381,7 +381,7 @@ impl MeetView {
         .items_center()
         .justify_center()
         .text_color(rgb(MUTED))
-        .child("No people match")
+        .child(tr!("calendar.meet.no_matches"))
     } else {
       div().flex_1().min_h_0().child(
         uniform_list(
@@ -473,89 +473,88 @@ impl MeetView {
     let (copy, join) = (url.to_string(), url.to_string());
     let shown = url.trim_start_matches("https://").to_string();
     let copy_glyph = if self.copied { Icon::Check } else { Icon::Copy };
-    let card =
-      div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .on_mouse_down(
-          MouseButton::Left,
-          cx.listener(|this, _, window, cx| this.close_card(window, cx)),
-        )
-        .child(
-          v_flex()
-            .w(px(CARD_WIDTH))
-            .p_4()
-            .gap_3()
-            .rounded(RADIUS_LG)
-            .bg(rgb(POPOVER))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-              h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                  div()
-                    .flex_1()
-                    .text_size(FONT_XL)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(TEXT))
-                    .child("Your meeting is ready"),
-                )
-                .child(
-                  round_button("meet-card-close", Icon::X)
-                    .tooltip(hint("Close"))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_card(window, cx))),
-                ),
-            )
-            .child(
-              div()
-                .text_size(FONT_MD)
-                .text_color(rgb(MUTED))
-                .child("Share this link with the people you want to meet with. Save it to use it later too."),
-            )
-            .child(
-              h_flex()
-                .h(px(40.))
-                .pl_3()
-                .pr_1()
-                .gap_2()
-                .items_center()
-                .rounded(RADIUS_LG)
-                .bg(rgb(FIELD))
-                .child(
-                  div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(FONT_MD)
-                    .text_color(rgb(TEXT))
-                    .child(shown),
-                )
-                .child(
-                  round_button("meet-card-copy", copy_glyph)
-                    .tooltip(hint("Copy the meeting link"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_link(&copy, cx))),
-                ),
-            )
-            .child(h_flex().justify_end().child(
-              solid_button("meet-card-join", Icon::Video, "Join now", true).on_click(cx.listener(
-                move |this, _, window, cx| {
-                  crate::call::open(&join, cx);
-                  this.close_card(window, cx);
-                },
-              )),
+    let card = div()
+      .absolute()
+      .top_0()
+      .left_0()
+      .size_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .occlude()
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, window, cx| this.close_card(window, cx)),
+      )
+      .child(
+        v_flex()
+          .w(px(CARD_WIDTH))
+          .p_4()
+          .gap_3()
+          .rounded(RADIUS_LG)
+          .bg(rgb(POPOVER))
+          .border_1()
+          .border_color(rgb(BORDER))
+          .shadow_lg()
+          .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+          .child(
+            h_flex()
+              .items_center()
+              .gap_2()
+              .child(
+                div()
+                  .flex_1()
+                  .text_size(FONT_XL)
+                  .font_weight(FontWeight::MEDIUM)
+                  .text_color(rgb(TEXT))
+                  .child(tr!("calendar.meet.ready")),
+              )
+              .child(
+                round_button("meet-card-close", Icon::X)
+                  .tooltip(hint(tr!("common.close")))
+                  .on_click(cx.listener(|this, _, window, cx| this.close_card(window, cx))),
+              ),
+          )
+          .child(
+            div()
+              .text_size(FONT_MD)
+              .text_color(rgb(MUTED))
+              .child(tr!("calendar.meet.share_link")),
+          )
+          .child(
+            h_flex()
+              .h(px(40.))
+              .pl_3()
+              .pr_1()
+              .gap_2()
+              .items_center()
+              .rounded(RADIUS_LG)
+              .bg(rgb(FIELD))
+              .child(
+                div()
+                  .flex_1()
+                  .min_w_0()
+                  .truncate()
+                  .text_size(FONT_MD)
+                  .text_color(rgb(TEXT))
+                  .child(shown),
+              )
+              .child(
+                round_button("meet-card-copy", copy_glyph)
+                  .tooltip(hint(tr!("calendar.copy_meeting_link")))
+                  .on_click(cx.listener(move |this, _, _, cx| this.copy_link(&copy, cx))),
+              ),
+          )
+          .child(h_flex().justify_end().child(
+            solid_button("meet-card-join", Icon::Video, tr!("calendar.meet.join_now"), true).on_click(cx.listener(
+              move |this, _, window, cx| {
+                crate::call::open(&join, cx);
+                this.close_card(window, cx);
+              },
             )),
-        )
-        .focus_trap("meet-card", &self.card_focus);
+          )),
+      )
+      .focus_trap("meet-card", &self.card_focus);
     crate::ui::appear("meet-link-card-in", card).into_any_element()
   }
 }

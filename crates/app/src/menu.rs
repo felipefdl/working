@@ -133,7 +133,7 @@ pub fn section_items(handle: &Entity<Store>, section: &Section, at: Point<Pixels
         MenuItem::new(label, move |window, cx| section_dialog::show(ask.clone(), window, cx))
       },
       (SectionEntry::Delete, Section::Custom { id, .. }) => {
-        let question = "Its conversations go back to their own sections.";
+        let question = tr!("shell.section.delete_detail");
         asking(&core, label, question, Command::DeleteSection { id: id.clone() }, at)
       },
       (SectionEntry::MoveUp | SectionEntry::MoveDown, _) => {
@@ -165,7 +165,7 @@ pub fn section_items(handle: &Entity<Store>, section: &Section, at: Point<Pixels
 pub fn conversation_items(store: &Store, group: &Group, at: Point<Pixels>, cx: &App) -> Vec<MenuItem> {
   let mut items = state_items(store, group);
   items.push(hotkey_menu(store, &Place::Conversation(group.id.clone()), cx));
-  items.extend(copy_link(&group.id, "Copy link"));
+  items.extend(copy_link(&group.id, tr!("shell.conversation.copy_link")));
   items.extend(closing_group(&store.core, group, at));
   items
 }
@@ -183,7 +183,7 @@ pub fn title_items(handle: &Entity<Store>, group: &Group, at: Point<Pixels>, cx:
     .and_then(OpenInfo::known)
     .cloned();
   let (id, searcher) = (group.id.clone(), handle.clone());
-  let mut items = vec![MenuItem::new("Search in this chat", move |window, cx| {
+  let mut items = vec![MenuItem::new(tr!("shell.conversation.search"), move |window, cx| {
     searcher.update(cx, |store, cx| store.search_in(id.clone(), window, cx));
   })];
   let mut people = people_entries(group.kind, info.as_deref()).into_iter().map(|entry| {
@@ -200,16 +200,16 @@ pub fn title_items(handle: &Entity<Store>, group: &Group, at: Point<Pixels>, cx:
   if let Some(on) = history_switch(info.as_deref()) {
     let (id, writer) = (group.id.clone(), handle.clone());
     let label = if on {
-      "Turn on history"
+      tr!("shell.conversation.history_on")
     } else {
-      "Turn off history"
+      tr!("shell.conversation.history_off")
     };
     items.push(MenuItem::new(label, move |_, cx| {
       let command = Command::SetHistory { group: id.clone(), on };
       writer.update(cx, |store, cx| store.write_info(InfoWrite::History, command, cx));
     }));
   }
-  items.extend(copy_link(&group.id, "Copy link to this conversation"));
+  items.extend(copy_link(&group.id, tr!("shell.conversation.copy_link_to_chat")));
   items.extend(closing_group(&store.core, group, at));
   items
 }
@@ -222,12 +222,20 @@ fn state_items(store: &Store, group: &Group) -> Vec<MenuItem> {
     read_mark(store, group),
     send(
       core,
-      if group.pinned { "Unpin" } else { "Pin" },
+      if group.pinned {
+        tr!("shell.conversation.unpin")
+      } else {
+        tr!("shell.conversation.pin")
+      },
       Command::SetPinned { group: id.clone(), pinned: !group.pinned },
     ),
     send(
       core,
-      if group.muted { "Unmute" } else { "Mute" },
+      if group.muted {
+        tr!("shell.conversation.unmute")
+      } else {
+        tr!("shell.conversation.mute")
+      },
       Command::SetMuted { group: id.clone(), muted: !group.muted },
     ),
     notify_menu(core, group),
@@ -253,12 +261,12 @@ fn closing_group(core: &Core, group: &Group, at: Point<Pixels>) -> impl Iterator
 /// What a number key's place is called in the Assign shortcut submenu. Nothing for a conversation that is gone.
 fn place_name(store: &Store, place: &Place) -> Option<String> {
   Some(match place {
-    Place::Home => "Home".into(),
-    Place::Mentions => "Mentions".into(),
-    Place::Starred => "Starred".into(),
-    Place::Calendar => "Calendar".into(),
-    Place::Meet => "Meet".into(),
-    Place::Mail => "Mail".into(),
+    Place::Home => tr!("common.home").into(),
+    Place::Mentions => tr!("common.mentions").into(),
+    Place::Starred => tr!("common.starred").into(),
+    Place::Calendar => tr!("common.calendar").into(),
+    Place::Meet => tr!("common.meet").into(),
+    Place::Mail => tr!("common.mail").into(),
     Place::Conversation(id) => store.group(id)?.g.name.clone(),
   })
 }
@@ -278,7 +286,7 @@ pub fn hotkey_menu(store: &Store, place: &Place, cx: &App) -> MenuItem {
         .get(&slot)
         .filter(|held| *held != place && features.opens(held));
       let label = match taken.and_then(|held| place_name(store, held)) {
-        Some(name) => format!("{keys} · replaces {name}"),
+        Some(name) => tr!("shell.shortcut.replaces", keys = keys, name = name),
         None => keys,
       };
       let place = place.clone();
@@ -293,13 +301,13 @@ pub fn hotkey_menu(store: &Store, place: &Place, cx: &App) -> MenuItem {
   if current.is_some() {
     let place = place.clone();
     items.push(
-      MenuItem::new("Remove shortcut", move |_, cx| {
+      MenuItem::new(tr!("shell.shortcut.remove"), move |_, cx| {
         Settings::update(cx, |settings| settings.assign_hotkey(None, place.clone()));
       })
       .separated(),
     );
   }
-  MenuItem::submenu("Assign shortcut", items)
+  MenuItem::submenu(tr!("shell.shortcut.assign"), items)
 }
 
 /// A view button's right-click: its Assign shortcut submenu, at the pointer.
@@ -324,16 +332,16 @@ fn read_mark(store: &Store, group: &Group) -> MenuItem {
   let id = &group.id;
   let open = store.conv.clone().filter(|_| store.is_open(id));
   match (open, group.unread) {
-    (Some(view), true) => MenuItem::new("Mark as read", move |_, cx| {
+    (Some(view), true) => MenuItem::new(tr!("shell.conversation.mark_read"), move |_, cx| {
       view.update(cx, crate::conversation::ConversationView::mark_read)
     }),
-    (Some(view), false) => MenuItem::new("Mark as unread", move |_, cx| {
+    (Some(view), false) => MenuItem::new(tr!("shell.conversation.mark_unread"), move |_, cx| {
       view.update(cx, |view, cx| view.mark_unread(None, cx))
     }),
-    (None, true) => send(&store.core, "Mark as read", Command::MarkRead(id.clone())),
+    (None, true) => send(&store.core, tr!("shell.conversation.mark_read"), Command::MarkRead(id.clone())),
     (None, false) => send(
       &store.core,
-      "Mark as unread",
+      tr!("shell.conversation.mark_unread"),
       Command::MarkUnread { group: id.clone(), from: None },
     ),
   }
@@ -353,16 +361,19 @@ fn asking(
   })
 }
 
-/// The notification levels a conversation offers, with Google Chat's names: only spaces have threads to tell apart.
+/// The notification levels a conversation offers and their label keys. Only spaces have threads to tell apart.
 const fn notify_levels(kind: GroupKind) -> &'static [(Notify, &'static str)] {
   match kind {
     GroupKind::Space => &[
-      (Notify::All, "All"),
-      (Notify::MainConversations, "Main conversations"),
-      (Notify::Mentions, "Mentions only"),
-      (Notify::Off, "None"),
+      (Notify::All, "shell.notifications.all"),
+      (Notify::MainConversations, "shell.notifications.main"),
+      (Notify::Mentions, "shell.notifications.mentions"),
+      (Notify::Off, "shell.notifications.none"),
     ],
-    GroupKind::Dm | GroupKind::GroupDm | GroupKind::App => &[(Notify::All, "All"), (Notify::Off, "None")],
+    GroupKind::Dm | GroupKind::GroupDm | GroupKind::App => &[
+      (Notify::All, "shell.notifications.all"),
+      (Notify::Off, "shell.notifications.none"),
+    ],
   }
 }
 
@@ -370,11 +381,11 @@ const fn notify_levels(kind: GroupKind) -> &'static [(Notify, &'static str)] {
 fn notify_menu(core: &Core, group: &Group) -> MenuItem {
   let items = notify_levels(group.kind)
     .iter()
-    .map(|&(notify, label)| {
-      send(core, label, Command::SetNotify { group: group.id.clone(), notify }).checked(group.notify == notify)
+    .map(|&(notify, key)| {
+      send(core, tr!(key), Command::SetNotify { group: group.id.clone(), notify }).checked(group.notify == notify)
     })
     .collect();
-  MenuItem::submenu("Notifications", items)
+  MenuItem::submenu(tr!("shell.notifications.title"), items)
 }
 
 /// Where a conversation can move: each of the user's sections but the one it is in, then, from one of those, back to
@@ -387,10 +398,10 @@ fn move_targets(kind: GroupKind, placement: &Placement, sections: &[Section]) ->
   let mut targets: Vec<(String, Option<String>)> = sections
     .iter()
     .filter_map(|section| {
-      if let Section::Custom { id, name } = section
+      if let Section::Custom { id, .. } = section
         && current != Some(id.as_str())
       {
-        Some((name.clone(), Some(id.clone())))
+        Some((section.title().to_string(), Some(id.clone())))
       } else {
         None
       }
@@ -408,7 +419,7 @@ fn move_menu(core: &Core, group: &Group, sections: &[Section]) -> Option<MenuIte
     .into_iter()
     .map(|(label, section)| send(core, label, Command::MoveToSection { group: group.id.clone(), section }))
     .collect();
-  (!items.is_empty()).then(|| MenuItem::submenu("Move conversation", items))
+  (!items.is_empty()).then(|| MenuItem::submenu(tr!("shell.conversation.move"), items))
 }
 
 /// Leave, Hide or Unhide, Block or Unblock, and Delete conversation, for those the conversation allows. Leave, Block,
@@ -417,19 +428,25 @@ fn closing_items(core: &Core, group: &Group, at: Point<Pixels>) -> Vec<MenuItem>
   let id = &group.id;
   let mut items = Vec::new();
   if matches!(group.kind, GroupKind::Space | GroupKind::GroupDm) {
-    let question = "You can't rejoin unless someone adds you again.";
-    items.push(asking(core, "Leave", question, Command::Leave(id.clone()), at));
+    let question = tr!("shell.conversation.leave_detail");
+    items.push(asking(
+      core,
+      tr!("shell.conversation.leave"),
+      question,
+      Command::Leave(id.clone()),
+      at,
+    ));
   }
   items.push(if group.hidden {
     send(
       core,
-      "Unhide conversation",
+      tr!("shell.conversation.unhide"),
       Command::SetHidden { group: id.clone(), hidden: false },
     )
   } else {
     send(
       core,
-      "Hide conversation",
+      tr!("shell.conversation.hide"),
       Command::SetHidden { group: id.clone(), hidden: true },
     )
   });
@@ -439,23 +456,23 @@ fn closing_items(core: &Core, group: &Group, at: Point<Pixels>) -> Vec<MenuItem>
   };
   match (group.kind, group.blocked) {
     (GroupKind::Space, false) => {
-      let question = "You also leave the space, and it won't show up in search.";
-      items.push(asking(core, "Block", question, block, at));
+      let question = tr!("shell.conversation.block_space_detail");
+      items.push(asking(core, tr!("shell.conversation.block"), question, block, at));
     },
     (GroupKind::Dm, false) => {
-      let question = format!("{} won't be able to message you directly.", group.name);
-      items.push(asking(core, "Block user", question, block, at));
+      let question = tr!("shell.conversation.block_user_detail", name = group.name);
+      items.push(asking(core, tr!("shell.conversation.block_user"), question, block, at));
     },
-    (GroupKind::Dm, true) => items.push(send(core, "Unblock user", block)),
+    (GroupKind::Dm, true) => items.push(send(core, tr!("shell.conversation.unblock_user"), block)),
     // Blocking a space left it, so there is nothing to unblock from here. Group DMs and apps have no block the web
     // client was seen sending.
     (GroupKind::Space, true) | (GroupKind::GroupDm | GroupKind::App, _) => {},
   }
   if group.can_delete {
-    let question = "Deletes the conversation and all its messages for every member.";
+    let question = tr!("shell.conversation.delete_detail");
     items.push(asking(
       core,
-      "Delete conversation",
+      tr!("shell.conversation.delete"),
       question,
       Command::DeleteConversation(id.clone()),
       at,
@@ -562,7 +579,7 @@ pub fn show_strip(at: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, 
 /// Asks before `confirm` runs: `question` says in one sentence what it does, and under it are `confirm`, in red, and
 /// Cancel. Opens at `at`.
 pub fn ask(at: Point<Pixels>, question: impl Into<SharedString>, confirm: MenuItem, window: &mut Window, cx: &mut App) {
-  let items = vec![confirm.danger(), MenuItem::new("Cancel", |_, _| {})];
+  let items = vec![confirm.danger(), MenuItem::new(tr!("common.cancel"), |_, _| {})];
   present(
     Shown {
       note: Some(question.into()),

@@ -30,6 +30,9 @@
   reason = "GPUI view signatures, theme hex colors, and layout math"
 )]
 
+#[macro_use(tr, trn)]
+extern crate gchat_core;
+
 mod about;
 mod agent_dialog;
 mod calendar;
@@ -68,6 +71,7 @@ mod console;
 mod conv_list;
 mod conversation;
 mod conversation_info;
+mod dates;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod drafts;
@@ -272,6 +276,8 @@ fn main() {
     .with_writer(std::io::stderr)
     .try_init();
   let _ = std::fs::remove_dir_all(gchat_core::scratch_dir());
+  let settings = Settings::load();
+  gchat_core::language::initialize(settings.language.as_deref());
   clock::warm();
   let core = Core::start();
   // The webviews (sign-in, the viewer, Mail's emails) are WebKitGTK, which runs on X11 only: a Wayland session runs the app through
@@ -286,7 +292,7 @@ fn main() {
     init(cx);
     #[cfg(target_os = "linux")]
     emoji_font::register(cx);
-    cx.set_global(Settings::load());
+    cx.set_global(settings);
     let whats_new = changelog::after_update(cx);
     #[cfg(target_os = "linux")]
     desktop_entry::start(cx);

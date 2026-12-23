@@ -70,7 +70,7 @@ struct Refused;
 
 impl std::fmt::Display for Refused {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str("Google Calendar refused the session")
+    f.write_str(tr!("google.calendar_session_refused"))
   }
 }
 
@@ -217,7 +217,7 @@ impl Client {
         let me = attendees
           .iter_mut()
           .find(|attendee| attendee["self"].as_bool() == Some(true))
-          .ok_or_else(|| anyhow!("you are not a guest of this event"))?;
+          .ok_or_else(|| anyhow!(tr!("google.calendar_not_guest")))?;
         me["responseStatus"] = json!(rsvp_name(rsvp));
         let body = json!({ "attendees": attendees });
         session
@@ -243,7 +243,7 @@ impl Session {
     let cookies = read_cookies(signed.cookie_path())?;
     let apisids = apisids(&cookies);
     if apisids.is_empty() {
-      bail!("the Google session has no SAPISID cookie; sign in again");
+      bail!(tr!("google.session_missing"));
     }
     let http = browser::client()
       .cookie_provider(Arc::new(jar(&cookies)))
@@ -252,15 +252,15 @@ impl Session {
       .build()?;
     let landing = open_page(&http, PAGE, "calendar.google.com")
       .await
-      .context("Google Calendar did not answer")?;
+      .context(tr!("google.calendar_no_answer"))?;
     let Landing::Page { landed, text: page } = landing else {
-      bail!("Google Calendar did not open");
+      bail!(tr!("google.calendar_open"));
     };
     if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
     if landed.host() != Some("calendar.google.com") {
-      bail!("Google Calendar did not open");
+      bail!(tr!("google.calendar_open"));
     }
     let mut session = Self {
       http,
@@ -275,7 +275,7 @@ impl Session {
         return Ok(session);
       }
     }
-    bail!("Google Calendar did not accept the session")
+    bail!(tr!("google.calendar_session"))
   }
 
   /// `SAPISIDHASH <time>_<sha1>` for each SAPISID cookie, as the web app signs a call from its origin.
@@ -316,7 +316,7 @@ impl Session {
         .ok()
         .and_then(|answer| answer["error"]["message"].as_str().map(str::to_string))
         .unwrap_or_else(|| status.to_string());
-      bail!("Google Calendar: {reason}");
+      bail!(tr!("google.calendar_error", reason = reason));
     }
     if text.trim().is_empty() {
       return Ok(Value::Null);
@@ -356,7 +356,10 @@ impl Session {
     let mut tasks = tokio::task::JoinSet::new();
     for calendar in calendars.iter().filter(|calendar| calendar.access != CalendarAccess::FreeBusy) {
       let (session, calendar) = (self.clone(), calendar.clone());
-      tasks.spawn(async move { session.events(&calendar, start, end).await });
+      // The per-calendar error and its context are both built in the child task.
+      tasks.spawn(crate::language::display_in(crate::language::display_tag(), async move {
+        session.events(&calendar, start, end).await
+      }));
     }
     let mut events = Vec::new();
     let mut failure = None;
@@ -397,7 +400,7 @@ impl Session {
       }
       let answer = match self.call(Method::GET, &path, &query, None).await {
         Ok(answer) => answer,
-        Err(error) => return Err(error.context(format!("reading {}", calendar.name))),
+        Err(error) => return Err(error.context(tr!("google.calendar_read", name = calendar.name))),
       };
       let items = answer["items"].as_array().map_or_default(Vec::as_slice);
       events.extend(items.iter().filter_map(|item| event_from(item, calendar)));
@@ -443,7 +446,7 @@ impl Session {
       .await?;
     if draft.calendar_id != *calendar_id {
       if series.is_some() && draft.scope == EditScope::This {
-        bail!("a single occurrence cannot move to another calendar; change all events instead");
+        bail!(tr!("google.calendar_move_series"));
       }
       let path = format!("{path}/move");
       let destination = ("destination", draft.calendar_id.clone());
@@ -816,7 +819,7 @@ fn event_from(item: &Value, calendar: &Calendar) -> Option<CalendarEvent> {
     title: item["summary"]
       .as_str()
       .filter(|title| !title.trim().is_empty())
-      .unwrap_or("(No title)")
+      .unwrap_or_default()
       .to_string(),
     start,
     end: end.max(start),
@@ -1114,8 +1117,27 @@ mod tests {
     });
     let event = event_from(&invite, &calendar(CalendarAccess::Owner)).expect("parses");
     assert_eq!(event.my_rsvp, Some(Rsvp::NeedsAction));
-    assert_eq!(event.title, "(No title)");
+    assert_eq!(event.title, "");
     assert!(!event.can_edit && event.can_delete);
+  }
+
+  #[test]
+  fn editing_an_untitled_event_does_not_save_a_display_label() {
+    for (summary, expected) in [(Value::Null, ""), (json!("  "), ""), (json!("(No title)"), "(No title)")] {
+      let item = json!({
+        "id": "event", "summary": summary,
+        "start": { "date": "2026-11-26" }, "end": { "date": "2026-11-27" }
+      });
+      let event = event_from(&item, &calendar(CalendarAccess::Owner)).expect("event");
+      let draft = EventDraft {
+        title: event.title,
+        start: event.start,
+        end: event.end,
+        all_day: event.all_day,
+        ..EventDraft::default()
+      };
+      assert_eq!(event_body(&draft, Some(&item)).expect("patch")["summary"], expected);
+    }
   }
 
   #[test]

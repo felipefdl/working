@@ -25,11 +25,15 @@ impl Identity {
   /// The identity of one device of the page whose id is `debug_id`.
   pub fn new(debug_id: &str) -> Self {
     let instance = format!("boq_hlane{:08X}", rand::random::<u32>());
+    Self::for_device(debug_id, &instance, crate::language::tag())
+  }
+
+  fn for_device(debug_id: &str, instance: &str, locale: &str) -> Self {
     Self(
       [
         bytes(1, &varint(1, 53)),
         bytes(2, &[bytes(1, instance.as_bytes()), bytes(4, debug_id.as_bytes())].concat()),
-        bytes(4, b"en"),
+        bytes(4, locale.as_bytes()),
         // The same client the `x-goog-meeting-rtcclient` header names.
         bytes(
           7,
@@ -549,6 +553,19 @@ mod tests {
         on: false,
       }]
     );
+  }
+
+  #[test]
+  fn opening_frame_carries_the_pages_language_in_its_identity() {
+    for locale in ["en", "pt-BR"] {
+      let who = Identity::for_device("boq_hlane_test", "boq_hlane00000000", locale);
+      let frame = super::open(1, 2, "session", &who);
+      let fields = super::wire::parse(&frame).expect("frame");
+      let request = super::wire::message(&fields, 1).expect("request");
+      let open = super::wire::message(&request, 3).expect("open");
+      let identity = super::wire::message(&open, 1).expect("identity");
+      assert_eq!(super::wire::text(&identity, 4).as_deref(), Some(locale));
+    }
   }
 
   #[test]

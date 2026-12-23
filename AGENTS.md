@@ -50,6 +50,7 @@ Native desktop app for the signed-in Google account's Chat, Gmail, Calendar, and
 Work that waits on a trigger. When a change you are making meets an item's trigger, do the item in that change without being asked, then delete the item. An item is a trigger and what to do.
 
 - **Trigger: a trackpad check on a Mac.** Scroll a long HTML email in Mail with a trackpad for a few seconds. If it never flickers over the thread's subject line, delete this item and its note in [docs/workarounds.md](docs/workarounds.md) (which has the history); if it still does, tell the developer, who decides whether to reopen longbridge/gpui-kit#4057.
+- **Trigger: updating GPUI Kit to a release that includes `DatePickerState::date_formatter` ([#5108](https://github.com/longbridge/gpui-kit/pull/5108)).** Move `gpui-kit` and `gpui-webview` back to crates.io together, remove the source exception in `deny.toml`, and check the Calendar and Meet pickers in `just demo`.
 
 ## Commands
 

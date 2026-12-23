@@ -34,14 +34,14 @@ pub enum Mode {
 impl Mode {
   pub const ALL: [Self; 6] = [Self::Day, Self::Week, Self::Month, Self::Year, Self::Schedule, Self::FourDays];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::Day => "Day",
-      Self::Week => "Week",
-      Self::Month => "Month",
-      Self::Year => "Year",
-      Self::Schedule => "Schedule",
-      Self::FourDays => "4 days",
+      Self::Day => tr!("calendar.day"),
+      Self::Week => tr!("calendar.week"),
+      Self::Month => tr!("calendar.month"),
+      Self::Year => tr!("calendar.year"),
+      Self::Schedule => tr!("calendar.schedule"),
+      Self::FourDays => tr!("calendar.four_days"),
     }
   }
 
@@ -108,11 +108,6 @@ pub fn sub_days(date: Date, days: u64) -> Date {
   i64::try_from(days).ok().and_then(|days| shift(date, -days)).unwrap_or(date)
 }
 
-/// The Sunday on or before `date`.
-pub fn week_start(date: Date) -> Date {
-  shift(date, -i64::from(date.weekday().to_sunday_zero_offset())).unwrap_or(date)
-}
-
 pub fn month_start(date: Date) -> Date {
   date.first_of_month()
 }
@@ -131,12 +126,12 @@ pub fn add_months(date: Date, months: u32, forward: bool) -> Date {
     .unwrap_or(date)
 }
 
-/// The weeks a month's grid shows: whole weeks from the Sunday on or before the 1st through the month's last day.
+/// Whole weeks covering the month, starting on the region's first day of the week.
 pub fn month_weeks(anchor: Date) -> Vec<Vec<Date>> {
   let first = month_start(anchor);
   let next = add_months(first, 1, true);
   let mut weeks = Vec::new();
-  let mut day = week_start(first);
+  let mut day = crate::dates::week_start(first);
   while day < next {
     weeks.push((0..7).map(|offset| add_days(day, offset)).collect());
     day = add_days(day, 7);
@@ -150,7 +145,7 @@ pub fn days(mode: Mode, anchor: Date) -> Vec<Date> {
   match mode {
     Mode::Day => vec![anchor],
     Mode::FourDays => run(anchor, 4),
-    Mode::Week => run(week_start(anchor), 7),
+    Mode::Week => run(crate::dates::week_start(anchor), 7),
     Mode::Month => month_weeks(anchor).into_iter().flatten().collect(),
     Mode::Schedule => run(anchor, SCHEDULE_DAYS),
     Mode::Year => {
@@ -187,26 +182,15 @@ pub fn step(mode: Mode, anchor: Date, forward: bool) -> Date {
   }
 }
 
-/// `November 2026`, or `Nov – Dec 2026` and `Dec 2026 – Jan 2027` for days in two months.
-fn months_title(first: Date, last: Date) -> String {
-  if (first.year(), first.month()) == (last.year(), last.month()) {
-    first.strftime("%B %Y").to_string()
-  } else if first.year() == last.year() {
-    format!("{} – {}", first.strftime("%b"), last.strftime("%b %Y"))
-  } else {
-    format!("{} – {}", first.strftime("%b %Y"), last.strftime("%b %Y"))
-  }
-}
-
 /// What the toolbar names the time on screen.
 pub fn title(mode: Mode, anchor: Date) -> String {
   match mode {
-    Mode::Day => anchor.strftime("%B %-d, %Y").to_string(),
-    Mode::Month => anchor.strftime("%B %Y").to_string(),
-    Mode::Year => anchor.strftime("%Y").to_string(),
+    Mode::Day => crate::dates::long_date(anchor),
+    Mode::Month => crate::dates::month_year(anchor),
+    Mode::Year => anchor.year().to_string(),
     Mode::Week | Mode::FourDays | Mode::Schedule => {
       let days = days(mode, anchor);
-      months_title(days.first().copied().unwrap_or(anchor), days.last().copied().unwrap_or(anchor))
+      crate::dates::month_range(days.first().copied().unwrap_or(anchor), days.last().copied().unwrap_or(anchor))
     },
   }
 }
@@ -512,25 +496,22 @@ fn when_line_with(event: &CalendarEvent, h24: bool) -> String {
   let (first, last) = event_days(event);
   if event.all_day {
     if first == last {
-      return first.strftime("%A, %B %-d").to_string();
+      return crate::dates::full_weekday_month_day(first);
     }
-    if (first.year(), first.month()) == (last.year(), last.month()) {
-      return format!("{} – {}", first.strftime("%b %-d"), last.strftime("%-d, %Y"));
-    }
-    return format!("{} – {}", first.strftime("%b %-d"), last.strftime("%b %-d, %Y"));
+    return crate::dates::date_range(first, last);
   }
   if first == last {
     return format!(
       "{} ⋅ {}",
-      first.strftime("%A, %B %-d"),
+      crate::dates::full_weekday_month_day(first),
       clock_range_with(event.start, event.end, h24)
     );
   }
   format!(
     "{}, {} – {}, {}",
-    first.strftime("%b %-d"),
+    crate::dates::day(first),
     clock_with(event.start, h24),
-    last.strftime("%b %-d"),
+    crate::dates::day(last),
     clock_with(event.end, h24)
   )
 }
@@ -538,12 +519,30 @@ fn when_line_with(event: &CalendarEvent, h24: bool) -> String {
 /// When an event starts, as its reminder says it: `Starting now`, `In 10 minutes`, `In 1 hour`, `In 2 hours 30
 /// minutes`.
 pub fn starts_in(minutes: u32) -> String {
-  let unit = |count: u32, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
   match (minutes / 60, minutes % 60) {
-    (0, 0) => "Starting now".into(),
-    (0, rest) => format!("In {}", unit(rest, "minute", "minutes")),
-    (hours, 0) => format!("In {}", unit(hours, "hour", "hours")),
-    (hours, rest) => format!("In {} {}", unit(hours, "hour", "hours"), unit(rest, "minute", "minutes")),
+    (0, 0) => tr!("calendar.starts_now").to_owned(),
+    (0, rest) => trn!("calendar.starts_minutes", rest),
+    (hours, 0) => trn!("calendar.starts_hours", hours),
+    (hours, rest) => trn!("calendar.starts_hours_minutes", hours, minutes = trn!("calendar.minutes", rest)),
+  }
+}
+
+/// A missing title gets a label only for display, never in an editable or stored event.
+pub fn event_title(title: &str) -> &str {
+  if title.is_empty() {
+    tr!("common.no_title")
+  } else {
+    title
+  }
+}
+
+/// Both the editor and the event card show custom reminders set on another device.
+pub fn reminder_time(minutes: u32) -> String {
+  match minutes {
+    0 => tr!("calendar.at_event_time").to_owned(),
+    _ if minutes.is_multiple_of(1440) => trn!("calendar.days_before", minutes / 1440),
+    _ if minutes.is_multiple_of(60) => trn!("calendar.hours_before", minutes / 60),
+    _ => trn!("calendar.minutes_before", minutes),
   }
 }
 
@@ -696,7 +695,7 @@ mod tests {
     assert_eq!(weeks.len(), 5);
     assert_eq!(weeks.first().and_then(|week| week.first()), Some(&date(2026, 11, 1)));
     assert_eq!(weeks.last().and_then(|week| week.last()), Some(&date(2026, 12, 5)));
-    assert_eq!(week_start(date(2026, 11, 13)), date(2026, 11, 8));
+    assert_eq!(crate::dates::week_start(date(2026, 11, 13)), date(2026, 11, 8));
     assert_eq!(month_weeks(date(2026, 8, 10)).len(), 6);
   }
 
@@ -850,7 +849,17 @@ mod tests {
 
 #[cfg(test)]
 mod starts_in_tests {
-  use super::starts_in;
+  use super::{reminder_time, starts_in};
+
+  #[test]
+  fn custom_reminders_use_the_largest_exact_unit() {
+    assert_eq!(reminder_time(0), "At the time of the event");
+    assert_eq!(reminder_time(1), "1 minute before");
+    assert_eq!(reminder_time(61), "61 minutes before");
+    assert_eq!(reminder_time(120), "2 hours before");
+    assert_eq!(reminder_time(1440), "1 day before");
+    assert_eq!(reminder_time(2880), "2 days before");
+  }
 
   #[test]
   fn a_reminder_says_when_its_event_starts() {
@@ -858,6 +867,7 @@ mod starts_in_tests {
     assert_eq!(starts_in(1), "In 1 minute");
     assert_eq!(starts_in(10), "In 10 minutes");
     assert_eq!(starts_in(60), "In 1 hour");
+    assert_eq!(starts_in(61), "In 1 hour 1 minute");
     assert_eq!(starts_in(150), "In 2 hours 30 minutes");
     assert_eq!(starts_in(1440), "In 24 hours");
   }

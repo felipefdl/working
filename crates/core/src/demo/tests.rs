@@ -642,6 +642,23 @@ fn the_demo_calendar_lists_calendars_and_sorted_events() {
 }
 
 #[test]
+fn a_blank_event_title_stays_empty_for_the_editor() {
+  use crate::model::EventDraft;
+  let (mut demo, events) = demo();
+  let start = 1_800_000_000_000_001;
+  demo.handle(Command::SaveEvent(Box::new(EventDraft {
+    calendar_id: "amorgan@example.com".into(),
+    title: "  ".into(),
+    start,
+    end: start + 3_600_000_000,
+    ..EventDraft::default()
+  })));
+  let held = week_of_events(&mut demo, &events);
+  let created = held.iter().find(|event| event.start == start).expect("created");
+  assert_eq!(created.title, "");
+}
+
+#[test]
 fn saving_creates_edits_and_deletes_an_event() {
   use crate::model::{EditScope, EventDraft};
   let (mut demo, events) = demo();

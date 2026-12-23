@@ -167,7 +167,7 @@ impl Render for ListenDialog {
                   .text_size(FONT_MD)
                   .font_weight(FontWeight::MEDIUM)
                   .text_color(rgb(MUTED))
-                  .child("Server address"),
+                  .child(tr!("settings.server.address_title")),
               )
               .child(
                 div()
@@ -189,20 +189,20 @@ impl Render for ListenDialog {
               .pb_4()
               .gap_3()
               .child(Self::field(
-                "Address",
+                tr!("settings.server.address"),
                 &self.address,
                 220.,
                 address.is_some(),
-                "127.0.0.1 is this computer only; 0.0.0.0 is every network this computer is on.",
-                "Not an IP address, such as 127.0.0.1.",
+                tr!("settings.server.address_hint"),
+                tr!("settings.server.address_error"),
               ))
               .child(Self::field(
-                "Port",
+                tr!("settings.server.port"),
                 &self.port,
                 100.,
                 port.is_some(),
-                "A number from 1024 to 65535.",
-                "Not a port: a number from 1024 to 65535.",
+                tr!("settings.server.port_hint"),
+                tr!("settings.server.port_error"),
               )),
           )
           .child(
@@ -215,9 +215,9 @@ impl Render for ListenDialog {
               .justify_end()
               .border_t_1()
               .border_color(rgb(BORDER))
-              .child(plain_button("listen-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(ListenEvent::Close))))
+              .child(plain_button("listen-cancel", tr!("common.cancel")).on_click(cx.listener(|_, _, _, cx| cx.emit(ListenEvent::Close))))
               .child(
-                primary_button("listen-save", "Save", valid)
+                primary_button("listen-save", tr!("common.save"), valid)
                   .when(valid, |save| save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
               ),
           ),

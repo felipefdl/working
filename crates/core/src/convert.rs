@@ -19,9 +19,9 @@ use prost::Message as _;
 
 use crate::markup::Parsed;
 use crate::model::{
-  Attachment, AttachmentKind, Card, CardAction, CardButton, CardLine, CardSection, Chip, ChipKind, EmojiWire, Group,
-  GroupId, GroupKind, Message, Notify, Placement, Quote, Reaction, ReadReceipt, SectionId, SidebarSection,
-  SlashCommand, Snippet, Span, SpanKind, UnreadKinds, User,
+  Attachment, AttachmentKind, Card, CardAction, CardButton, CardLine, CardSection, ChatNotice, Chip, ChipKind,
+  EmojiWire, Group, GroupId, GroupKind, GroupName, MembershipChange, Message, Notify, Placement, Quote, Reaction,
+  ReadReceipt, SectionId, SidebarSection, SlashCommand, Snippet, Span, SpanKind, UnreadKinds, User,
 };
 use crate::proto;
 
@@ -149,33 +149,12 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
     .as_ref()
     .and_then(|users| users.group_name.clone())
     .unwrap_or_default();
-  let name = if !room_name.is_empty() {
-    room_name
-  } else if !given_name.is_empty() {
-    given_name
-  } else if members.len() == 1 && kind == GroupKind::GroupDm {
-    // A group chat left with one other person, labeled as the web app does.
-    format!("Group: {}", members.first().map_or_default(|user| user.name.as_str()))
-  } else if members.len() == 1 {
-    members.first().map_or_default(|user| user.name.clone())
+  let (name, name_source) = if !room_name.trim().is_empty() {
+    (room_name, GroupName::Named)
+  } else if !given_name.trim().is_empty() {
+    (given_name, GroupName::Named)
   } else {
-    let first_names: Vec<&str> = members
-      .iter()
-      .map(|user| {
-        if user.first_name.is_empty() {
-          user.name.as_str()
-        } else {
-          user.first_name.as_str()
-        }
-      })
-      .collect();
-    first_names.join(", ")
-  };
-  // Every participant is unknown (deleted accounts): still give the row something to show and sort by.
-  let name = if name.trim().is_empty() {
-    "Unknown".to_string()
-  } else {
-    name
+    participant_name(kind, &members)
   };
   let avatar_url = match kind {
     GroupKind::Dm | GroupKind::App => members.first().and_then(|user| user.avatar_url.clone()),
@@ -222,12 +201,8 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
         id: id.to_string(),
         name: name.to_string(),
       },
-      // Before the sidebar is read, the section is named for what it is; once read, a section it does not list is
-      // gone, and the conversation is back in the section of its kind.
-      None if sidebar.is_empty() => Placement::Custom {
-        id: id.to_string(),
-        name: "Section".into(),
-      },
+      // The section has no name until the sidebar arrives. If the sidebar omits it, it is gone.
+      None if sidebar.is_empty() => Placement::Custom { id: id.to_string(), name: String::new() },
       None => Placement::ByKind,
     },
   };
@@ -238,6 +213,7 @@ pub fn group(item: &proto::WorldItemLite, me: &str, users: &Users, sidebar: &[Ro
     id,
     kind,
     name,
+    name_source,
     avatar_url,
     emoji: emoji.filter(|emoji| !emoji.is_empty()),
     member_ids,
@@ -451,18 +427,32 @@ fn shown_name(profile: Option<&proto::User>, users: &Users) -> Option<String> {
   (!name.is_empty()).then_some(name)
 }
 
-fn names_list(names: &[String]) -> String {
-  match names {
-    [] => String::new(),
-    [one] => one.clone(),
-    [first, second] => format!("{first} and {second}"),
-    _ => {
-      let Some((last, rest)) = names.split_last() else {
-        return String::new();
-      };
-      format!("{}, and {last}", rest.join(", "))
-    },
-  }
+/// A conversation without a title, named for the people left in it.
+pub(crate) fn participant_name(kind: GroupKind, members: &[&User]) -> (String, GroupName) {
+  let mut name = match members {
+    [one] => one.name.clone(),
+    many => many
+      .iter()
+      .map(|user| {
+        if user.first_name.is_empty() {
+          &user.name
+        } else {
+          &user.first_name
+        }
+      })
+      .map(String::as_str)
+      .filter(|name| !name.trim().is_empty())
+      .collect::<Vec<_>>()
+      .join(", "),
+  };
+  let source = if name.trim().is_empty() {
+    GroupName::Unknown
+  } else if members.len() == 1 && kind == GroupKind::GroupDm {
+    GroupName::SingleParticipant(std::mem::take(&mut name))
+  } else {
+    GroupName::Participants
+  };
+  (source.label(crate::language::tag()).unwrap_or(name), source)
 }
 
 /// The name of a member a change affects: a person's, else the group's.
@@ -471,71 +461,79 @@ fn member_name(member: &proto::Member, users: &Users) -> Option<String> {
     .or_else(|| member.roster.as_ref()?.name.clone().filter(|name| !name.is_empty()))
 }
 
-/// The line Google Chat shows for a membership change, from its annotation. `None` when the annotation cannot
-/// name everyone it affects, so the server's own `text_body` stays.
-fn membership_text(message: &proto::Message, users: &Users) -> Option<String> {
+/// A tombstone or membership event. When the annotation cannot name everyone, keep Google's own text.
+fn notice(message: &proto::Message, users: &Users) -> Option<ChatNotice> {
   use proto::membership_changed_metadata::Type;
+  if let Some(tombstone) = &message.tombstone_metadata {
+    use proto::message::tombstone_metadata::TombstoneType;
+    return Some(ChatNotice::Deleted {
+      by_author: tombstone.tombstone_type == Some(TombstoneType::Creator as i32),
+    });
+  }
   let meta = message
     .annotations
     .iter()
     .find_map(|annotation| annotation.membership_changed.as_ref())?;
-  if meta.affected_member_profiles.len() < meta.affected_members.len().max(meta.affected_memberships.len()) {
+  if meta.affected_member_profiles.is_empty()
+    || meta.affected_member_profiles.len() < meta.affected_members.len().max(meta.affected_memberships.len())
+  {
     return None;
   }
-  let initiator = shown_name(meta.initiator_profile.as_ref(), users);
-  let affected: Vec<String> = meta
+  let change = match Type::try_from(meta.r#type?).ok()? {
+    Type::Invited => MembershipChange::Invited,
+    Type::Added | Type::BotAdded => MembershipChange::Added,
+    Type::Joined => MembershipChange::Joined,
+    Type::Left => MembershipChange::Left,
+    Type::Removed | Type::BotRemoved | Type::KickedDueToOtrConflict => MembershipChange::Removed,
+    _ => return None,
+  };
+  let people = meta
     .affected_member_profiles
     .iter()
     .map(|member| member_name(member, users))
     .collect::<Option<_>>()?;
-  let people = names_list(&affected);
-  let was = if affected.len() == 1 { "was" } else { "were" };
-  match meta.r#type.and_then(|value| Type::try_from(value).ok()) {
-    Some(Type::Invited) if !people.is_empty() => Some(match initiator {
-      Some(who) => format!("{who} invited {people}"),
-      None => format!("{people} {was} invited"),
-    }),
-    Some(Type::Added | Type::BotAdded) if !people.is_empty() => Some(match initiator {
-      Some(who) => format!("{who} added {people}"),
-      None => format!("{people} {was} added"),
-    }),
-    Some(Type::Joined) if !people.is_empty() => Some(format!("{people} joined")),
-    Some(Type::Left) if !people.is_empty() => Some(format!("{people} left")),
-    Some(Type::Removed | Type::BotRemoved | Type::KickedDueToOtrConflict) if !people.is_empty() => {
-      Some(match initiator {
-        Some(who) => format!("{who} removed {people}"),
-        None => format!("{people} {was} removed"),
-      })
-    },
-    _ => None,
-  }
+  Some(ChatNotice::Membership {
+    change,
+    actor: shown_name(meta.initiator_profile.as_ref(), users),
+    people,
+  })
 }
 
 pub fn snippet(message: &proto::Message, users: &Users) -> Option<Snippet> {
   let (sender_id, sender_name, _) = sender(message, users);
-  let body = membership_text(message, users).or_else(|| {
-    let text = message.text_body.as_ref()?;
-    if !message.annotations.iter().any(|a| a.custom_emoji_metadata.is_some()) {
+  let notice = notice(message, users).or_else(|| {
+    if message.text_body.as_deref().is_some_and(|text| !text.trim().is_empty()) {
       return None;
     }
-    let (spans, _) = annotations(text, &message.annotations);
-    Some(show_custom_emoji(text.clone(), spans).0)
-  });
-  let text = match body.as_deref().or(message.text_body.as_deref()) {
-    Some(text) if !text.trim().is_empty() => text.split_whitespace().collect::<Vec<_>>().join(" "),
-    _ if message
+    let meet = message
       .annotations
       .iter()
-      .any(|annotation| annotation.r#type == Some(proto::AnnotationType::VideoCall as i32)) =>
-    {
-      crate::model::MEET_PREVIEW.to_string()
-    },
-    _ => crate::model::ATTACHMENT_PREVIEW.to_string(),
+      .any(|annotation| annotation.r#type == Some(proto::AnnotationType::VideoCall as i32));
+    Some(if meet {
+      ChatNotice::Meeting
+    } else {
+      ChatNotice::Attachment
+    })
+  });
+  let text = if let Some(notice) = &notice {
+    notice.text(crate::language::tag())
+  } else {
+    let raw = message.text_body.as_deref().unwrap_or_default();
+    let expanded;
+    let text = if message.annotations.iter().any(|a| a.custom_emoji_metadata.is_some()) {
+      let (spans, _) = annotations(raw, &message.annotations);
+      expanded = show_custom_emoji(raw.to_string(), spans).0;
+      expanded.as_str()
+    } else {
+      raw
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
   };
   Some(Snippet {
     sender_id,
     sender_name,
     text,
+    notice: notice.map(Into::into),
     time: message.create_time.unwrap_or(0),
   })
 }
@@ -1157,11 +1155,7 @@ fn card(item: &proto::JAddOnsCardItem, id: &str) -> Card {
         line(String::new(), rich(pair.bottom_label.as_ref()));
         if let Some(url) = click_url(pair.on_click.as_ref()) {
           buttons.push(CardButton {
-            label: if content.is_empty() {
-              "Open".to_string()
-            } else {
-              content
-            },
+            label: content,
             url: Some(url),
             action: None,
           });
@@ -1214,21 +1208,16 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
   let topic = id.parent_id.as_ref()?.topic_id.as_ref()?;
   let group = group_id(topic.group_id.as_ref()?)?;
   let (sender_id, sender_name, sender_avatar) = sender(message, users);
-  // A deleted message is a line of the conversation, as Google Chat shows it: the server keeps nothing else of it.
-  let tombstone = message.tombstone_metadata.as_ref().map(|tombstone| {
-    use proto::message::tombstone_metadata::TombstoneType;
-    if tombstone.tombstone_type == Some(TombstoneType::Creator as i32) {
-      "Message deleted by its author"
-    } else {
-      "Message deleted"
-    }
-  });
-  let text = tombstone.map_or_else(
-    || membership_text(message, users).unwrap_or_else(|| message.text_body.clone().unwrap_or_default()),
-    str::to_string,
-  );
-  let (spans, attachments) = annotations(&text, &message.annotations);
-  let (text, spans) = show_custom_emoji(text, spans);
+  let notice = notice(message, users);
+  let (text, spans, attachments) = if let Some(notice) = &notice {
+    // Wire offsets refer to Google's original text, not to the localized sentence.
+    (notice.text(crate::language::tag()), Vec::new(), Vec::new())
+  } else {
+    let text = message.text_body.clone().unwrap_or_default();
+    let (spans, attachments) = annotations(&text, &message.annotations);
+    let (text, spans) = show_custom_emoji(text, spans);
+    (text, spans, attachments)
+  };
   let reactions = message.reactions.iter().filter_map(reaction_from).collect();
   let cards: Vec<Card> = message
     .attachments
@@ -1294,11 +1283,12 @@ pub fn message(message: &proto::Message, users: &Users) -> Option<Message> {
     sender_name,
     sender_avatar,
     text,
+    system: notice.is_some() || message.message_type == Some(proto::message::MessageType::SystemMessage as i32),
+    notice: notice.map(Into::into),
     spans,
     time: message.create_time.unwrap_or(0),
     update_time: message.last_update_time.unwrap_or(0),
     edited: message.last_edit_time.unwrap_or(0) > 0,
-    system: tombstone.is_some() || message.message_type == Some(proto::message::MessageType::SystemMessage as i32),
     reactions,
     attachments,
     cards,
@@ -1973,6 +1963,10 @@ mod tests {
     }];
     let shown = message(&wire, &Users::default()).expect("the line");
     assert_eq!(shown.text, "Jordan Park removed Riley Brooks and Sam Okafor");
+    assert_eq!(
+      shown.notice.as_ref().expect("named removal").text("pt-BR"),
+      "Jordan Park removeu Riley Brooks e Sam Okafor"
+    );
   }
 
   /// What a notice shows for `Jordan Park` adding `members`.
@@ -1990,6 +1984,58 @@ mod tests {
       ..Default::default()
     }];
     message(&wire, users).expect("the line").text
+  }
+
+  #[test]
+  fn a_notice_without_an_actor_agrees_with_the_people_named() {
+    let mut wire = wire_message();
+    let mut members = Vec::new();
+    for (id, name, expected) in [
+      ("one", "João", "João recebeu um convite"),
+      ("two", "Lívia", "João e Lívia receberam um convite"),
+      ("three", "José", "João, Lívia e José receberam um convite"),
+    ] {
+      members.push(person_member(id, name));
+      wire.annotations = vec![proto::Annotation {
+        membership_changed: Some(proto::MembershipChangedMetadata {
+          r#type: Some(proto::membership_changed_metadata::Type::Invited as i32),
+          affected_member_profiles: members.clone(),
+          ..Default::default()
+        }),
+        ..Default::default()
+      }];
+      let snippet = super::snippet(&wire, &Users::default()).expect("invitation");
+      assert_eq!(snippet.notice.unwrap().text("pt-BR"), expected);
+    }
+  }
+
+  #[test]
+  fn preview_labels_come_from_the_attachment_not_the_literal_text() {
+    let users = Users::default();
+    let mut wire = wire_message();
+    wire.message_type = Some(proto::message::MessageType::UserMessage as i32);
+    let attachment = super::snippet(&wire, &users).unwrap();
+    assert_eq!(attachment.notice.unwrap().text("pt-BR"), "Enviou um anexo");
+    wire.annotations = vec![proto::Annotation {
+      r#type: Some(proto::AnnotationType::VideoCall as i32),
+      video_call_metadata: Some(proto::VideoCallMetadata {
+        meeting_space: Some(proto::MeetingSpace {
+          meeting_url: Some("https://meet.google.com/abc-defg-hij".into()),
+          ..Default::default()
+        }),
+        ..Default::default()
+      }),
+      ..Default::default()
+    }];
+    let meet = super::snippet(&wire, &users).unwrap();
+    let posted = message(&wire, &users).unwrap();
+    assert_eq!(crate::model::Snippet::from_message(&posted), meet);
+    assert_eq!(posted.preview(), "Shared a Meet link");
+    assert_eq!(meet.notice.unwrap().text("pt-BR"), "Compartilhou um link do Meet");
+    wire.text_body = Some("Shared a Meet link".into());
+    let literal = super::snippet(&wire, &users).unwrap();
+    assert_eq!(literal.text, "Shared a Meet link");
+    assert!(literal.notice.is_none());
   }
 
   fn person_member(id: &str, name: &str) -> proto::Member {
@@ -2084,6 +2130,11 @@ mod tests {
     let by_author = message(&wire(Some(TombstoneType::Creator)), &users).expect("the tombstone");
     assert!(by_author.system);
     assert_eq!(by_author.text, "Message deleted by its author");
+    assert_eq!(by_author.notice.as_ref().unwrap().text("pt-BR"), "Mensagem excluída pelo autor");
+    assert_eq!(
+      super::snippet(&wire(Some(TombstoneType::Creator)), &users).unwrap(),
+      crate::model::Snippet::from_message(&by_author)
+    );
     assert_eq!(message(&wire(None), &users).expect("the tombstone").text, "Message deleted");
   }
 

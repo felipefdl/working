@@ -20,24 +20,33 @@ pub const fn mailboxes() -> [Mailbox; 4] {
 /// The switcher's name for a mailbox.
 pub fn mailbox_label(mailbox: &Mailbox) -> String {
   match mailbox {
-    Mailbox::Inbox => "Inbox".into(),
-    Mailbox::Starred => "Starred".into(),
-    Mailbox::Sent => "Sent".into(),
-    Mailbox::All => "All mail".into(),
-    Mailbox::Label(_) => "Label".into(),
-    Mailbox::Search(query) => format!("Results for \"{query}\""),
+    Mailbox::Inbox => tr!("mail.inbox").into(),
+    Mailbox::Starred => tr!("common.starred").into(),
+    Mailbox::Sent => tr!("mail.sent").into(),
+    Mailbox::All => tr!("mail.all").into(),
+    Mailbox::Label(_) => tr!("mail.label").into(),
+    Mailbox::Search(query) => tr!("mail.results", query = query),
   }
 }
 
 /// What an empty mailbox says.
 pub fn empty_text(mailbox: &Mailbox) -> String {
   match mailbox {
-    Mailbox::Inbox => "Your inbox is empty".into(),
-    Mailbox::Starred => "No starred mail".into(),
-    Mailbox::Sent => "No sent mail".into(),
-    Mailbox::All => "No mail".into(),
-    Mailbox::Label(_) => "No mail has this label".into(),
-    Mailbox::Search(query) => format!("No mail matches \"{query}\""),
+    Mailbox::Inbox => tr!("mail.empty_inbox").into(),
+    Mailbox::Starred => tr!("mail.empty_starred").into(),
+    Mailbox::Sent => tr!("mail.empty_sent").into(),
+    Mailbox::All => tr!("mail.empty_all").into(),
+    Mailbox::Label(_) => tr!("mail.empty_label").into(),
+    Mailbox::Search(query) => tr!("mail.empty_results", query = query),
+  }
+}
+
+/// Keep the placeholder out of the thread data and of outgoing replies.
+pub fn display_subject(subject: &str) -> &str {
+  if subject.is_empty() {
+    tr!("common.no_subject")
+  } else {
+    subject
   }
 }
 
@@ -70,13 +79,13 @@ pub fn is_me(address: &MailAddress, me: &str) -> bool {
 pub fn senders_line(senders: &[MailAddress], messages: u32, me: &str) -> String {
   let names = match senders {
     [] => String::new(),
-    [one] if is_me(one, me) => "You".into(),
+    [one] if is_me(one, me) => tr!("common.you").into(),
     [one] => person(one).to_string(),
     many => many
       .iter()
       .map(|sender| {
         if is_me(sender, me) {
-          "You"
+          tr!("common.you")
         } else {
           first_name(sender)
         }
@@ -85,7 +94,7 @@ pub fn senders_line(senders: &[MailAddress], messages: u32, me: &str) -> String 
       .join(", "),
   };
   match (names.is_empty(), messages > 1) {
-    (true, _) => "(no sender)".into(),
+    (true, _) => tr!("mail.no_sender").into(),
     (false, true) => format!("{names} ({messages})"),
     (false, false) => names,
   }
@@ -172,24 +181,28 @@ pub fn label_rows(labels: &[MailLabel], filter: &str, folded: &HashSet<String>) 
   rows
 }
 
+fn recipient_names(people: &[MailAddress]) -> String {
+  people.iter().map(person).collect::<Vec<_>>().join(", ")
+}
+
 /// An email's recipients on one line: `to Jordan Park, Riley Brooks` and, when it has any, `cc …` after them.
 pub fn recipients_line(to: &[MailAddress], cc: &[MailAddress]) -> String {
-  let join = |people: &[MailAddress]| people.iter().map(person).collect::<Vec<_>>().join(", ");
   match (to.is_empty(), cc.is_empty()) {
     (true, true) => String::new(),
-    (false, true) => format!("to {}", join(to)),
-    (true, false) => format!("cc {}", join(cc)),
-    (false, false) => format!("to {}, cc {}", join(to), join(cc)),
+    (false, true) => tr!("mail.recipients_to", to = recipient_names(to)),
+    (true, false) => tr!("mail.recipients_cc", cc = recipient_names(cc)),
+    (false, false) => tr!("mail.recipients_both", to = recipient_names(to), cc = recipient_names(cc)),
   }
 }
 
 /// The recipients of a reply on one line, as its box says them: `To Jordan Park, cc Riley Brooks`.
 pub fn reply_line(to: &[MailAddress], cc: &[MailAddress]) -> String {
-  let line = recipients_line(to, cc);
-  let mut chars = line.chars();
-  chars
-    .next()
-    .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+  match (to.is_empty(), cc.is_empty()) {
+    (true, true) => String::new(),
+    (false, true) => tr!("mail.reply_to", to = recipient_names(to)),
+    (true, false) => tr!("mail.reply_cc", cc = recipient_names(cc)),
+    (false, false) => tr!("mail.reply_both", to = recipient_names(to), cc = recipient_names(cc)),
+  }
 }
 
 /// Whether Reply all reaches someone Reply does not: `all` and `one` are each a reply's `(to, cc)`.
@@ -222,7 +235,7 @@ pub fn size_text(bytes: u64) -> String {
     if tenths >= 100 {
       format!("{}", tenths / 10)
     } else {
-      format!("{}.{}", tenths / 10, tenths % 10)
+      gchat_core::language::tenths(tenths)
     }
   };
   match bytes {
@@ -457,16 +470,16 @@ pub fn compose_blocker(
   let (to_bad, to_count) = check(to);
   let (cc_bad, cc_count) = check(cc);
   if to_bad {
-    return Some("Check the address in To");
+    return Some(tr!("mail.check_to"));
   }
   if cc_bad {
-    return Some("Check the address in Cc");
+    return Some(tr!("mail.check_cc"));
   }
   if to_count + cc_count == 0 {
-    return Some("Add a recipient");
+    return Some(tr!("mail.add_recipient"));
   }
   if subject.trim().is_empty() && body.trim().is_empty() {
-    return Some("Write a subject or a message");
+    return Some(tr!("mail.subject_or_message"));
   }
   None
 }
@@ -487,6 +500,13 @@ mod tests {
 
   fn address(name: &str, email: &str) -> MailAddress {
     MailAddress { name: name.into(), email: email.into() }
+  }
+
+  #[test]
+  fn only_an_absent_subject_gets_a_placeholder() {
+    assert_eq!(display_subject(""), "(no subject)");
+    let raw = " Re: %{subject} <draft> ";
+    assert_eq!(display_subject(raw), raw);
   }
 
   #[test]
@@ -520,6 +540,14 @@ mod tests {
     );
     assert_eq!(recipients_line(&[], std::slice::from_ref(&riley)), "cc rbrooks@example.com");
     assert_eq!(recipients_line(&[], &[]), "");
+  }
+
+  #[test]
+  fn recipient_names_are_not_translation_placeholders() {
+    let primary = [address("Jordan %{cc}", "jpark@example.com")];
+    let copies = [address("Riley %{to}", "rbrooks@example.com")];
+    assert_eq!(recipients_line(&primary, &copies), "to Jordan %{cc}, cc Riley %{to}");
+    assert_eq!(reply_line(&primary, &copies), "To Jordan %{cc}, cc Riley %{to}");
   }
 
   #[test]

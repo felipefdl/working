@@ -63,7 +63,7 @@ impl Engine {
     let refused = if self.readonly {
       Some(READ_ONLY)
     } else if topic_id.is_some() && carried.as_ref().is_some_and(|carried| carried.forward) {
-      Some("A message can be forwarded only as a new message.")
+      Some(tr!("engine.forward_new"))
     } else {
       None
     };
@@ -79,13 +79,13 @@ impl Engine {
         }),
       });
       let attached = files.iter().map(|path| local_attachment(path)).collect();
-      self.add_pending(&group, topic_id.as_deref(), &typed, shown, attached)
+      self.add_pending(&group, topic_id.as_deref(), super::PendingBody::Typed(&typed), shown, attached)
     });
     async move {
       if let Some(refused) = refused {
         bail!(refused);
       }
-      let pending = pending.flatten().ok_or_else(|| anyhow!("the account is not loaded yet"))?;
+      let pending = pending.flatten().ok_or_else(|| anyhow!(tr!("engine.account_loading")))?;
       let result = async {
         let uploads = engine.upload_files(&group, files).await?;
         engine
@@ -122,6 +122,7 @@ impl Engine {
       let typed = markup::reparse(&original.text, &original.spans, text, &chips);
       let mut edited = (*original).clone();
       edited.text.clone_from(&typed.text);
+      edited.notice = None;
       edited.spans = convert::pending_spans(&typed);
       edited.edited = true;
       self.upsert_message(Arc::new(edited), None);
@@ -246,15 +247,13 @@ impl Engine {
     group: GroupId,
   ) -> impl Future<Output = Result<Option<String>>> + Send + 'static {
     let engine = Arc::clone(self);
-    let pending = (!self.readonly).then(|| {
-      let status = markup::parse("Starting a video meeting…", &[]);
-      self.add_pending(&group, None, &status, None, Vec::new())
-    });
+    let pending =
+      (!self.readonly).then(|| self.add_pending(&group, None, super::PendingBody::StartingMeeting, None, Vec::new()));
     async move {
       let Some(pending) = pending else {
         bail!(READ_ONLY)
       };
-      let pending = pending.ok_or_else(|| anyhow!("the account is not loaded yet"))?;
+      let pending = pending.ok_or_else(|| anyhow!(tr!("engine.account_loading")))?;
       let result = engine.start_meet(&group, &pending).await;
       if result.is_err() {
         engine.fail_pending(&group, &pending);

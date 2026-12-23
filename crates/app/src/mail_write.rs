@@ -165,7 +165,11 @@ impl MailView {
   }
 
   fn reply_box(&self, thread: String, all: bool, text: &str, window: &mut Window, cx: &mut Context<Self>) -> ReplyBox {
-    let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder("Write a reply"));
+    let editor = cx.new(|cx| {
+      TextareaState::new(window, cx)
+        .auto_grow(3, 12)
+        .placeholder(tr!("mail.write_reply"))
+    });
     editor.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
     let sub = cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| match event {
       // The Send key (`secondary-enter`): the kit's text field answers it as a secondary Enter.
@@ -407,7 +411,7 @@ impl MailView {
         }
         if let Err(error) = result {
           let error = if then_send {
-            format!("{error} Not sent.")
+            tr!("mail.not_sent", error = error)
           } else {
             error
           };
@@ -434,7 +438,7 @@ impl MailView {
         div()
           .text_size(FONT_SM)
           .text_color(rgb(MUTED))
-          .child(format!("Rewriting with {name}...")),
+          .child(tr!("mail.rewriting", name = name)),
       );
     }
     self
@@ -454,21 +458,27 @@ impl MailView {
       .gap_0p5()
       .items_center()
       .child(
-        action_button("mail-unread", Icon::Mail, format!("Mark as unread ({})", keys::text("u"))).on_click(
-          cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.mark_unread(unread.clone(), window, cx);
-          }),
-        ),
+        action_button(
+          "mail-unread",
+          Icon::Mail,
+          format!("{} ({})", tr!("mail.mark_unread"), keys::text("u")),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+          cx.stop_propagation();
+          this.mark_unread(unread.clone(), window, cx);
+        })),
       )
       .when(self.mailbox == Mailbox::Inbox, |actions| {
         actions.child(
-          action_button("mail-archive", Icon::Archive, format!("Archive ({})", keys::text("e"))).on_click(cx.listener(
-            move |this, _, window, cx| {
-              cx.stop_propagation();
-              this.archive(archived.clone(), window, cx);
-            },
-          )),
+          action_button(
+            "mail-archive",
+            Icon::Archive,
+            format!("{} ({})", tr!("mail.archive"), keys::text("e")),
+          )
+          .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.archive(archived.clone(), window, cx);
+          })),
         )
       })
   }
@@ -476,7 +486,7 @@ impl MailView {
   /// Move to Trash, on the reading pane's head only: it acts on the thread open, never on the selected row.
   pub(crate) fn trash_button(thread: &str, cx: &Context<Self>) -> Stateful<Div> {
     let thread = thread.to_string();
-    action_button("mail-trash", Icon::Trash, "Move to Trash".into()).on_click(cx.listener(
+    action_button("mail-trash", Icon::Trash, tr!("mail.trash").into()).on_click(cx.listener(
       move |this, _, window, cx| {
         cx.stop_propagation();
         this.trash(thread.clone(), window, cx);
@@ -503,9 +513,9 @@ impl MailView {
       };
       return h_flex()
         .gap_2()
-        .child(start("mail-reply", Icon::Reply, "Reply", "r", false))
+        .child(start("mail-reply", Icon::Reply, tr!("common.reply"), "r", false))
         .when(all, |row| {
-          row.child(start("mail-reply-all", Icon::ReplyAll, "Reply all", "a", true))
+          row.child(start("mail-reply-all", Icon::ReplyAll, tr!("mail.reply_all"), "a", true))
         })
         .into_any_element();
     };
@@ -515,14 +525,23 @@ impl MailView {
       .reply_target(reply.all, cx)
       .map_or_else(String::new, |(to, cc, _)| reply_line(&to, &cc));
     let ready = !sending && !self.rewriting && self.reply_text(cx).is_some();
-    let send = solid_button("mail-send", Icon::Reply, if sending { "Sending…" } else { "Send" }, ready)
-      .tooltip({
-        let tip = format!("Send ({})", keys::text("secondary-enter"));
-        move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
-      })
-      .when(ready, |button| {
-        button.on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx)))
-      });
+    let send = solid_button(
+      "mail-send",
+      Icon::Reply,
+      if sending {
+        tr!("mail.sending")
+      } else {
+        tr!("common.send")
+      },
+      ready,
+    )
+    .tooltip({
+      let tip = format!("{} ({})", tr!("common.send"), keys::text("secondary-enter"));
+      move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+    })
+    .when(ready, |button| {
+      button.on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx)))
+    });
     let settings = cx.global::<crate::settings::Settings>();
     let rewrite = settings.rewrite != crate::settings::RewriteTool::Off;
     let always = settings.rewrite_always;
@@ -597,7 +616,7 @@ impl MailView {
           .justify_end()
           .child(
             pill("mail-discard")
-              .child("Discard")
+              .child(tr!("mail.discard"))
               .text_color(rgb(MUTED))
               .on_click(cx.listener(|this, _, window, cx| this.discard_reply(window, cx))),
           )
@@ -620,10 +639,10 @@ impl MailView {
       .border_color(rgb(BORDER))
       .text_size(FONT_MD)
       .text_color(rgb(TEXT))
-      .child(div().flex_1().child("Archived"))
+      .child(div().flex_1().child(tr!("mail.archived")))
       .child(
         pill("mail-undo")
-          .child("Undo")
+          .child(tr!("mail.undo"))
           .text_color(rgb(ACCENT))
           .on_click(cx.listener(|this, _, _, cx| this.undo_archive(cx))),
       );
@@ -659,16 +678,13 @@ pub(crate) fn signature_note(
     .text_size(FONT_SM)
     .text_color(rgb(MUTED))
     .child(if off {
-      "Add signature"
+      tr!("mail.add_signature")
     } else {
-      "Leave out signature"
+      tr!("mail.omit_signature")
     })
     .on_click(toggle);
   let body = if off {
-    div()
-      .text_size(FONT_SM)
-      .text_color(rgb(MUTED))
-      .child("No signature on this email")
+    div().text_size(FONT_SM).text_color(rgb(MUTED)).child(tr!("mail.no_signature"))
   } else {
     div()
       .text_size(FONT_SM)

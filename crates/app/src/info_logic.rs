@@ -16,14 +16,14 @@ pub enum Entry {
 }
 
 impl Entry {
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::ViewMembers => "View members",
-      Self::ManageMembers => "Manage members",
-      Self::AddPeople => "Add people",
-      Self::SpaceDetails => "Space details",
-      Self::NameChat => "Name this chat",
-      Self::StartChat => "Start a new chat",
+      Self::ViewMembers => tr!("details.view_members"),
+      Self::ManageMembers => tr!("details.manage_members"),
+      Self::AddPeople => tr!("details.add_people"),
+      Self::SpaceDetails => tr!("details.space_details"),
+      Self::NameChat => tr!("details.name_chat"),
+      Self::StartChat => tr!("details.new_chat"),
     }
   }
 }
@@ -84,18 +84,14 @@ pub fn filter_members<'a>(members: &'a [Member], query: &str) -> Vec<&'a Member>
 
 /// The line over the members: `1 member`, `14 members`.
 pub fn member_count(count: usize) -> String {
-  if count == 1 {
-    "1 member".into()
-  } else {
-    format!("{count} members")
-  }
+  trn!("details.member_count", count)
 }
 
-pub const fn role_label(role: MemberRole) -> &'static str {
+pub fn role_label(role: MemberRole) -> &'static str {
   match role {
-    MemberRole::Owner => "Owner",
-    MemberRole::Manager => "Manager",
-    MemberRole::Member => "Member",
+    MemberRole::Owner => tr!("details.owner"),
+    MemberRole::Manager => tr!("details.manager"),
+    MemberRole::Member => tr!("details.member"),
   }
 }
 

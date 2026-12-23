@@ -88,10 +88,14 @@ impl MailView {
       subject: String::new(),
       text: String::new(),
     });
-    let to_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add people"));
-    let cc_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add people"));
-    let subject = cx.new(|cx| InputState::new(window, cx).placeholder("Subject"));
-    let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 12).placeholder("Write an email"));
+    let to_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("mail.add_people")));
+    let cc_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("mail.add_people")));
+    let subject = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("mail.subject")));
+    let body = cx.new(|cx| {
+      TextareaState::new(window, cx)
+        .auto_grow(5, 12)
+        .placeholder(tr!("mail.write_email"))
+    });
     subject.update(cx, |state, cx| state.set_value(draft.subject, window, cx));
     body.update(cx, |state, cx| state.set_value(draft.text, window, cx));
     let subs = vec![
@@ -402,7 +406,7 @@ impl MailView {
       .text_size(FONT_TITLE)
       .font_weight(FontWeight::SEMIBOLD)
       .text_color(rgb(TEXT))
-      .child("New email");
+      .child(tr!("mail.new_email"));
     let header = h_flex().flex_shrink_0().px_4().py_3().gap_2().items_center();
     let header = if narrow {
       header.child(close).child(title)
@@ -412,11 +416,15 @@ impl MailView {
     let send = solid_button(
       "mail-compose-send",
       Icon::Mail,
-      if sending { "Sending…" } else { "Send" },
+      if sending {
+        tr!("mail.sending")
+      } else {
+        tr!("common.send")
+      },
       ready,
     )
     .tooltip({
-      let tip = format!("Send ({})", keys::text("secondary-enter"));
+      let tip = format!("{} ({})", tr!("common.send"), keys::text("secondary-enter"));
       move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
     })
     .when(ready, |button| {
@@ -466,7 +474,7 @@ impl MailView {
                 )
                 .child(
                   pill("mail-compose-discard")
-                    .child("Discard")
+                    .child(tr!("mail.discard"))
                     .text_color(rgb(MUTED))
                     .on_click(cx.listener(|this, _, window, cx| this.discard_compose(window, cx))),
                 )
@@ -495,11 +503,11 @@ impl MailView {
     let mut row = h_flex().gap_1().flex_wrap().min_h(px(CHIP)).w_full().items_center();
     row = row.child(
       div()
-        .w(px(28.))
+        .min_w(px(28.))
         .flex_shrink_0()
         .text_size(FONT_MD)
         .text_color(rgb(MUTED))
-        .child(if to { "To" } else { "Cc" }),
+        .child(if to { tr!("mail.to") } else { tr!("mail.cc") }),
     );
     for (ix, chip) in chips.iter().enumerate() {
       let label = if chip.name.is_empty() {
@@ -715,9 +723,9 @@ impl MailView {
     pill("mail-new")
       .gap_1p5()
       .child(icon(Icon::Pencil, 14., TEXT))
-      .child("New email")
+      .child(tr!("mail.new_email"))
       .tooltip({
-        let tip = format!("New email ({})", keys::text("c"));
+        let tip = format!("{} ({})", tr!("mail.new_email"), keys::text("c"));
         move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
       })
       .on_click(cx.listener(|this, _, window, cx| this.open_compose(window, cx)))

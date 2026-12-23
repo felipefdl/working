@@ -76,17 +76,17 @@ pub fn show(group: GroupId, page: Page, window: &mut Window, cx: &mut App) {
 
 impl ConversationInfo {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name or email"));
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+    let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("details.filter_members")));
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("details.name")));
     let description = cx.new(|cx| {
       TextareaState::new(window, cx)
         .auto_grow(2, 6)
-        .placeholder("Describe what the space is for")
+        .placeholder(tr!("details.describe_space"))
     });
     let guidelines = cx.new(|cx| {
       TextareaState::new(window, cx)
         .auto_grow(2, 8)
-        .placeholder("Add the space's guidelines")
+        .placeholder(tr!("details.add_guidelines"))
     });
     let subs = vec![
       // The member rows and the Save buttons follow what is typed.
@@ -212,14 +212,16 @@ impl ConversationInfo {
     cx.notify();
   }
 
+  fn editable_name<'a>(&self, group: &GroupId, cx: &'a App) -> &'a str {
+    self.store.read(cx).group(group).map_or("", |conv| conv.g.editable_name())
+  }
+
   /// Puts the conversation's name, and on Details its description and guidelines, in the fields, once what they hold
   /// is known.
   fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let Some(shown) = &self.shown else {
       return;
     };
-    let store = self.store.read(cx);
-    let name = store.group(&shown.group).map_or_default(|conv| conv.g.name.clone());
     let details = match shown.page {
       Page::Members => return,
       Page::Rename => None,
@@ -230,6 +232,7 @@ impl ConversationInfo {
         Some((info.description.clone(), info.guidelines.clone()))
       },
     };
+    let name = self.editable_name(&shown.group, cx).to_owned();
     self.filled = true;
     self.name.update(cx, |state, cx| state.set_value(name, window, cx));
     if let Some((description, guidelines)) = details {
@@ -264,12 +267,12 @@ impl ConversationInfo {
       return;
     };
     let group = shown.group.clone();
-    let current = self.store.read(cx).group(&group).map_or_default(|conv| conv.g.name.clone());
+    let current = self.editable_name(&group, cx);
     let typed = self.name.read(cx).value().to_string();
     match shown.page {
       Page::Members => {},
       Page::Rename => {
-        if let Some(name) = new_name(&current, &typed)
+        if let Some(name) = new_name(current, &typed)
           && !self.waiting(&InfoWrite::Rename, cx)
         {
           self.write(InfoWrite::Rename, Command::Rename { group, name }, cx);
@@ -284,7 +287,7 @@ impl ConversationInfo {
         }
         let description = self.description.read(cx).value().to_string();
         let guidelines = self.guidelines.read(cx).value().to_string();
-        for command in details_save((&current, &info), (&typed, &description, &guidelines)).commands(&group) {
+        for command in details_save((current, &info), (&typed, &description, &guidelines)).commands(&group) {
           let write = match command {
             Command::Rename { .. } => InfoWrite::Rename,
             _ => InfoWrite::Details,
@@ -319,11 +322,14 @@ impl ConversationInfo {
       .gap_1()
       .rounded(RADIUS_MD)
       .bg(control_fill());
-    for (tab, label) in [(Page::Members, "Members"), (Page::Details, "Details")] {
+    for (tab, id, label) in [
+      (Page::Members, "Members", tr!("details.members")),
+      (Page::Details, "Details", tr!("details.tab")),
+    ] {
       let selected = tab == page;
       tabs = tabs.child(
         div()
-          .id(label)
+          .id(id)
           .px_3()
           .py_1()
           .rounded(RADIUS_SM)
@@ -350,18 +356,20 @@ impl ConversationInfo {
     let error = held.and_then(|held| held.info.as_ref()?.as_ref().err().cloned());
     let body = v_flex().flex_1().px_5().pt_3().gap_3().text_size(FONT_MD);
     match error {
-      Some(error) if !held.is_some_and(OpenInfo::loading) => body.child(div().text_color(rgb(RED)).child(error)).child(
-        div().child(plain_button("info-retry", "Retry").on_click(cx.listener(|this, _, _, cx| {
-          if let Some(shown) = &this.shown {
-            let group = shown.group.clone();
-            this.store.update(cx, |store, cx| {
-              store.load_info(group);
-              cx.notify();
-            });
-          }
-        }))),
-      ),
-      _ => body.text_color(rgb(MUTED)).child("Loading…"),
+      Some(error) if !held.is_some_and(OpenInfo::loading) => {
+        body.child(div().text_color(rgb(RED)).child(error)).child(div().child(
+          plain_button("info-retry", tr!("common.retry")).on_click(cx.listener(|this, _, _, cx| {
+            if let Some(shown) = &this.shown {
+              let group = shown.group.clone();
+              this.store.update(cx, |store, cx| {
+                store.load_info(group);
+                cx.notify();
+              });
+            }
+          })),
+        ))
+      },
+      _ => body.text_color(rgb(MUTED)).child(tr!("common.loading")),
     }
   }
 
@@ -376,7 +384,7 @@ impl ConversationInfo {
         .pt_3()
         .text_size(FONT_MD)
         .text_color(rgb(MUTED))
-        .child("No members match")
+        .child(tr!("details.no_members"))
         .into_any_element()
     } else {
       uniform_list(
@@ -408,7 +416,11 @@ impl ConversationInfo {
               .child(member_count(info.members.len())),
           )
           .when(info.can_add, |line| {
-            let label = if adding { "Adding…" } else { "Add" };
+            let label = if adding {
+              tr!("details.adding")
+            } else {
+              tr!("common.add")
+            };
             line.child(primary_button("info-add", label, !adding).when(!adding, |button| {
               button.on_click(cx.listener(move |this, _, window, cx| this.add_people(&add_info, window, cx)))
             }))
@@ -460,7 +472,7 @@ impl ConversationInfo {
         let setting = self.waiting(&InfoWrite::Role(user.id.clone()), cx);
         let manage = space && info.can_manage && !mine && !removing;
         let name: SharedString = if mine {
-          format!("{} (You)", user.name).into()
+          tr!("details.self_member", name = user.name).into()
         } else {
           user.name.clone().into()
         };
@@ -502,9 +514,9 @@ impl ConversationInfo {
                 )
               }),
           )
-          .when(removing, |row| row.child(note("Removing…")))
+          .when(removing, |row| row.child(note(tr!("details.removing"))))
           .when(space && !manage && !removing, |row| row.child(note(role_label(member.role))))
-          .when(manage && setting, |row| row.child(note("Saving…")))
+          .when(manage && setting, |row| row.child(note(tr!("details.saving"))))
           .when(manage && !setting, |row| {
             row.child(self.role_picker(ix, &group, user.id.clone(), member.role, cx))
           })
@@ -590,7 +602,7 @@ impl ConversationInfo {
       .on_click(move |event, window, cx| {
         cx.stop_propagation();
         let (group, user_id, panel) = (group.clone(), user_id.clone(), panel.clone());
-        let confirm = MenuItem::new("Remove", move |_, cx| {
+        let confirm = MenuItem::new(tr!("common.remove"), move |_, cx| {
           let command = Command::RemoveMember {
             group: group.clone(),
             user_id: user_id.clone(),
@@ -598,7 +610,7 @@ impl ConversationInfo {
           let write = InfoWrite::Remove(user_id.clone());
           panel.update(cx, |panel, cx| panel.write(write, command, cx)).ok();
         });
-        let question = format!("{name} leaves the space. Someone can add them again.");
+        let question = tr!("details.confirm_remove", name = name);
         menu::ask(event.position(), question, confirm, window, cx);
       })
   }
@@ -607,11 +619,7 @@ impl ConversationInfo {
     let Some(shown) = &self.shown else {
       return div().id("info-details");
     };
-    let name = self
-      .store
-      .read(cx)
-      .group(&shown.group)
-      .map_or_default(|conv| conv.g.name.clone());
+    let name = self.editable_name(&shown.group, cx);
     let mut page = v_flex()
       .id("info-details")
       .flex_1()
@@ -627,29 +635,37 @@ impl ConversationInfo {
         self.description.read(cx).value().to_string(),
         self.guidelines.read(cx).value().to_string(),
       );
-      let changed = !details_save((&name, info), (&typed.0, &typed.1, &typed.2)).is_empty();
+      let changed = !details_save((name, info), (&typed.0, &typed.1, &typed.2)).is_empty();
       let enabled = changed && !saving;
       page = page
         .child(labeled(
-          "Name",
+          tr!("details.name"),
           field().child(Input::new(&self.name).appearance(false).bordered(false)),
         ))
         .child(labeled(
-          "Description",
+          tr!("details.description"),
           field()
             .py_1()
             .child(Textarea::new(&self.description).appearance(false).bordered(false)),
         ))
         .child(labeled(
-          "Guidelines",
+          tr!("details.guidelines"),
           field()
             .py_1()
             .child(Textarea::new(&self.guidelines).appearance(false).bordered(false)),
         ))
         .child(
           h_flex().justify_end().child(
-            primary_button("info-save", if saving { "Saving…" } else { "Save" }, enabled)
-              .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+            primary_button(
+              "info-save",
+              if saving {
+                tr!("details.saving")
+              } else {
+                tr!("common.save")
+              },
+              enabled,
+            )
+            .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
           ),
         );
     } else {
@@ -661,9 +677,15 @@ impl ConversationInfo {
         }
       };
       page = page
-        .child(labeled("Name", text(&name, "No name")))
-        .child(labeled("Description", text(&info.description, "No description")))
-        .child(labeled("Guidelines", text(&info.guidelines, "No guidelines")));
+        .child(labeled(tr!("details.name"), text(name, tr!("details.no_name"))))
+        .child(labeled(
+          tr!("details.description"),
+          text(&info.description, tr!("details.no_description")),
+        ))
+        .child(labeled(
+          tr!("details.guidelines"),
+          text(&info.guidelines, tr!("details.no_guidelines")),
+        ));
     }
     if info.can_set_history
       && let Some(on) = info.history
@@ -682,11 +704,11 @@ impl ConversationInfo {
             v_flex()
               .flex_1()
               .min_w_0()
-              .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child("History"))
+              .child(div().text_size(FONT_MD).text_color(rgb(TEXT)).child(tr!("details.history")))
               .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(if on {
-                "Messages are kept."
+                tr!("details.history_on")
               } else {
-                "Messages are deleted after 24 hours."
+                tr!("details.history_off")
               })),
           )
           .child(switch(on, 20.).when(waiting, |knob| knob.opacity(0.5)))
@@ -705,25 +727,29 @@ impl ConversationInfo {
     let Some(shown) = &self.shown else {
       return div();
     };
-    let current = self
-      .store
-      .read(cx)
-      .group(&shown.group)
-      .map_or_default(|conv| conv.g.name.clone());
+    let current = self.editable_name(&shown.group, cx);
     let saving = self.waiting(&InfoWrite::Rename, cx);
-    let enabled = !saving && new_name(&current, &self.name.read(cx).value()).is_some();
+    let enabled = !saving && new_name(current, &self.name.read(cx).value()).is_some();
     v_flex()
       .flex_1()
       .px_5()
       .gap_3()
       .child(labeled(
-        "Name",
+        tr!("details.name"),
         field().child(Input::new(&self.name).appearance(false).bordered(false)),
       ))
       .child(
         h_flex().justify_end().child(
-          primary_button("info-rename", if saving { "Saving…" } else { "Save" }, enabled)
-            .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+          primary_button(
+            "info-rename",
+            if saving {
+              tr!("details.saving")
+            } else {
+              tr!("common.save")
+            },
+            enabled,
+          )
+          .when(enabled, |button| button.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
         ),
       )
   }
@@ -775,7 +801,7 @@ impl Render for ConversationInfo {
     let (width, height) = modal_size(window.viewport_size(), SIZE, (0.5, 0.8));
     let tabbed = group.kind == GroupKind::Space && page != Page::Rename;
     let title = match page {
-      Page::Rename => "Name this chat".into_any_element(),
+      Page::Rename => tr!("details.name_chat").into_any_element(),
       Page::Members | Page::Details => emoji_font::text(group.name.clone()).into_any_element(),
     };
     let body = match (&info, page) {

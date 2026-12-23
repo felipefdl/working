@@ -72,7 +72,7 @@ impl Render for About {
             div()
               .text_size(FONT_SM)
               .text_color(rgb(MUTED))
-              .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+              .child(tr!("shell.about.version", version = env!("CARGO_PKG_VERSION"))),
           )
           .child(
             div()
@@ -80,7 +80,7 @@ impl Render for About {
               .text_size(FONT_MD)
               .text_center()
               .text_color(rgb(TEXT))
-              .child(env!("CARGO_PKG_DESCRIPTION")),
+              .child(tr!("shell.about.description")),
           )
           .child(
             div()

@@ -32,15 +32,15 @@ use tokio::sync::{Notify as Wake, Semaphore};
 use crate::cache::{Cache, HistoryCache, MailCache, WorldCache};
 use crate::channel::{Channel, ChannelEvent};
 use crate::convert::{self, Users};
-use crate::http::{Http, ServiceSession, SignedOut, request_header};
+use crate::http::{Http, ServiceSession, request_header, web_request_header};
 use crate::markup;
 use crate::mcp;
 use crate::model::{
   Attachment, AttachmentKind, CardAction, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope, Event,
   EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
   MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
-  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, Snippet,
-  UnreadKinds, User, toggle_reaction,
+  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, Rsvp, SearchHit, Shortcut, SignOutReason,
+  Snippet, UnreadKinds, User, toggle_reaction,
 };
 use crate::proto;
 
@@ -70,6 +70,11 @@ const SAVED_TOPICS: usize = 40;
 const SAVE_PAUSE: Duration = Duration::from_secs(2);
 /// Longest a queued history waits while changes keep coming.
 const SAVE_WAIT_MAX: Duration = Duration::from_secs(10);
+
+enum PendingBody<'a> {
+  Typed(&'a markup::Parsed),
+  StartingMeeting,
+}
 
 pub(crate) type FetchReply = flume::Sender<Result<Arc<Vec<u8>>, String>>;
 
@@ -602,6 +607,12 @@ struct PendingStart {
   presence: Option<Presence>,
 }
 
+fn session_failure(error: anyhow::Error) -> SignOutReason {
+  error
+    .downcast()
+    .unwrap_or_else(|error| SignOutReason::Unavailable(error.to_string()))
+}
+
 /// Waits signed out until the app asks to connect. `None` once the app stops the core.
 async fn wait_for_session(
   commands: &flume::Receiver<Command>,
@@ -622,7 +633,7 @@ async fn wait_for_session(
           Command::Connect => match Http::from_cookie_file(&crate::config_dir().join("cookies.json")) {
             Ok(http) => return Some((http, pending)),
             Err(error) => {
-              let _ = events.send(Event::SignedOut(error.to_string()));
+              let _ = events.send(Event::SignedOut(session_failure(error)));
             },
           },
           Command::SetMcp(config) => {
@@ -632,18 +643,18 @@ async fn wait_for_session(
           Command::SetPresence(presence) => pending.presence = Some(presence),
           Command::SaveDrafts(drafts) => crate::drafts::store(&drafts),
           Command::CreateMeeting => {
-            let _ = events.send(Event::MeetingCreated(Err("Sign in to start.".into())));
+            let _ = events.send(Event::MeetingCreated(Err(tr!("auth.first_sign_in").into())));
           },
           // Every mail command gets its answer, signed out too.
           Command::LoadMail { .. } | Command::OpenMail(_) => {
-            let _ = events.send(Event::MailFailed("Sign in to start.".into()));
+            let _ = events.send(Event::MailFailed(tr!("auth.first_sign_in").into()));
           },
           Command::MarkMail { .. }
           | Command::ArchiveMail { .. }
           | Command::TrashMail { .. }
           | Command::ReplyMail { .. }
           | Command::ComposeMail { .. } => {
-            let _ = events.send(Event::MailWritten(Err("Sign in to start.".into())));
+            let _ = events.send(Event::MailWritten(Err(tr!("auth.first_sign_in").into())));
           },
           _ => {},
         }
@@ -689,7 +700,7 @@ async fn run(
   let http = match Http::from_cookie_file(&crate::config_dir().join("cookies.json")) {
     Ok(http) => http,
     Err(error) => {
-      let _ = events.send(Event::SignedOut(error.to_string()));
+      let _ = events.send(Event::SignedOut(session_failure(error)));
       match wait_for_session(&commands, &fetches, &stop, &cache, &events).await {
         Some((http, held)) => {
           pending = held;
@@ -850,8 +861,8 @@ impl Engine {
 
   fn report(&self, result: Result<()>) {
     let Err(error) = result else { return };
-    match error.downcast_ref::<SignedOut>() {
-      Some(signed_out) => self.emit(Event::SignedOut(signed_out.0.clone())),
+    match error.downcast_ref::<SignOutReason>() {
+      Some(reason) => self.emit(Event::SignedOut(reason.clone())),
       None => self.emit(Event::Error(format!("{error:#}"))),
     }
   }
@@ -980,7 +991,9 @@ impl Engine {
         ..Default::default()
       };
       let engine = self.clone();
-      requests.spawn(async move { engine.http.api::<_, proto::GetMembersResponse>("get_members", &request).await });
+      requests.spawn(crate::language::display_in(crate::language::display_tag(), async move {
+        engine.http.api::<_, proto::GetMembersResponse>("get_members", &request).await
+      }));
     }
     let mut first_error = None;
     while let Some(joined) = requests.join_next().await {
@@ -1235,8 +1248,8 @@ impl Engine {
     }
     let cache = self.cache.clone();
     let _ = tokio::task::spawn_blocking(move || {
-      for (group, history) in &unsaved {
-        cache.save_history(group, history);
+      for (group, history) in unsaved {
+        cache.save_history(&group, history);
       }
     })
     .await;
@@ -1466,7 +1479,7 @@ impl Engine {
     {
       let full = self.thread_messages(&group, topic, expected).await?;
       if !threads::fill_gap(&mut messages, start, &full) {
-        bail!("The thread changed. Search again to see the latest replies.");
+        bail!(tr!("engine.thread_changed_search"));
       }
     }
     let newest = around
@@ -1668,7 +1681,7 @@ impl Engine {
       Shortcut::Mentions => {
         let me = self.me_id();
         if me.is_empty() {
-          bail!("Mentions need the signed-in user, who is not known yet.");
+          bail!(tr!("engine.mentions_account"));
         }
         self.search_page("", Some(&me), cursor.as_deref()).await?
       },
@@ -1687,7 +1700,7 @@ impl Engine {
   /// The starred messages, newest first. The web app reads them as a world section filtered by the starred
   /// label; the protobuf schema here has no field for that filter, so the request is the web app's JSON.
   async fn starred(&self) -> Result<Vec<SearchHit>> {
-    let header: serde_json::Value = serde_json::from_str(WEB_REQUEST_HEADER)?;
+    let header = web_request_header()?;
     let section: serde_json::Value = serde_json::from_str(STARRED_SECTION)?;
     let request = serde_json::json!([header, [section], null, [4, 2, 5, 6, 7, 3, 8], null, null, null, null, 0, [1]]);
     let answer = self.http.api_json("paginated_world", &request).await?;
@@ -1922,14 +1935,14 @@ impl Engine {
         chips,
       } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the message was not sent.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_send").into()));
         }
         let carried = match quote {
           None => None,
           Some(Quoting::Reply(id)) => self.held(&group, &id).map(|message| Carried::reply(message, group.clone())),
           Some(Quoting::Forward { group: source, message_id }) => {
             let Some(message) = self.held(&source, &message_id) else {
-              return self.emit(Event::Error("The message to forward is no longer loaded.".into()));
+              return self.emit(Event::Error(tr!("engine.forward_missing").into()));
             };
             Some(Carried::forward(message, source))
           },
@@ -1939,7 +1952,7 @@ impl Engine {
       },
       Command::Edit { group, message_id, text, chips } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the message was not edited.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_edit").into()));
         }
         let Some(original) = self.held(&group, &message_id) else {
           return;
@@ -1949,7 +1962,7 @@ impl Engine {
       },
       Command::Delete { group, message_id } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the message was not deleted.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_delete").into()));
         }
         let Some(message) = self.held(&group, &message_id) else {
           return;
@@ -1961,20 +1974,20 @@ impl Engine {
       },
       Command::StartMeet(group) => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the meeting was not started.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_start_meeting").into()));
         }
         let posted = self.post_meet(group);
         tokio::spawn(async move {
           match posted.await {
             Ok(Some(url)) => engine.emit(Event::MeetStarted(url)),
             Ok(None) => {},
-            Err(error) => engine.report(Err(error)),
+            Err(error) => engine.report_change(Err(error), tr!("engine.start_meeting_failed")),
           }
         });
       },
       Command::CreateMeeting => {
         if self.readonly {
-          return self.emit(Event::MeetingCreated(Err("Read-only mode: no meeting was created.".into())));
+          return self.emit(Event::MeetingCreated(Err(tr!("engine.readonly_create_meeting").into())));
         }
         tokio::spawn(async move { engine.create_meeting().await });
       },
@@ -1987,59 +2000,61 @@ impl Engine {
       },
       Command::MarkUnread { group, from } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the conversation was not marked unread.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_mark_unread").into()));
         }
         let marked = self.mark_unread(group, from);
         tokio::spawn(async move {
-          engine.report_change(marked.await, "The conversation was not marked unread.");
+          engine.report_change(marked.await, tr!("engine.mark_unread_failed"));
         });
       },
       Command::SetPinned { group, pinned } => {
         let failure = if pinned {
-          "The conversation was not pinned."
+          tr!("engine.pin_failed")
         } else {
-          "The conversation was not unpinned."
+          tr!("engine.unpin_failed")
         };
         self.spawn_change(failure, async move { engine.set_pinned(&group, pinned).await });
       },
       Command::SetMuted { group, muted } => {
         let failure = if muted {
-          "The conversation was not muted."
+          tr!("engine.mute_failed")
         } else {
-          "The conversation was not unmuted."
+          tr!("engine.unmute_failed")
         };
         self.spawn_change(failure, async move { engine.set_muted(&group, muted).await });
       },
       Command::SetHidden { group, hidden } => {
         let failure = if hidden {
-          "The conversation was not hidden."
+          tr!("engine.hide_failed")
         } else {
-          "The conversation was not unhidden."
+          tr!("engine.unhide_failed")
         };
         self.spawn_change(failure, async move { engine.set_hidden(&group, hidden).await });
       },
       Command::SetBlocked { group, blocked } => {
-        self.spawn_change(
-          blocked_failure(blocked),
-          async move { engine.set_blocked(&group, blocked).await },
-        );
+        let failure = if blocked {
+          tr!("engine.block_failed")
+        } else {
+          tr!("engine.unblock_failed")
+        };
+        self.spawn_change(failure, async move { engine.set_blocked(&group, blocked).await });
       },
       Command::Leave(group) => {
-        self.spawn_change("The conversation was not left.", async move { engine.leave(&group).await });
+        self.spawn_change(tr!("engine.leave_failed"), async move { engine.leave(&group).await });
       },
       Command::DeleteConversation(group) => {
-        self.spawn_change(
-          "The space was not deleted.",
-          async move { engine.delete_conversation(&group).await },
-        );
-      },
-      Command::SetNotify { group, notify } => {
-        self.spawn_change("Notifications were not changed.", async move {
-          engine.set_notify(&group, notify).await
+        self.spawn_change(tr!("engine.delete_space_failed"), async move {
+          engine.delete_conversation(&group).await
         });
       },
+      Command::SetNotify { group, notify } => {
+        self.spawn_change(
+          tr!("engine.notify_failed"),
+          async move { engine.set_notify(&group, notify).await },
+        );
+      },
       Command::MoveToSection { group, section } => {
-        self.spawn_change("The conversation was not moved.", async move {
+        self.spawn_change(tr!("engine.move_failed"), async move {
           engine.move_to_section(&group, section).await
         });
       },
@@ -2051,7 +2066,7 @@ impl Engine {
         action,
       } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the card button was not pressed.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_card").into()));
         }
         tokio::spawn(async move {
           let result = engine.click_card(&group, &topic_id, &message_id, &card_id, &action).await;
@@ -2060,7 +2075,7 @@ impl Engine {
       },
       Command::Star { group, topic_id, message_id, starred } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the star was not changed.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_star").into()));
         }
         let starred = self.star(group, topic_id, message_id, starred);
         tokio::spawn(async move { engine.report(starred.await) });
@@ -2073,7 +2088,7 @@ impl Engine {
         add,
       } => {
         if self.readonly {
-          return self.emit(Event::Error("Read-only mode: the reaction was not sent.".into()));
+          return self.emit(Event::Error(tr!("engine.readonly_react").into()));
         }
         let reacted = self.react(group, topic_id, message_id, reaction, add);
         tokio::spawn(async move { engine.report(reacted.await) });
@@ -2083,8 +2098,8 @@ impl Engine {
           let users = match engine.reactors(&group, &topic_id, &message_id, &reaction).await {
             Ok(users) => Some(Arc::new(users)),
             Err(error) => {
-              match error.downcast_ref::<SignedOut>() {
-                Some(signed_out) => engine.emit(Event::SignedOut(signed_out.0.clone())),
+              match error.downcast_ref::<SignOutReason>() {
+                Some(reason) => engine.emit(Event::SignedOut(reason.clone())),
                 None => tracing::warn!("the reactors were not read: {error:#}"),
               }
               None
@@ -2132,19 +2147,19 @@ impl Engine {
       },
       Command::SaveEvent(draft) => {
         if self.readonly {
-          return self.emit(Event::CalendarWritten(Err("Read-only mode: the event was not saved.".into())));
+          return self.emit(Event::CalendarWritten(Err(tr!("engine.readonly_save_event").into())));
         }
         tokio::spawn(async move { engine.save_event(*draft).await });
       },
       Command::DeleteEvent { calendar_id, event_id, scope, notify } => {
         if self.readonly {
-          return self.emit(Event::CalendarWritten(Err("Read-only mode: the event was not deleted.".into())));
+          return self.emit(Event::CalendarWritten(Err(tr!("engine.readonly_delete_event").into())));
         }
         tokio::spawn(async move { engine.delete_event(calendar_id, event_id, scope, notify).await });
       },
       Command::RespondEvent { calendar_id, event_id, scope, rsvp } => {
         if self.readonly {
-          return self.emit(Event::CalendarWritten(Err("Read-only mode: the answer was not sent.".into())));
+          return self.emit(Event::CalendarWritten(Err(tr!("engine.readonly_rsvp").into())));
         }
         tokio::spawn(async move { engine.respond_event(calendar_id, event_id, scope, rsvp).await });
       },
@@ -2173,7 +2188,7 @@ impl Engine {
       Command::CreateSpace { name, emoji, user_ids } => {
         tokio::spawn(async move {
           match engine.create_space(&name, emoji, user_ids).await {
-            Err(error) if error.downcast_ref::<SignedOut>().is_none() => {
+            Err(error) if !error.is::<SignOutReason>() => {
               engine.emit(Event::ChatFailed(format!("{error:#}")));
             },
             result => engine.report(result.map(|_| ())),
@@ -2183,7 +2198,7 @@ impl Engine {
       Command::CreateChat { user_ids } => {
         tokio::spawn(async move {
           match engine.create_chat(user_ids).await {
-            Err(error) if error.downcast_ref::<SignedOut>().is_none() => {
+            Err(error) if !error.is::<SignOutReason>() => {
               engine.emit(Event::ChatFailed(format!("{error:#}")));
             },
             result => engine.report(result.map(|_| ())),
@@ -2342,8 +2357,8 @@ impl Engine {
     if let Some(refused) = error.downcast_ref::<Refused>() {
       return self.emit(Event::Error(refused.0.clone()));
     }
-    match error.downcast_ref::<SignedOut>() {
-      Some(signed_out) => self.emit(Event::SignedOut(signed_out.0.clone())),
+    match error.downcast_ref::<SignOutReason>() {
+      Some(reason) => self.emit(Event::SignedOut(reason.clone())),
       None => {
         tracing::warn!("{failure} {error:#}");
         self.emit(Event::Error(failure.to_string()));
@@ -2365,7 +2380,7 @@ impl Engine {
   /// `Command::SetPinned`: page RPC `XZhsdc` with 1 to pin, 0 to unpin. Shown at once, put back on a failure.
   pub(crate) async fn set_pinned(&self, group: &GroupId, pinned: bool) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the pin was not changed."));
+      return Err(refuse(tr!("engine.readonly_pin")));
     }
     let before = self.held_group(group)?;
     self.update_group(group, |held| held.pinned = pinned);
@@ -2381,7 +2396,7 @@ impl Engine {
   /// on a failure.
   pub(crate) async fn set_muted(&self, group: &GroupId, muted: bool) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: notifications were not changed."));
+      return Err(refuse(tr!("engine.readonly_notify")));
     }
     let before = self.held_group(group)?;
     let room_state = self.room_state(group);
@@ -2402,8 +2417,11 @@ impl Engine {
   /// `Command::SetHidden`: page RPC `n7ICcf` with 1 to hide, 0 to bring the conversation back.
   pub(crate) async fn set_hidden(&self, group: &GroupId, hidden: bool) -> Result<()> {
     if self.readonly {
-      let what = if hidden { "hidden" } else { "unhidden" };
-      return Err(refuse(&format!("Read-only mode: the conversation was not {what}.")));
+      return Err(refuse(if hidden {
+        tr!("engine.readonly_hide")
+      } else {
+        tr!("engine.readonly_unhide")
+      }));
     }
     let before = self.held_group(group)?;
     self.update_group(group, |held| held.hidden = hidden);
@@ -2423,21 +2441,28 @@ impl Engine {
   /// `Command::SetBlocked`: page RPC `BFhA9d`, naming the other person of a DM, or a space. Blocking a space also
   /// leaves it, so it goes from the list once the server agrees; a blocked DM stays, marked.
   pub(crate) async fn set_blocked(&self, group: &GroupId, blocked: bool) -> Result<()> {
-    let failure = blocked_failure(blocked);
     if self.readonly {
-      return Err(refuse(&format!("Read-only mode: {}", failure.to_lowercase())));
+      return Err(refuse(if blocked {
+        tr!("engine.readonly_block")
+      } else {
+        tr!("engine.readonly_unblock")
+      }));
     }
     let before = self.held_group(group)?;
     let arguments = match before.kind {
       GroupKind::Space if blocked => block_arguments(group, None, true),
-      GroupKind::Space => return Err(refuse("A space cannot be unblocked here.")),
+      GroupKind::Space => return Err(refuse(tr!("engine.unblock_space"))),
       GroupKind::Dm => {
         let Some(user) = before.member_ids.first() else {
-          return Err(refuse(&format!("{failure} The other person is not known.")));
+          return Err(refuse(if blocked {
+            tr!("engine.block_unknown")
+          } else {
+            tr!("engine.unblock_unknown")
+          }));
         };
         block_arguments(group, Some(user.as_str()), blocked)
       },
-      GroupKind::GroupDm | GroupKind::App => return Err(refuse("Only a person or a space can be blocked.")),
+      GroupKind::GroupDm | GroupKind::App => return Err(refuse(tr!("engine.block_kind"))),
     };
     let space = before.kind == GroupKind::Space;
     if !space {
@@ -2463,15 +2488,15 @@ impl Engine {
   /// server agrees.
   pub(crate) async fn leave(&self, group: &GroupId) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the conversation was not left."));
+      return Err(refuse(tr!("engine.readonly_leave")));
     }
     let held = self.held_group(group)?;
     if !matches!(held.kind, GroupKind::Space | GroupKind::GroupDm) {
-      return Err(refuse("Only a space or a group conversation can be left."));
+      return Err(refuse(tr!("engine.leave_kind")));
     }
     let me = self.me_id();
     if me.is_empty() {
-      return Err(refuse("The conversation was not left. The signed-in user is not known yet."));
+      return Err(refuse(tr!("engine.leave_account")));
     }
     let request = proto::RemoveMembershipsRequest {
       request_header: Some(request_header()),
@@ -2494,10 +2519,10 @@ impl Engine {
   /// agrees.
   pub(crate) async fn delete_conversation(&self, group: &GroupId) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the space was not deleted."));
+      return Err(refuse(tr!("engine.readonly_delete_space")));
     }
     if self.held_group(group)?.kind != GroupKind::Space {
-      return Err(refuse("Only a space can be deleted."));
+      return Err(refuse(tr!("engine.delete_kind")));
     }
     self.http.page_rpc("U3Vwwb", &delete_arguments(group)).await?;
     self.remove_group(group);
@@ -2508,7 +2533,7 @@ impl Engine {
   /// mute state, as the web client's dialog sends them.
   pub(crate) async fn set_notify(&self, group: &GroupId, notify: Notify) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: notifications were not changed."));
+      return Err(refuse(tr!("engine.readonly_notify")));
     }
     let before = self.held_group(group)?;
     let held_room_state = self.room_state(group);
@@ -2528,7 +2553,7 @@ impl Engine {
   /// never seen removing the Meetings label, so a meeting chat only gains the new label and is never moved back.
   pub(crate) async fn move_to_section(&self, group: &GroupId, section: Option<String>) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the conversation was not moved."));
+      return Err(refuse(tr!("engine.readonly_move")));
     }
     let before = self.held_group(group)?;
     let current = match &before.placement {
@@ -2553,7 +2578,7 @@ impl Engine {
   /// The title of one of the user's sections, as the list names it.
   fn section_name(&self, id: &str) -> String {
     let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    convert::section_name(&state.sidebar, id).unwrap_or("Section").to_string()
+    convert::section_name(&state.sidebar, id).unwrap_or_default().to_string()
   }
 
   /// Takes a conversation out of the custom section `from` and puts it in `to`.
@@ -2613,7 +2638,7 @@ impl Engine {
     &self,
     group: &GroupId,
     topic_id: Option<&str>,
-    typed: &markup::Parsed,
+    body: PendingBody<'_>,
     quote: Option<Quote>,
     attachments: Vec<Attachment>,
   ) -> Option<String> {
@@ -2624,6 +2649,13 @@ impl Engine {
       .me
       .clone()?;
     let local_id = format!("working%{}", rand::random::<u64>());
+    let (text, notice, spans) = match body {
+      PendingBody::Typed(typed) => (typed.text.clone(), None, convert::pending_spans(typed)),
+      PendingBody::StartingMeeting => {
+        let notice = crate::model::ChatNotice::StartingMeeting;
+        (notice.text(crate::language::tag()), Some(Arc::new(notice)), Vec::new())
+      },
+    };
     let message = Arc::new(Message {
       id: local_id.clone(),
       topic_id: topic_id.unwrap_or_default().to_string(),
@@ -2633,8 +2665,9 @@ impl Engine {
       sender_id: me.id.clone(),
       sender_name: me.name.clone(),
       sender_avatar: me.avatar_url,
-      text: typed.text.clone(),
-      spans: convert::pending_spans(typed),
+      text,
+      notice,
+      spans,
       time: now_micros(),
       update_time: 0,
       edited: false,
@@ -2676,15 +2709,15 @@ impl Engine {
       .into_iter()
       .map(|path| {
         let (engine, id) = (self.clone(), id.clone());
-        tokio::spawn(async move {
+        tokio::spawn(crate::language::display_in(crate::language::display_tag(), async move {
           let name = file_name(&path);
           let bytes = tokio::fs::read(&path)
             .await
-            .with_context(|| format!("{name} could not be read"))?;
+            .with_context(|| tr!("engine.read_file_failed", name = name))?;
           let mime = mime_guess::from_path(&path).first_or_octet_stream();
           let upload = engine.http.upload(&id, &name, mime.essence_str(), bytes).await;
-          upload.with_context(|| format!("{name} could not be uploaded"))
-        })
+          upload.with_context(|| tr!("engine.upload_failed", name = name))
+        }))
       })
       .collect();
     let mut done = Vec::with_capacity(uploads.len());
@@ -2955,12 +2988,12 @@ impl Engine {
   /// What the user reads when no meeting was made, the cause going to the log. A refused session also signs the app
   /// out, as it does for any command.
   fn meeting_failure(&self, error: &anyhow::Error) -> String {
-    if let Some(signed_out) = error.downcast_ref::<SignedOut>() {
-      self.emit(Event::SignedOut(signed_out.0.clone()));
-      return signed_out.0.clone();
+    if let Some(reason) = error.downcast_ref::<SignOutReason>() {
+      self.emit(Event::SignedOut(reason.clone()));
+      return reason.to_string();
     }
     tracing::warn!("the meeting was not created: {error:#}");
-    "The meeting could not be created. Try again in a moment.".into()
+    tr!("engine.create_meeting_failed").into()
   }
 
   /// Stores a message and publishes it, updating the conversation's preview. `local_id` names the pending
@@ -2983,6 +3016,7 @@ impl Engine {
     }
     let mut replaces = None;
     let mut shown = true;
+    let mut confirmed_preview = false;
     // Without a history to compare with, an edit or the message the list already shows is not new.
     let mut is_new = !message.edited
       && state.groups.get(&message.group).is_none_or(|group| {
@@ -3009,6 +3043,12 @@ impl Engine {
           }
         },
         (None, Some(index)) => {
+          let pending = &history.messages[index];
+          confirmed_preview = state
+            .groups
+            .get(&message.group)
+            .and_then(|group| group.snippet.as_ref())
+            .is_some_and(|snippet| snippet.time == pending.time && snippet.sender_id == pending.sender_id);
           replaces = Some(history.messages[index].id.clone());
           history.messages[index] = message.clone();
         },
@@ -3047,14 +3087,11 @@ impl Engine {
       });
     }
 
-    if is_new && let Some(group) = state.groups.get_mut(&message.group) {
+    if (is_new || confirmed_preview)
+      && let Some(group) = state.groups.get_mut(&message.group)
+    {
       group.sort_time = group.sort_time.max(message.time);
-      group.snippet = Some(Snippet {
-        sender_id: message.sender_id.clone(),
-        sender_name: message.sender_name.clone(),
-        text: message.preview(),
-        time: message.time,
-      });
+      group.snippet = Some(Snippet::from_message(&message));
       if message.sender_id == me_id {
         group.unread = false;
       } else if !open && !group.hidden && !group.blocked {
@@ -3203,7 +3240,7 @@ impl Engine {
       .values()
       .filter(|group| keep(group))
       .map(|group| {
-        let mut text = group.name.clone();
+        let mut text = group.name_source.label("en").unwrap_or_else(|| group.name.clone());
         if matches!(group.kind, GroupKind::Dm | GroupKind::App) {
           let emails = group
             .member_ids
@@ -4097,12 +4134,20 @@ impl Engine {
   /// off, before anything is shown.
   fn mail_job(&self, change: MailChange, answer: Option<MailAnswer>) -> Result<MailJob, &'static str> {
     if self.readonly {
-      return Err(MAIL_READONLY);
+      return Err(if answer.is_some() {
+        MAIL_READONLY
+      } else {
+        tr!("engine.mail_readonly")
+      });
     }
     let mut guard = self.mail_lock();
     let held = &mut *guard;
     if held.watch.is_none() {
-      return Err(MAIL_OFF);
+      return Err(if answer.is_some() {
+        MAIL_OFF
+      } else {
+        tr!("engine.mail_off")
+      });
     }
     let undo = self.apply_mail_change(held, &change);
     Ok(MailJob::Write {
@@ -4350,29 +4395,39 @@ impl Engine {
     let mut to_me = false;
     let mut sent_reply = false;
     let mut reply_draft = false;
-    let result = match &change {
-      MailChange::Mark { thread, read } => self.mail.mark(thread, *read).await,
-      MailChange::Archive { thread, archive } => self.mail.archive(thread, *archive).await,
-      MailChange::Trash { thread } => self.mail.trash(thread).await,
-      MailChange::Reply(reply) => self.mail.reply(reply).await,
-      MailChange::Compose { compose, thread } => self.mail.compose(compose, thread).await.map(|mine| to_me = mine),
-      MailChange::Forward { forward, thread } => self.mail.forward(forward, thread).await.map(|mine| to_me = mine),
-      MailChange::Star { thread, starred } => self.mail.star(thread, *starred).await,
-      MailChange::Label { thread, add, remove } => self.mail.label(thread, add, remove).await,
-      MailChange::Draft { draft, thread, id } => {
-        reply_draft = matches!(**draft, MailDraft::Reply(_));
-        self.save_draft(draft, thread, id).await
-      },
-      MailChange::UpdateDraft { draft, id, .. } => self.update_draft(draft, id).await.map(|draft| {
-        reply_draft = draft.is_reply();
-      }),
-      MailChange::DiscardDraft { id, .. } => self.discard_draft(id).await.map(|draft| {
-        reply_draft = draft.is_reply();
-      }),
-      MailChange::SendDraft { id, .. } => self.send_draft(id).await.map(|draft| {
-        to_me = draft.to_me;
-        sent_reply = draft.is_reply();
-      }),
+    // The queue runs in its own task. Only the write and its error chain belong to the caller;
+    // any follow-up reads below publish to the app.
+    let write = async {
+      match &change {
+        MailChange::Mark { thread, read } => self.mail.mark(thread, *read).await,
+        MailChange::Archive { thread, archive } => self.mail.archive(thread, *archive).await,
+        MailChange::Trash { thread } => self.mail.trash(thread).await,
+        MailChange::Reply(reply) => self.mail.reply(reply).await,
+        MailChange::Compose { compose, thread } => self.mail.compose(compose, thread).await.map(|mine| to_me = mine),
+        MailChange::Forward { forward, thread } => self.mail.forward(forward, thread).await.map(|mine| to_me = mine),
+        MailChange::Star { thread, starred } => self.mail.star(thread, *starred).await,
+        MailChange::Label { thread, add, remove } => self.mail.label(thread, add, remove).await,
+        MailChange::Draft { draft, thread, id } => {
+          reply_draft = matches!(**draft, MailDraft::Reply(_));
+          self.save_draft(draft, thread, id).await
+        },
+        MailChange::UpdateDraft { draft, id, .. } => self.update_draft(draft, id).await.map(|draft| {
+          reply_draft = draft.is_reply();
+        }),
+        MailChange::DiscardDraft { id, .. } => self.discard_draft(id).await.map(|draft| {
+          reply_draft = draft.is_reply();
+        }),
+        MailChange::SendDraft { id, .. } => self.send_draft(id).await.map(|draft| {
+          to_me = draft.to_me;
+          sent_reply = draft.is_reply();
+        }),
+      }
+      .map_err(|error| format!("{error:#}"))
+    };
+    let result = if answer.is_some() {
+      mcp::for_agent(write).await
+    } else {
+      write.await
     };
     let thread = match &change {
       MailChange::Mark { thread, .. }
@@ -4441,7 +4496,7 @@ impl Engine {
         tracing::warn!("Gmail: a change was not written: {error:#}");
         self.mail_lock().changes.forget(&thread);
         self.undo_mail_change(generation, undo);
-        self.mail_written(answer, Err(format!("{error:#}")));
+        self.mail_written(answer, Err(error));
       },
     }
   }
@@ -4932,7 +4987,7 @@ impl Engine {
     self.events_written.notify_one();
     let range = *self.calendar_range.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((start, end)) = range {
-      self.load_events(start, end).await;
+      crate::language::display_in(crate::language::tag(), self.load_events(start, end)).await;
     }
   }
 
@@ -5029,7 +5084,7 @@ impl Engine {
   /// Chat's "Set as away": the account stops sharing that it is there.
   pub(crate) async fn set_presence(&self, presence: Presence) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: presence was not changed."));
+      return Err(refuse(tr!("engine.readonly_presence")));
     }
     let before = self
       .presence
@@ -5094,7 +5149,7 @@ impl Engine {
   /// `Command::SaveDnd`: replaces the schedules and publishes them.
   pub(crate) async fn save_dnd(&self, mut schedules: DndSchedules) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the schedules were not saved."));
+      return Err(refuse(tr!("engine.readonly_schedules")));
     }
     if schedules.match_time_zone || schedules.time_zone.is_empty() {
       schedules.time_zone = device_time_zone();
@@ -5225,7 +5280,7 @@ impl Engine {
   /// `Command::SetDnd`, then the user's status read again and published.
   pub(crate) async fn set_dnd(&self, choice: DndFor) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: do not disturb was not changed."));
+      return Err(refuse(tr!("engine.readonly_dnd")));
     }
     // The web client writes this through a page RPC, not the protobuf endpoint.
     let usec = match choice {
@@ -5240,7 +5295,7 @@ impl Engine {
   /// `Command::SetStatus`, then the user's status read again and published.
   pub(crate) async fn set_status(&self, emoji: String, text: String, until: Option<i64>) -> Result<()> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the status was not changed."));
+      return Err(refuse(tr!("engine.readonly_status")));
     }
     let clearing = emoji.is_empty() && text.is_empty();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
@@ -5258,14 +5313,14 @@ impl Engine {
   /// `Command::CreateChat`: the chat with these people, created when there is none; answers its id.
   pub(crate) async fn create_chat(self: &Arc<Self>, user_ids: Vec<String>) -> Result<GroupId> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the chat was not created."));
+      return Err(refuse(tr!("engine.readonly_chat")));
     }
     let me = self.me_id();
     let mut ids: Vec<String> = user_ids.into_iter().filter(|id| id != &me).collect();
     ids.sort();
     ids.dedup();
     if ids.is_empty() {
-      return Err(refuse("pick at least one person"));
+      return Err(refuse(tr!("engine.pick_person")));
     }
     if let Some(group) = self.existing_chat(&ids) {
       self.emit(Event::OpenChat(group.clone()));
@@ -5328,7 +5383,7 @@ impl Engine {
       .and_then(|group| group.group_id.as_ref())
       .and_then(convert::group_id);
     let Some(group_id) = group_id else {
-      bail!("Google Chat did not return the new conversation")
+      bail!(tr!("engine.missing_chat"))
     };
     // The people picker offers known people, so this lookup, which would hold the new chat back for another round
     // trip, is only for ids that came from somewhere else.
@@ -5407,7 +5462,7 @@ fn mine_from(status: &proto::UserStatus) -> MyStatus {
 
 /// Whether an error is the session being refused.
 fn is_signed_out(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<SignedOut>().is_some()
+  error.is::<SignOutReason>()
 }
 
 /// How long a polling loop waits after `refused` refusals of the session in a row: twice as long each time, up to 16
@@ -5434,26 +5489,13 @@ fn created_group(id: GroupId, member_ids: Vec<String>, me: &str, users: &convert
   } else {
     GroupKind::GroupDm
   };
-  let name = if members.len() == 1 {
-    members[0].name.clone()
-  } else {
-    members
-      .iter()
-      .map(|user| {
-        if user.first_name.is_empty() {
-          user.name.as_str()
-        } else {
-          user.first_name.as_str()
-        }
-      })
-      .collect::<Vec<_>>()
-      .join(", ")
-  };
+  let (name, name_source) = convert::participant_name(kind, &members);
   let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
   Group {
     id,
     kind,
     name,
+    name_source,
     avatar_url: members.first().and_then(|user| user.avatar_url.clone()),
     emoji: None,
     member_ids,
@@ -5475,9 +5517,6 @@ fn created_group(id: GroupId, member_ids: Vec<String>, me: &str, users: &convert
     threads: true,
   }
 }
-
-/// The request header of the web app's JSON API calls, with the client capabilities it declares.
-const WEB_REQUEST_HEADER: &str = r#"[0,3,1,"en",[null,null,null,null,2,2,null,2,2,2,2,null,null,null,null,2,2,2,2,2,2,2,2,2,2,2,2,2,2,null,null,2,2,null,null,2,2,2,null,null,null,null,2,2,2,2,null,2,null,null,2,null,2,2,2,2,null,2,null,2,2,2,2,2,2,2,2,2,2,2,null,2,2,null,2,2,null,2]]"#;
 
 /// The web app's world section of starred messages: up to 100 entries filtered by the starred label.
 const STARRED_SECTION: &str = r#"[100,null,null,null,null,null,null,null,null,[[1,1],[1]],[4],null,null,null,null,[[[3,[null,null,null,null,[2,[null,null,null,null,null,null,null,"label"],[null,null,null,null,null,null,null,"100G"]]]]]]]"#;
@@ -5547,7 +5586,7 @@ pub(crate) fn reactors_request(
 /// without them is refused: as Unicode characters it would name no emoji.
 fn wire_emoji(reaction: &Reaction) -> Result<proto::Emoji> {
   if !reaction.is_known() {
-    bail!("Working cannot tell which emoji {} is", reaction.emoji);
+    bail!(tr!("engine.unknown_emoji", emoji = reaction.emoji));
   }
   Ok(match (&reaction.custom_uuid, &reaction.custom_token) {
     (Some(uuid), Some(token)) => proto::Emoji {
@@ -5597,7 +5636,7 @@ fn star_request(group: &GroupId, topic_id: &str, message_id: &str) -> Result<ser
   let mut request = vec![serde_json::Value::Null; 100];
   request[0] = serde_json::json!([[null, null, null, [null, topic_id, conversation]], message_id]);
   request[1] = serde_json::json!([convert::STARRED_LABEL]);
-  request[99] = serde_json::from_str(WEB_REQUEST_HEADER)?;
+  request[99] = web_request_header()?;
   Ok(serde_json::Value::Array(request))
 }
 
@@ -5681,15 +5720,6 @@ fn delete_arguments(group: &GroupId) -> serde_json::Value {
   serde_json::json!([page_group_id(group)])
 }
 
-/// What `Event::Error` says when blocking or unblocking did not happen.
-const fn blocked_failure(blocked: bool) -> &'static str {
-  if blocked {
-    "The conversation was not blocked."
-  } else {
-    "The conversation was not unblocked."
-  }
-}
-
 /// A change refused before anything went out, with the text to show.
 #[derive(Debug)]
 pub(crate) struct Refused(pub(crate) String);
@@ -5722,13 +5752,26 @@ impl std::error::Error for Gone {}
 mod tests {
   use super::{
     MailList, Receipts, block_arguments, click_card_request, delete_arguments, file_name, meeting_link, page_group_id,
-    people_list, starred_hit,
+    people_list, session_failure, starred_hit,
   };
   use crate::convert::Users;
   use crate::model::GroupId;
-  use crate::model::{CardAction, Reaction, User};
+  use crate::model::{CardAction, Reaction, SignOutReason, User};
   use crate::proto;
   use std::path::Path;
+
+  #[test]
+  fn missing_session_is_distinct_from_other_startup_errors() {
+    let Err(error) = super::Http::from_cookie_file(Path::new("")) else {
+      panic!("an empty path cannot name a session file");
+    };
+    assert_eq!(session_failure(error.context("initial connection")), SignOutReason::FirstSignIn);
+    let diagnostic = SignOutReason::Expired.to_string();
+    assert_eq!(
+      session_failure(anyhow::Error::msg(diagnostic.clone())),
+      SignOutReason::Unavailable(diagnostic)
+    );
+  }
 
   /// Every `LoadMail` reads a page or is answered at once with what is held, a second `more` while one is on its way
   /// too (it used to get no answer at all).
@@ -5995,6 +6038,7 @@ mod tests {
       sender_name: "Jordan Park".into(),
       sender_avatar: None,
       text: String::new(),
+      notice: None,
       spans: Vec::new(),
       time,
       update_time: 0,

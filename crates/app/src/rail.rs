@@ -67,14 +67,16 @@ fn glyph(pane: &Pane) -> Glyph {
     Pane::Section(Section::Apps) => Glyph::Icon(Icon::Bot),
     Pane::Section(Section::Meetings) => Glyph::Icon(Icon::Video),
     Pane::Section(Section::Spaces) => Glyph::Letter('#'),
-    Pane::Section(Section::Custom { name, .. }) => Glyph::Letter(util::initials(name).chars().next().unwrap_or('?')),
+    Pane::Section(section @ Section::Custom { .. }) => {
+      Glyph::Letter(util::initials(section.title()).chars().next().unwrap_or('?'))
+    },
   }
 }
 
 /// The short name under a button's glyph. Its tooltip has the whole title.
 fn label(pane: &Pane) -> &str {
   match pane {
-    Pane::All => "All",
+    Pane::All => tr!("shell.list.all"),
     Pane::Kind(kind) => kind.title(),
     Pane::Section(_) | Pane::Shortcut(_) => pane_title(pane),
   }
@@ -145,8 +147,8 @@ fn tab_button(store: &Entity<Store>, ix: usize, tab: &Tab, selected: bool) -> St
   match &tab.pane {
     Pane::Shortcut(shortcut) => {
       let name = match shortcut {
-        Shortcut::Mentions => "Mentions",
-        Shortcut::Starred => "Starred",
+        Shortcut::Mentions => tr!("common.mentions"),
+        Shortcut::Starred => tr!("common.starred"),
       };
       button
         .tooltip(place_tip(name, (*shortcut).into()))
@@ -226,16 +228,16 @@ impl Render for Rail {
           .gap_1()
           .when(show_calendar, |views| {
             views.child(
-              view_button("rail-calendar", Icon::Calendar, "Calendar", store.view == View::Calendar, 0)
-                .tooltip(place_tip("Calendar", Place::Calendar))
+              view_button("rail-calendar", Icon::Calendar, tr!("common.calendar"), store.view == View::Calendar, 0)
+                .tooltip(place_tip(tr!("common.calendar"), Place::Calendar))
                 .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Calendar))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCalendar), cx)),
             )
           })
           .when(show_meet, |views| {
             views.child(
-              view_button("rail-meet", Icon::Video, "Meet", store.view == View::Meet, 0)
-                .tooltip(place_tip("Meet", Place::Meet))
+              view_button("rail-meet", Icon::Video, tr!("common.meet"), store.view == View::Meet, 0)
+                .tooltip(place_tip(tr!("common.meet"), Place::Meet))
                 .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Meet))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMeet), cx)),
             )
@@ -245,11 +247,11 @@ impl Render for Rail {
               view_button(
                 "rail-mail",
                 Icon::Mail,
-                "Mail",
+                tr!("common.mail"),
                 store.view == View::Mail,
                 store.mail.unread as usize,
               )
-              .tooltip(place_tip("Mail", Place::Mail))
+              .tooltip(place_tip(tr!("common.mail"), Place::Mail))
               .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Mail))
               .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMail), cx)),
             )

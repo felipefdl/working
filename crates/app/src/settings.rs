@@ -69,11 +69,11 @@ pub enum Layout {
 impl Layout {
   pub const ALL: [Self; 4] = [Self::GoogleChat, Self::Messages, Self::Rail, Self::Irc];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
       Self::GoogleChat => "Google Chat",
-      Self::Messages => "Messages",
-      Self::Rail => "Rail",
+      Self::Messages => tr!("settings.messages"),
+      Self::Rail => tr!("settings.rail"),
       Self::Irc => "IRC",
     }
   }
@@ -134,10 +134,10 @@ pub enum Sort {
 impl Sort {
   pub const ALL: [Self; 2] = [Self::Recent, Self::Alphabetical];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::Recent => "Sort by most recent",
-      Self::Alphabetical => "Sort alphabetically",
+      Self::Recent => tr!("settings.sort_recent"),
+      Self::Alphabetical => tr!("settings.sort_az"),
     }
   }
 }
@@ -158,13 +158,13 @@ pub enum ListWindow {
 impl ListWindow {
   pub const ALL: [Self; 5] = [Self::Week, Self::TwoWeeks, Self::Month, Self::ThreeMonths, Self::All];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::Week => "1 week",
-      Self::TwoWeeks => "15 days",
-      Self::Month => "1 month",
-      Self::ThreeMonths => "3 months",
-      Self::All => "All",
+      Self::Week => tr!("settings.window.week"),
+      Self::TwoWeeks => tr!("settings.window.two_weeks"),
+      Self::Month => tr!("settings.window.month"),
+      Self::ThreeMonths => tr!("settings.window.three_months"),
+      Self::All => tr!("settings.window.all"),
     }
   }
 
@@ -193,10 +193,10 @@ pub enum ThreadView {
 impl ThreadView {
   pub const ALL: [Self; 2] = [Self::Modal, Self::Side];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::Side => "Side panel",
-      Self::Modal => "Pop-up",
+      Self::Side => tr!("settings.thread.side"),
+      Self::Modal => tr!("settings.thread.modal"),
     }
   }
 }
@@ -262,26 +262,33 @@ impl Sound {
     }
   }
 
-  pub const fn label(self) -> &'static str {
+  /// Names of bundled system sounds are also filename stems, not translated labels.
+  const fn system_name(self) -> Option<&'static str> {
     match self {
-      Self::Default => "System default",
-      Self::None => "None",
-      Self::Glass => "Glass",
-      Self::Ping => "Ping",
-      Self::Pop => "Pop",
-      Self::Tink => "Tink",
-      Self::Hero => "Hero",
-      Self::Submarine => "Submarine",
-      Self::Purr => "Purr",
-      Self::Funk => "Funk",
+      Self::Default | Self::None => None,
+      Self::Glass => Some("Glass"),
+      Self::Ping => Some("Ping"),
+      Self::Pop => Some("Pop"),
+      Self::Tink => Some("Tink"),
+      Self::Hero => Some("Hero"),
+      Self::Submarine => Some("Submarine"),
+      Self::Purr => Some("Purr"),
+      Self::Funk => Some("Funk"),
     }
+  }
+
+  pub fn label(self) -> &'static str {
+    self.system_name().unwrap_or_else(|| match self {
+      Self::None => tr!("common.none"),
+      _ => tr!("settings.sound.system"),
+    })
   }
 
   /// The sound's file: one of the macOS system sounds, which `scripts/bundle.sh` copies into the app so
   /// notifications can play it. `None` for the two that are not a file.
   #[cfg(target_os = "macos")]
   pub fn file(self) -> Option<String> {
-    (!matches!(self, Self::Default | Self::None)).then(|| format!("{}.aiff", self.label()))
+    self.system_name().map(|name| format!("{name}.aiff"))
   }
 
   /// Plays the sound once, for the user picking one.
@@ -327,9 +334,9 @@ pub enum RewriteTool {
 impl RewriteTool {
   pub const ALL: [Self; 4] = [Self::Off, Self::Claude, Self::Codex, Self::Pi];
 
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::Off => "Off",
+      Self::Off => tr!("common.off"),
       Self::Claude => "Claude",
       Self::Codex => "Codex",
       Self::Pi => "Pi",
@@ -456,6 +463,8 @@ impl Default for CallAudio {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+  /// Catalog tag for the next launch. Without an override, follow the system language.
+  pub language: Option<String>,
   pub appearance: Appearance,
   /// Theme ids in `theme::THEMES`, one for each appearance.
   pub dark_theme: String,
@@ -579,6 +588,7 @@ pub struct Settings {
 impl Default for Settings {
   fn default() -> Self {
     Self {
+      language: None,
       appearance: Appearance::default(),
       dark_theme: theme::DEFAULT_DARK.into(),
       light_theme: theme::DEFAULT_LIGHT.into(),
@@ -1002,6 +1012,22 @@ pub fn show_theme(index: usize, cx: &mut App) {
 mod tests {
   use super::{Appearance, Features, Place, Settings, Sound, installed_family};
   use crate::theme::find;
+
+  #[test]
+  fn language_defaults_to_system_and_roundtrips_without_restyling() {
+    let mut settings: Settings = serde_json::from_str(r#"{"appearance":"Dark"}"#).unwrap();
+    assert_eq!(Settings::default().language, None);
+    assert_eq!(settings.language, None);
+    let original = settings.clone();
+    settings.language = Some("pt-BR".into());
+    let text = serde_json::to_string(&settings).unwrap();
+    let mut loaded: Settings = serde_json::from_str(&text).unwrap();
+    assert_eq!(loaded.language.as_deref(), Some("pt-BR"));
+    assert!(loaded.same_look(&original));
+    loaded.language = None;
+    let system: Settings = serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
+    assert_eq!(system, original);
+  }
 
   #[test]
   fn unknown_rewrite_tool_reads_as_off() {

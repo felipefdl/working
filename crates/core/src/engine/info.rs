@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
-use super::{Engine, Refused, WEB_REQUEST_HEADER, client_id, refuse};
+use super::{Engine, Refused, client_id, refuse};
 use crate::convert;
-use crate::http::{SignedOut, request_header};
-use crate::model::{Event, GroupId, GroupInfo, GroupKind, Member, MemberRole, User, sort_members};
+use crate::http::{request_header, web_request_header};
+use crate::model::{Event, GroupId, GroupInfo, GroupKind, Member, MemberRole, SignOutReason, User, sort_members};
 use crate::proto;
 
 /// One of the writes `Event::Info` follows.
@@ -38,14 +38,14 @@ pub(crate) enum InfoWrite {
 
 impl InfoWrite {
   /// What `Event::Error` says when the server did not take it.
-  const fn failure(&self) -> &'static str {
+  fn failure(&self) -> &'static str {
     match self {
-      Self::Add(_) => "The people were not added.",
-      Self::Remove(_) => "The member was not removed.",
-      Self::Role(..) => "The role was not changed.",
-      Self::Rename(_) => "The conversation was not renamed.",
-      Self::Details { .. } => "The space details were not saved.",
-      Self::History(_) => "History was not changed.",
+      Self::Add(_) => tr!("engine.add_failed"),
+      Self::Remove(_) => tr!("engine.remove_failed"),
+      Self::Role(..) => tr!("engine.role_failed"),
+      Self::Rename(_) => tr!("engine.rename_failed"),
+      Self::Details { .. } => tr!("engine.details_failed"),
+      Self::History(_) => tr!("engine.history_failed"),
     }
   }
 }
@@ -71,7 +71,7 @@ impl Engine {
   /// after it. With `report`, a refusal or failure also goes out as `Event::Error`, before the `Event::Info`.
   pub(crate) async fn change_info(self: &Arc<Self>, group: &GroupId, write: &InfoWrite, report: bool) -> Result<()> {
     let mut result = if self.readonly {
-      Err(refuse("Read-only mode: the conversation was not changed."))
+      Err(refuse(tr!("engine.readonly_conversation")))
     } else {
       self.apply(group, write).await
     };
@@ -79,7 +79,8 @@ impl Engine {
       self.report_change(Err(error), write.failure());
       result = Err(anyhow!(write.failure()));
     }
-    self.emit_info(group.clone()).await;
+    // Even an agent's write refreshes the app's details pane, including its failure message.
+    crate::language::display_in(crate::language::tag(), self.emit_info(group.clone())).await;
     result
   }
 
@@ -87,14 +88,15 @@ impl Engine {
     let info = match self.group_info(&group).await {
       Ok(info) => Ok(Arc::new(info)),
       Err(error) => {
-        if let Some(signed_out) = error.downcast_ref::<SignedOut>() {
-          self.emit(Event::SignedOut(signed_out.0.clone()));
+        if let Some(reason) = error.downcast_ref::<SignOutReason>() {
+          self.emit(Event::SignedOut(reason.clone()));
         }
         tracing::warn!("Conversation details were not read: {error:#}");
-        Err(error.downcast_ref::<Refused>().map_or_else(
-          || "The conversation's details could not be read.".to_string(),
-          |refused| refused.0.clone(),
-        ))
+        Err(
+          error
+            .downcast_ref::<Refused>()
+            .map_or_else(|| tr!("engine.read_details_failed").to_string(), |refused| refused.0.clone()),
+        )
       },
     };
     self.emit(Event::Info { group, info });
@@ -105,7 +107,7 @@ impl Engine {
     use proto::get_group_request::FetchOptions;
     let kind = self
       .group(group)
-      .ok_or_else(|| refuse("This conversation is no longer there."))?
+      .ok_or_else(|| refuse(tr!("engine.missing_conversation")))?
       .kind;
     // The options the web client asks with; the rights (field 12) come with them.
     let request = proto::GetGroupRequest {
@@ -131,9 +133,7 @@ impl Engine {
   }
 
   async fn apply(self: &Arc<Self>, group: &GroupId, write: &InfoWrite) -> Result<()> {
-    let held = self
-      .group(group)
-      .ok_or_else(|| refuse("This conversation is no longer there."))?;
+    let held = self.group(group).ok_or_else(|| refuse(tr!("engine.missing_conversation")))?;
     let space_id = match group {
       GroupId::Space(id) => Some(id.clone()),
       GroupId::Dm(_) => None,
@@ -141,13 +141,13 @@ impl Engine {
     match write {
       InfoWrite::Add(user_ids) => {
         if !matches!(held.kind, GroupKind::Space | GroupKind::GroupDm) || space_id.is_none() {
-          return Err(refuse("People can't be added to this conversation."));
+          return Err(refuse(tr!("engine.add_disallowed")));
         }
         let me = self.me_id();
         let member_ids: Vec<proto::MemberId> =
           user_ids.iter().filter(|id| **id != me).map(|id| member_id(id)).collect();
         if member_ids.is_empty() {
-          return Err(refuse("Pick at least one person."));
+          return Err(refuse(tr!("engine.pick_member")));
         }
         let request = proto::CreateMembershipRequest {
           request_header: Some(request_header()),
@@ -162,10 +162,10 @@ impl Engine {
       },
       InfoWrite::Remove(user_id) => {
         if held.kind != GroupKind::Space {
-          return Err(refuse("Only a space's members can be removed."));
+          return Err(refuse(tr!("engine.remove_kind")));
         }
         if *user_id == self.me_id() {
-          return Err(refuse("Leave the conversation to remove yourself."));
+          return Err(refuse(tr!("engine.remove_self")));
         }
         let request = proto::RemoveMembershipsRequest {
           request_header: Some(request_header()),
@@ -180,10 +180,10 @@ impl Engine {
       },
       InfoWrite::Role(user_id, role) => {
         let GroupId::Space(space) = group else {
-          return Err(refuse("Only a space has roles."));
+          return Err(refuse(tr!("engine.role_kind")));
         };
         if held.kind != GroupKind::Space {
-          return Err(refuse("Only a space has roles."));
+          return Err(refuse(tr!("engine.role_kind")));
         }
         let request = role_request(space, user_id, *role)?;
         self.http.api_json("update_membership_role", &request).await?;
@@ -191,21 +191,21 @@ impl Engine {
       InfoWrite::Rename(name) => {
         let name = name.trim();
         let Some(space_id) = space_id.filter(|_| matches!(held.kind, GroupKind::Space | GroupKind::GroupDm)) else {
-          return Err(refuse("This conversation has no name to change."));
+          return Err(refuse(tr!("engine.rename_kind")));
         };
         if name.is_empty() {
-          return Err(refuse("Type a name."));
+          return Err(refuse(tr!("engine.name_required")));
         }
         self
           .update_space(space_id, proto::update_group_request::UpdateMask::Name, |request| {
             request.name = Some(name.to_string());
           })
           .await?;
-        self.update_group(group, |group| group.name = name.to_string());
+        self.update_group(group, |group| group.rename(name));
       },
       InfoWrite::Details { description, guidelines } => {
         let Some(space_id) = space_id.filter(|_| held.kind == GroupKind::Space) else {
-          return Err(refuse("Only a space has a description and guidelines."));
+          return Err(refuse(tr!("engine.details_kind")));
         };
         self
           .update_space(space_id, proto::update_group_request::UpdateMask::SpaceDetails, |request| {
@@ -218,7 +218,7 @@ impl Engine {
       },
       InfoWrite::History(on) => {
         if held.kind == GroupKind::App {
-          return Err(refuse("This conversation has no history setting."));
+          return Err(refuse(tr!("engine.history_kind")));
         }
         let request = history_request(group, *on, &client_id())?;
         self.http.api_json("update_group_retention_settings", &request).await?;
@@ -265,7 +265,7 @@ fn role_request(space: &str, user_id: &str, role: MemberRole) -> Result<serde_js
   } as i32;
   let mut request = vec![serde_json::Value::Null; 100];
   request[0] = serde_json::json!([[null, role, [user_id], [[space]]]]);
-  request[99] = serde_json::from_str(WEB_REQUEST_HEADER)?;
+  request[99] = web_request_header()?;
   Ok(serde_json::Value::Array(request))
 }
 
@@ -286,7 +286,7 @@ fn history_request(group: &GroupId, on: bool, id: &str) -> Result<serde_json::Va
   request[0] = group;
   request[1] = serde_json::json!([state]);
   request[2] = serde_json::json!(id);
-  request[99] = serde_json::from_str(WEB_REQUEST_HEADER)?;
+  request[99] = web_request_header()?;
   Ok(serde_json::Value::Array(request))
 }
 

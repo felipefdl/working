@@ -331,11 +331,7 @@ impl DemoCalendar {
   /// Writes the fields of `draft` onto `event`, moved by `shift` from the draft's own times.
   fn apply(&self, event: &mut CalendarEvent, draft: &EventDraft, shift: Micros) {
     event.calendar_id.clone_from(&draft.calendar_id);
-    event.title = if draft.title.trim().is_empty() {
-      "(No title)".into()
-    } else {
-      draft.title.trim().to_string()
-    };
+    draft.title.trim().clone_into(&mut event.title);
     event.start = draft.start + shift;
     event.end = draft.end.max(draft.start) + shift;
     event.all_day = draft.all_day;
@@ -372,7 +368,7 @@ impl DemoCalendar {
       return Ok(());
     };
     let Some(picked) = self.events.iter().find(|event| event.id == *event_id).cloned() else {
-      return Err("That event no longer exists.".into());
+      return Err(tr!("engine.missing_event").into());
     };
     let series = picked.series.clone().filter(|_| draft.scope == EditScope::All);
     let mut events = std::mem::take(&mut self.events);
@@ -442,7 +438,7 @@ impl DemoCalendar {
   pub fn delete(&mut self, event_id: &str, scope: EditScope) -> Result<(), String> {
     let ids = self.reach(event_id, scope);
     if ids.is_empty() {
-      return Err("That event no longer exists.".into());
+      return Err(tr!("engine.missing_event").into());
     }
     self.events.retain(|event| !ids.contains(&event.id));
     Ok(())
@@ -451,7 +447,7 @@ impl DemoCalendar {
   pub fn respond(&mut self, event_id: &str, scope: EditScope, rsvp: Rsvp) -> Result<(), String> {
     let ids = self.reach(event_id, scope);
     if ids.is_empty() {
-      return Err("That event no longer exists.".into());
+      return Err(tr!("engine.missing_event").into());
     }
     for event in self.events.iter_mut().filter(|event| ids.contains(&event.id)) {
       event.my_rsvp = Some(rsvp);

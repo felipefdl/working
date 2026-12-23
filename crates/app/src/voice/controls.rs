@@ -44,7 +44,7 @@ struct Controls {
 impl Controls {
   fn new(recording: Recording, window: &mut Window, cx: &mut Context<Self>) -> Self {
     let name = if recording.att.name.is_empty() {
-      "Voice message".into()
+      tr!("conversation.voice.message").into()
     } else {
       recording.att.name.as_str().into()
     };
@@ -116,11 +116,11 @@ impl Controls {
 
   fn play_button(&self, cx: &Context<Self>) -> Stateful<Div> {
     let (label, glyph) = match self.progress.state {
-      State::Playing => ("Pause", Icon::Pause),
-      State::Loading => ("Cancel loading", Icon::X),
-      State::Idle => ("Play", Icon::Play),
-      State::Paused => ("Resume", Icon::Play),
-      State::Failed => ("Try again", Icon::Play),
+      State::Playing => (tr!("conversation.voice.pause"), Icon::Pause),
+      State::Loading => (tr!("conversation.voice.cancel_loading"), Icon::X),
+      State::Idle => (tr!("conversation.voice.play"), Icon::Play),
+      State::Paused => (tr!("conversation.voice.resume"), Icon::Play),
+      State::Failed => (tr!("conversation.voice.retry"), Icon::Play),
     };
     button("play", label)
       .size(px(36.))
@@ -137,12 +137,16 @@ impl Controls {
 
   fn speed_button(&self, cx: &Context<Self>) -> Stateful<Div> {
     let label = match self.progress.speed {
-      Speed::Normal => "1×",
-      Speed::Faster => "1.5×",
-      Speed::Double => "2×",
+      Speed::Normal => SharedString::from("1×"),
+      Speed::Faster => {
+        let mut speed = gchat_core::language::tenths(15);
+        speed.push('×');
+        SharedString::from(speed)
+      },
+      Speed::Double => SharedString::from("2×"),
     };
-    button("speed", "Playback speed")
-      .aria_label(format!("Playback speed: {label}"))
+    button("speed", tr!("conversation.voice.speed"))
+      .aria_label(tr!("conversation.voice.current_speed", speed = label))
       .w(px(42.))
       .h(px(24.))
       .bg(rgb(BG))
@@ -162,8 +166,8 @@ impl Controls {
     let name = self.name.clone();
     let row = h_flex().gap_2().min_w_0().text_size(FONT_SM).text_color(rgb(MUTED));
     let row = match self.progress.state {
-      State::Loading => row.child("Loading…"),
-      State::Failed => row.text_color(rgb(RED)).child("Can’t play audio"),
+      State::Loading => row.child(tr!("common.loading")),
+      State::Failed => row.text_color(rgb(RED)).child(tr!("conversation.voice.cannot_play")),
       _ if self.progress.duration.is_zero() => row,
       _ => {
         let elapsed = if self.dragging {
@@ -192,7 +196,7 @@ impl Render for Controls {
     let slider = Slider::new(&self.slider)
       .bg(rgb(ACCENT))
       .text_color(rgb(BG))
-      .accessibility_label("Playback position")
+      .accessibility_label(tr!("conversation.voice.position"))
       .disabled(self.progress.duration.is_zero());
     h_flex()
       .id("recording")
@@ -227,7 +231,7 @@ impl Render for Controls {
       )
       .child(self.speed_button(cx))
       .child(
-        button("save", "Save as…")
+        button("save", tr!("conversation.voice.save_as"))
           .size(px(28.))
           .hover(|s| s.bg(rgb(ROW_HOVER)))
           .child(icon(Icon::Download, 16., MUTED))

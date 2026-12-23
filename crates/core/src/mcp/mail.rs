@@ -999,7 +999,14 @@ fn thread_list(threads: &[&MailThread]) -> String {
       "{}. [{}] {senders}: {} ({})",
       index + 1,
       stamp(thread.time),
-      clip(&thread.subject, 200),
+      clip(
+        if thread.subject.is_empty() {
+          "(no subject)"
+        } else {
+          &thread.subject
+        },
+        200
+      ),
       notes.join(", ")
     );
     if !thread.snippet.is_empty() {
@@ -2395,6 +2402,20 @@ mod tests {
     assert!(body_of(Some("FYI".into()), Some("<p>FYI</p>".into()), true, sent).is_err());
   }
 
+  #[tokio::test]
+  async fn agent_address_errors_keep_the_input_and_translate_only_the_reason() {
+    crate::language::display_in("pt-BR", async {
+      let address = "reunião";
+      let failure =
+        crate::mcp::for_agent(async { super::addresses_of(&[address.to_string()], &[], &[]).unwrap_err() }).await;
+      assert!(failure.starts_with("“reunião” is not an email address. Give addresses"));
+      let recipient = address_of(address);
+      let ui = crate::mail::check_recipients(&[recipient], &[], &[]).unwrap_err();
+      assert_eq!(ui.to_string(), "\"reunião\" não é um endereço de e-mail.");
+    })
+    .await;
+  }
+
   #[test]
   fn text_is_refused_with_what_takes_its_place() {
     let error = parse::<MailSendArgs>(json!({ "to": "jpark@example.com", "text": "Noon?" }))
@@ -2592,6 +2613,13 @@ mod tests {
     assert!(text.contains("] Jordan Park, rbrooks@example.com: Lunch on Friday (3 emails, unread, has files)"));
     assert!(text.contains("\n   Want to grab lunch?\n"));
     assert!(text.ends_with("   read: mail_read_thread thread=\"thread-f:42\"\n"));
+  }
+
+  #[test]
+  fn a_thread_without_a_subject_has_a_label_in_the_tool_list() {
+    let mut thread = lunch("thread-f:42");
+    thread.subject.clear();
+    assert!(thread_list(&[&thread]).contains(": (no subject) (3 emails, unread, has files)"));
   }
 
   #[test]

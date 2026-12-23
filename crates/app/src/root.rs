@@ -147,47 +147,47 @@ pub fn menus(cx: &App) -> Vec<Menu> {
     disabled: false,
   };
   let mut app = vec![
-    MenuItem::action("About Working", OpenAbout),
-    MenuItem::action("What's New", OpenWhatsNew),
+    MenuItem::action(tr!("shell.menu.about"), OpenAbout),
+    MenuItem::action(tr!("shell.menu.whats_new"), OpenWhatsNew),
     MenuItem::separator(),
-    MenuItem::action("Settings...", OpenSettings),
-    MenuItem::action("Color Theme…", OpenThemePicker),
-    MenuItem::action("Layout…", OpenLayoutPicker),
-    MenuItem::action("Message Style…", OpenMessageStylePicker),
+    MenuItem::action(tr!("shell.menu.settings"), OpenSettings),
+    MenuItem::action(tr!("shell.menu.color_theme"), OpenThemePicker),
+    MenuItem::action(tr!("shell.menu.layout"), OpenLayoutPicker),
+    MenuItem::action(tr!("shell.menu.message_style"), OpenMessageStylePicker),
     MenuItem::separator(),
   ];
   #[cfg(target_os = "macos")]
   app.extend([
-    MenuItem::action("Hide Working", Hide),
-    MenuItem::action("Hide Others", HideOthers),
-    MenuItem::action("Show All", ShowAll),
+    MenuItem::action(tr!("shell.menu.hide_working"), Hide),
+    MenuItem::action(tr!("shell.menu.hide_others"), HideOthers),
+    MenuItem::action(tr!("shell.menu.show_all"), ShowAll),
     MenuItem::separator(),
   ]);
-  app.push(MenuItem::action("Quit Working", Quit));
+  app.push(MenuItem::action(tr!("shell.menu.quit"), Quit));
   let features = cx.global::<settings::Settings>().features();
   let mut go = vec![
-    MenuItem::action("Back", GoBack),
-    MenuItem::action("Forward", GoForward),
+    MenuItem::action(tr!("common.back"), GoBack),
+    MenuItem::action(tr!("shell.menu.forward"), GoForward),
     MenuItem::separator(),
-    place("Home", Place::Home, Box::new(GoHome)),
+    place(tr!("common.home"), Place::Home, Box::new(GoHome)),
   ];
   // A feature that is off has no entry.
   if features.calendar {
-    go.push(place("Calendar", Place::Calendar, Box::new(OpenCalendar)));
+    go.push(place(tr!("common.calendar"), Place::Calendar, Box::new(OpenCalendar)));
   }
   if features.meet {
-    go.push(place("Meet", Place::Meet, Box::new(OpenMeet)));
+    go.push(place(tr!("common.meet"), Place::Meet, Box::new(OpenMeet)));
   }
   if features.mail {
-    go.push(place("Mail", Place::Mail, Box::new(OpenMail)));
+    go.push(place(tr!("common.mail"), Place::Mail, Box::new(OpenMail)));
   }
   go.extend([
-    MenuItem::action("New Chat…", OpenNewChat),
-    MenuItem::action("Quick Switcher…", OpenSwitcher),
+    MenuItem::action(tr!("shell.menu.new_chat"), OpenNewChat),
+    MenuItem::action(tr!("shell.menu.switcher"), OpenSwitcher),
     MenuItem::separator(),
-    MenuItem::action("Next Conversation", NextConversation),
-    MenuItem::action("Previous Conversation", PreviousConversation),
-    MenuItem::action("Next Unread", NextUnread),
+    MenuItem::action(tr!("shell.menu.next_conversation"), NextConversation),
+    MenuItem::action(tr!("shell.menu.previous_conversation"), PreviousConversation),
+    MenuItem::action(tr!("shell.menu.next_unread"), NextUnread),
   ]);
   #[cfg_attr(
     not(target_os = "macos"),
@@ -200,45 +200,45 @@ pub fn menus(cx: &App) -> Vec<Menu> {
       items: app,
     },
     Menu {
-      name: "Edit".into(),
+      name: tr!("common.edit").into(),
       disabled: false,
       items: vec![
-        MenuItem::os_action("Undo", Undo, OsAction::Undo),
-        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::os_action(tr!("shell.menu.undo"), Undo, OsAction::Undo),
+        MenuItem::os_action(tr!("shell.menu.redo"), Redo, OsAction::Redo),
         MenuItem::separator(),
-        MenuItem::os_action("Cut", Cut, OsAction::Cut),
-        MenuItem::os_action("Copy", Copy, OsAction::Copy),
-        MenuItem::os_action("Paste", Paste, OsAction::Paste),
-        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::os_action(tr!("shell.menu.cut"), Cut, OsAction::Cut),
+        MenuItem::os_action(tr!("common.copy"), Copy, OsAction::Copy),
+        MenuItem::os_action(tr!("shell.menu.paste"), Paste, OsAction::Paste),
+        MenuItem::os_action(tr!("shell.menu.select_all"), SelectAll, OsAction::SelectAll),
         MenuItem::separator(),
-        MenuItem::action("Find…", FindInChat),
-        MenuItem::action("Find Next", FindNext),
-        MenuItem::action("Find Previous", FindPrevious),
+        MenuItem::action(tr!("shell.menu.find"), FindInChat),
+        MenuItem::action(tr!("shell.menu.find_next"), FindNext),
+        MenuItem::action(tr!("shell.menu.find_previous"), FindPrevious),
         MenuItem::separator(),
-        MenuItem::action("Rewrite", RewriteDraft),
+        MenuItem::action(tr!("shell.menu.rewrite"), RewriteDraft),
       ],
     },
     Menu {
-      name: "View".into(),
+      name: tr!("shell.menu.view").into(),
       disabled: false,
-      items: vec![MenuItem::action("Toggle Sidebar", ToggleSidebar)],
+      items: vec![MenuItem::action(tr!("shell.menu.toggle_sidebar"), ToggleSidebar)],
     },
     Menu {
-      name: "Go".into(),
+      name: tr!("shell.menu.go").into(),
       disabled: false,
       items: go,
     },
   ];
   #[cfg(target_os = "macos")]
   menus.push(Menu {
-    name: "Window".into(),
+    name: tr!("shell.menu.window").into(),
     disabled: false,
     // Working brings the main window forward, or back after it was closed while a call window stayed open: the
     // list of windows macOS keeps under these items names only the open ones.
     items: vec![
-      MenuItem::action("Minimize", Minimize),
-      MenuItem::action("Zoom", Zoom),
-      MenuItem::action("Close Window", CloseWindow),
+      MenuItem::action(tr!("shell.menu.minimize"), Minimize),
+      MenuItem::action(tr!("shell.menu.zoom"), Zoom),
+      MenuItem::action(tr!("shell.menu.close_window"), CloseWindow),
       MenuItem::separator(),
       MenuItem::action("Working", ShowMain),
     ],
@@ -396,7 +396,7 @@ impl RootView {
     let calendar = cx.new(|cx| CalendarView::new(store.clone(), window, cx));
     let meet = cx.new(|cx| MeetView::new(store.clone(), window, cx));
     let mail = cx.new(|cx| MailView::new(store.clone(), window, cx));
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chat"));
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("shell.search.chat")));
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     let images = store.read(cx).images.clone();
@@ -1320,9 +1320,9 @@ impl RootView {
   fn sidebar_button(cx: &mut Context<Self>) -> impl IntoElement {
     let mode = Self::sidebar_mode(cx);
     let tip = match mode {
-      SidebarMode::Open => "Close the sidebar. Right-click to auto-hide it",
-      SidebarMode::Closed => "Open the sidebar. Right-click to auto-hide it",
-      SidebarMode::AutoHide => "Auto-hiding: point at the window's edge. Click to keep the sidebar open",
+      SidebarMode::Open => tr!("shell.sidebar.close"),
+      SidebarMode::Closed => tr!("shell.sidebar.open"),
+      SidebarMode::AutoHide => tr!("shell.sidebar.auto_hide"),
     };
     div()
       .id("sidebar-button")
@@ -1433,7 +1433,7 @@ impl RootView {
     let store = self.store.read(cx);
     let conv = store.search_scope.as_ref().and_then(|scope| store.group(scope))?;
     let picture = crate::ui::group_avatar(&store.images, cx, &conv.g, 18.);
-    let name = format!("in {}", conv.name);
+    let name = tr!("shell.search.scope", name = conv.name);
     Some(
       h_flex()
         .id("search-scope")
@@ -1461,7 +1461,7 @@ impl RootView {
             .rounded_full()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ROW_HOVER)))
-            .tooltip(|window, cx| Tooltip::new("Search every conversation").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(tr!("shell.search.every_conversation")).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
               this.store.update(cx, Store::clear_search_scope);
               this.search.update(cx, |state, cx| state.focus(window, cx));
@@ -1558,7 +1558,7 @@ impl RootView {
           .custom(ButtonCustomVariant::new(cx).hover(hover).active(hover))
           .size(px(30.))
           .rounded_full()
-          .tooltip("Menu")
+          .tooltip(tr!("shell.menu.open"))
           .child(icon(Icon::More, 17., TEXT))
           .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
             let popup = match target.borrow().clone() {

@@ -113,11 +113,11 @@ impl Sidebar {
           row
             .child(
               item_frame(selected_home)
-                .tooltip(hint("Home"))
+                .tooltip(hint(tr!("common.home")))
                 .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Home))
                 .on_click(move |_, _, cx| store_handle.update(cx, super::store::Store::go_home))
                 .child(icon(Icon::House, 16., TEXT))
-                .child(label("Home", false).flex_1())
+                .child(label(tr!("common.home"), false).flex_1())
                 .child(navigation(&Place::Home, 0)),
             )
             .into_any_element()
@@ -125,8 +125,8 @@ impl Sidebar {
         SidebarItem::Shortcut(shortcut) => {
           let shortcut = *shortcut;
           let (glyph, name) = match shortcut {
-            Shortcut::Mentions => (Icon::AtSign, "Mentions"),
-            Shortcut::Starred => (Icon::Star, "Starred"),
+            Shortcut::Mentions => (Icon::AtSign, tr!("common.mentions")),
+            Shortcut::Starred => (Icon::Star, tr!("common.starred")),
           };
           let store_handle = self.store.clone();
           row
@@ -144,22 +144,22 @@ impl Sidebar {
         SidebarItem::Calendar => row
           .child(
             item_frame(selected_calendar)
-              .tooltip(hint("Calendar"))
+              .tooltip(hint(tr!("common.calendar")))
               .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Calendar))
               .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCalendar), cx))
               .child(icon(Icon::Calendar, 16., TEXT))
-              .child(label("Calendar", false).flex_1())
+              .child(label(tr!("common.calendar"), false).flex_1())
               .child(navigation(&Place::Calendar, 0)),
           )
           .into_any_element(),
         SidebarItem::Meet => row
           .child(
             item_frame(selected_meet)
-              .tooltip(hint("Meet"))
+              .tooltip(hint(tr!("common.meet")))
               .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Meet))
               .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMeet), cx))
               .child(icon(Icon::Video, 16., TEXT))
-              .child(label("Meet", false).flex_1())
+              .child(label(tr!("common.meet"), false).flex_1())
               .child(navigation(&Place::Meet, 0)),
           )
           .into_any_element(),
@@ -169,11 +169,11 @@ impl Sidebar {
           row
             .child(
               item_frame(selected_mail)
-                .tooltip(hint("Mail"))
+                .tooltip(hint(tr!("common.mail")))
                 .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Mail))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMail), cx))
                 .child(icon(Icon::Mail, 16., TEXT))
-                .child(label("Mail", unread > 0).flex_1())
+                .child(label(tr!("common.mail"), unread > 0).flex_1())
                 .child(navigation(&Place::Mail, unread)),
             )
             .into_any_element()
@@ -310,7 +310,7 @@ impl Sidebar {
               .items_center()
               .text_size(FONT_SM)
               .text_color(rgb(MUTED))
-              .child("This section is empty"),
+              .child(tr!("shell.section.empty")),
           )
           .into_any_element(),
         SidebarItem::Toggle(section) => {
@@ -331,9 +331,9 @@ impl Sidebar {
                   MUTED,
                 )))
                 .child(div().text_size(FONT_MD).text_color(rgb(MUTED)).child(if expanded {
-                  "Show less"
+                  tr!("shell.section.show_less")
                 } else {
-                  "Show all"
+                  tr!("shell.section.show_all")
                 })),
             )
             .into_any_element()
@@ -431,10 +431,10 @@ impl Render for Sidebar {
           item_frame(false)
             .id("new-chat")
             .h(px(ROW_HEIGHT))
-            .tooltip(hint("New chat"))
+            .tooltip(hint(tr!("shell.list.new_chat")))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenNewChat), cx))
             .child(icon(Icon::Plus, 16., TEXT))
-            .child(label("New chat", false).flex_1())
+            .child(label(tr!("shell.list.new_chat"), false).flex_1())
             .child(navigation_marks(
               show_keys.then(|| {
                 div()

@@ -298,6 +298,7 @@ pub fn message(group: &GroupId, id: &str, topic: &str, sender: &User, time: Micr
     sender_name: sender.name.clone(),
     sender_avatar: sender.avatar_url.clone(),
     text: text.into(),
+    notice: None,
     spans: Vec::new(),
     time,
     update_time: time,
@@ -402,12 +403,7 @@ impl Builder {
     let messages = chat.messages;
     if let Some(last) = messages.iter().rev().find(|message| !message.system) {
       group.sort_time = last.time;
-      group.snippet = Some(Snippet {
-        sender_id: last.sender_id.clone(),
-        sender_name: last.sender_name.clone(),
-        text: last.preview(),
-        time: last.time,
-      });
+      group.snippet = Some(Snippet::from_message(last));
     }
     let mut times: Vec<Micros> = messages.iter().map(|message| message.time).collect();
     times.sort_unstable_by(|a, b| b.cmp(a));
@@ -438,6 +434,7 @@ impl Builder {
       id,
       kind,
       name: name.into(),
+      name_source: crate::model::GroupName::Named,
       avatar_url: None,
       emoji: None,
       member_ids: Vec::new(),
@@ -626,6 +623,7 @@ fn group_dm(b: &mut Builder) {
   let (me, jordan, riley, sam) = (b.user(ME), b.user("demo-jordan"), b.user("demo-riley"), b.user("demo-sam"));
   let id = GroupId::Dm("demo-trio".into());
   let mut group = Builder::blank(id.clone(), GroupKind::GroupDm, "Jordan, Riley, Sam");
+  group.name_source = crate::model::GroupName::Participants;
   group.member_ids = vec!["demo-jordan".into(), "demo-riley".into(), "demo-sam".into()];
   let mut chat = Chat::new(id, b.now);
   chat.say(&sam, 9 * HOUR, "Who's bringing the projector to the offsite?");
@@ -668,12 +666,21 @@ fn launch(b: &mut Builder) {
   let (mut group, mut chat) = b.space("demo-launch", "Product launch", "🚀");
   group.pinned = true;
 
-  let mut created = chat.post(&diego, 9 * DAY, "Diego Alvarez created this space.");
-  created.system = true;
-  chat.add(created);
-  let mut added = chat.post(&diego, 9 * DAY - MINUTE, "Diego Alvarez added Riley Brooks and Design team");
-  added.system = true;
-  chat.add(added);
+  let mut notice = |ago, notice: crate::model::ChatNotice| {
+    let mut message = chat.post(&diego, ago, &notice.text(crate::language::tag()));
+    message.notice = Some(Arc::new(notice));
+    message.system = true;
+    chat.add(message);
+  };
+  notice(9 * DAY, crate::model::ChatNotice::Created(diego.name.clone()));
+  notice(
+    9 * DAY - MINUTE,
+    crate::model::ChatNotice::Membership {
+      change: crate::model::MembershipChange::Added,
+      actor: Some(diego.name.clone()),
+      people: vec![riley.name.clone(), "Design team".into()],
+    },
+  );
   let webhook = b.user(WEBHOOK_BOT);
   let mut alert = chat.post(&webhook, 8 * DAY, "Launch checklist is ready for review.");
   alert.sender_name = "Launch alerts".into();

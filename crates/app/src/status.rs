@@ -177,33 +177,29 @@ pub fn clock(minute: u16) -> String {
   clock_with(minute, crate::clock::is_24_hour())
 }
 
-/// `clock`, on a 24-hour clock when `h24`, through `util::time_text`.
-fn clock_with(minute: u16, h24: bool) -> String {
+fn time(minute: u16) -> jiff::civil::Time {
   let (hour, minute) = (minute / 60 % 24, minute % 60);
-  let at = jiff::civil::Time::new(i8::try_from(hour).unwrap_or(0), i8::try_from(minute).unwrap_or(0), 0, 0);
-  crate::util::time_text(at.unwrap_or(jiff::civil::Time::midnight()), h24)
+  jiff::civil::Time::new(i8::try_from(hour).unwrap_or(0), i8::try_from(minute).unwrap_or(0), 0, 0)
+    .unwrap_or(jiff::civil::Time::midnight())
+}
+
+fn clock_with(minute: u16, h24: bool) -> String {
+  crate::util::time_text(time(minute), h24)
+}
+
+pub fn schedule_range(start: u16, end: u16) -> String {
+  crate::util::range_text(time(start), time(end), crate::clock::is_24_hour())
 }
 
 /// Days of a schedule in the order Google Chat keeps them: "Sun, Mon, Tue".
 pub fn days_text(days: &[u8]) -> String {
-  let names: Vec<&str> = days
+  let names: Vec<_> = days
     .iter()
-    .filter_map(|day| WEEK.iter().find(|(number, _)| number == day))
-    .map(|(_, name)| *name)
+    .filter_map(|&day| jiff::civil::Weekday::from_monday_one_offset(i8::try_from(day).ok()?).ok())
+    .map(crate::dates::weekday_name)
     .collect();
   names.join(", ")
 }
-
-/// The week as Google Chat orders it, with each day's number in a schedule.
-pub const WEEK: [(u8, &str); 7] = [
-  (7, "Sun"),
-  (1, "Mon"),
-  (2, "Tue"),
-  (3, "Wed"),
-  (4, "Thu"),
-  (5, "Fri"),
-  (6, "Sat"),
-];
 
 #[cfg(test)]
 mod tests {

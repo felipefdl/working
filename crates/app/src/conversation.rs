@@ -72,7 +72,7 @@ struct FormatButton {
   tool: Tool,
   glyph: Icon,
   id: &'static str,
-  /// The name its tooltip shows, before the key when it has one.
+  /// Translation key for the tooltip, shown before the shortcut when the button has one.
   name: &'static str,
   /// The key, as a binding (`secondary-` is Cmd on macOS and Ctrl elsewhere); the bulleted list's is spelled with
   /// the 8 the user presses rather than the `*` it is bound as.
@@ -86,28 +86,28 @@ const FORMAT_BAR: [&[FormatButton]; 3] = [
       tool: Tool::Format(Format::Bold),
       glyph: Icon::Bold,
       id: "format-bold",
-      name: "Bold",
+      name: "conversation.format.bold",
       keys: Some("secondary-b"),
     },
     FormatButton {
       tool: Tool::Format(Format::Italic),
       glyph: Icon::Italic,
       id: "format-italic",
-      name: "Italic",
+      name: "conversation.format.italic",
       keys: Some("secondary-i"),
     },
     FormatButton {
       tool: Tool::Format(Format::Strikethrough),
       glyph: Icon::Strikethrough,
       id: "format-strikethrough",
-      name: "Strikethrough",
+      name: "conversation.format.strike",
       keys: Some("secondary-shift-x"),
     },
     FormatButton {
       tool: Tool::Link,
       glyph: Icon::Link,
       id: "format-link",
-      name: "Insert link",
+      name: "conversation.format.link",
       keys: Some(crate::keys::INSERT_LINK),
     },
   ],
@@ -115,7 +115,7 @@ const FORMAT_BAR: [&[FormatButton]; 3] = [
     tool: Tool::Format(Format::Bullets),
     glyph: Icon::List,
     id: "format-bullets",
-    name: "Bulleted list",
+    name: "conversation.format.bullets",
     keys: Some("secondary-shift-8"),
   }],
   &[
@@ -123,14 +123,14 @@ const FORMAT_BAR: [&[FormatButton]; 3] = [
       tool: Tool::Format(Format::Code),
       glyph: Icon::Code,
       id: "format-code",
-      name: "Code",
+      name: "conversation.format.code",
       keys: None,
     },
     FormatButton {
       tool: Tool::Format(Format::CodeBlock),
       glyph: Icon::SquareCode,
       id: "format-code-block",
-      name: "Code block",
+      name: "conversation.format.code_block",
       keys: None,
     },
   ],
@@ -641,7 +641,7 @@ impl ConversationView {
       TextareaState::new(window, cx)
         .auto_grow(1, 8)
         .submit_on_enter(true)
-        .placeholder("Message")
+        .placeholder(tr!("conversation.message"))
     });
     let subs = vec![
       cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -1073,7 +1073,7 @@ impl ConversationView {
       input.update(cx, |state, cx| state.focus(window, cx));
       return;
     }
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("conversation.find")));
     let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
       InputEvent::Change => {
         let query = input.read(cx).value().to_string();
@@ -1187,9 +1187,9 @@ impl ConversationView {
     let count = if find.query.is_empty() {
       String::new()
     } else if find.hits.is_empty() {
-      "No matches".into()
+      tr!("conversation.no_matches").into()
     } else {
-      format!("{} of {}", find.index + 1, find.hits.len())
+      tr!("conversation.match_position", index = find.index + 1, total = find.hits.len())
     };
     let bar = div()
       .absolute()
@@ -1665,10 +1665,13 @@ impl ConversationView {
     let editing = self.editing.as_ref().is_some_and(|editing| editing.in_thread == in_thread);
     let line = |text: String| div().flex_1().min_w_0().truncate().child(text);
     let (glyph, label) = match (&self.quoting, &self.forwarding, editing) {
-      (_, _, true) => (Icon::Pencil, line("Editing message".to_string())),
+      (_, _, true) => (Icon::Pencil, line(tr!("conversation.editing").to_string())),
       (Some(quoted), _, false) if !in_thread => {
         let text: String = quoted.text.chars().take(120).map(|c| if c == '\n' { ' ' } else { c }).collect();
-        (Icon::Reply, line(format!("Replying to {}: {text}", quoted.sender_name)))
+        (
+          Icon::Reply,
+          line(tr!("conversation.replying_to", sender = quoted.sender_name, text = text)),
+        )
       },
       (_, Some(forwarding), false) if !in_thread => (
         Icon::Forward,
@@ -1775,7 +1778,7 @@ impl ConversationView {
       TextareaState::new(window, cx)
         .auto_grow(1, 8)
         .submit_on_enter(true)
-        .placeholder("Reply")
+        .placeholder(tr!("common.reply"))
     });
     let sub = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
       InputEvent::Change => {
@@ -2022,7 +2025,7 @@ impl ConversationView {
       files: true,
       directories: false,
       multiple: true,
-      prompt: Some("Attach".into()),
+      prompt: Some(tr!("conversation.attach").into()),
     });
     cx.spawn_in(window, async move |this, cx| {
       if let Ok(Ok(Some(paths))) = picked.await {
@@ -2222,7 +2225,7 @@ impl ConversationView {
         }
         if let Err(error) = result {
           let error = if then_send {
-            format!("{error} Not sent.")
+            tr!("conversation.rewrite_not_sent", error = error)
           } else {
             error
           };
@@ -2263,10 +2266,15 @@ impl ConversationView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(BORDER)))
             .tooltip({
-              let tip = SharedString::from(match button.keys {
-                Some(keys) => format!("{} ({})", button.name, crate::keys::text(keys)),
-                None => button.name.to_string(),
-              });
+              let name = tr!(button.name);
+              let tip = match button.keys {
+                Some(keys) => SharedString::from(tr!(
+                  "conversation.format.shortcut",
+                  name = name,
+                  shortcut = crate::keys::text(keys)
+                )),
+                None => SharedString::from(name),
+              };
               move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| match tool {
@@ -2444,9 +2452,9 @@ impl ConversationView {
           .hover(|s| s.bg(rgb(BORDER)))
           .when(bar, |button| button.bg(rgb(ACCENT_BG)))
           .tooltip(hint(if bar {
-            "Hide formatting options"
+            tr!("conversation.format.hide")
           } else {
-            "Show formatting options"
+            tr!("conversation.format.show")
           }))
           .on_click(cx.listener(move |this, _, window, cx| this.toggle_format_bar(in_thread, window, cx)))
           .child(icon(Icon::Baseline, 21., if bar { ACCENT } else { MUTED })),
@@ -2638,7 +2646,7 @@ impl ConversationView {
   fn composer_status(&self, in_thread: bool, cx: &App) -> Option<String> {
     if self.rewriting == Some(in_thread) {
       let name = cx.global::<Settings>().rewrite.label();
-      return Some(format!("Rewriting with {name}..."));
+      return Some(tr!("conversation.rewriting", name = name));
     }
     if in_thread {
       return None;
@@ -2649,9 +2657,9 @@ impl ConversationView {
   fn typing_text(&self) -> Option<String> {
     match self.typing.as_slice() {
       [] => None,
-      [(_, a, _)] => Some(format!("{a} is typing…")),
-      [(_, a, _), (_, b, _)] => Some(format!("{a} and {b} are typing…")),
-      _ => Some("Several people are typing…".into()),
+      [(_, a, _)] => Some(tr!("conversation.typing", name = a)),
+      [(_, a, _), (_, b, _)] => Some(tr!("conversation.typing_pair", first = a, second = b)),
+      _ => Some(tr!("conversation.typing_many").into()),
     }
   }
 
@@ -2671,7 +2679,7 @@ impl ConversationView {
           .text_size(FONT_TITLE)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(TEXT))
-          .child("Thread"),
+          .child(tr!("conversation.thread")),
       )
       .when(thread.requested, |header| {
         header.child(
@@ -2680,7 +2688,7 @@ impl ConversationView {
             .truncate()
             .text_size(FONT_SM)
             .text_color(rgb(MUTED))
-            .child("Older replies not loaded"),
+            .child(tr!("conversation.older_replies")),
         )
       })
       .child(
@@ -3060,15 +3068,11 @@ impl Render for ConversationView {
     let unseen = self.load.unseen.get();
     let latest = if !self.load.at_end.get() {
       Some(latest_pill(
-        "Jump to latest".into(),
+        tr!("conversation.jump_latest").into(),
         cx.listener(|this, _, _, cx| this.jump_latest(cx)),
       ))
     } else if unseen > 0 {
-      let label = if unseen == 1 {
-        SharedString::from("1 new message")
-      } else {
-        format!("{unseen} new messages").into()
-      };
+      let label = trn!("conversation.new_messages", unseen).into();
       Some(latest_pill(label, cx.listener(|this, _, _, cx| this.show_unseen(cx))))
     } else {
       None
@@ -3082,9 +3086,9 @@ impl Render for ConversationView {
         .justify_center()
         .text_color(rgb(MUTED))
         .child(if self.loaded {
-          "No messages yet"
+          tr!("conversation.empty")
         } else {
-          "Loading messages…"
+          tr!("conversation.loading")
         })
         .children(latest)
         .into_any_element()
@@ -3246,7 +3250,7 @@ fn release(files: Vec<Attached>, window: &mut Window, cx: &mut App) -> Vec<PathB
 /// its newlines as spaces, or the name of its file when it has no text.
 fn forward_preview(message: &Message, me_id: &str) -> String {
   let sender = if message.sender_id == me_id {
-    "You"
+    tr!("common.you")
   } else {
     message.sender_name.as_str()
   };
@@ -3261,7 +3265,11 @@ fn forward_preview(message: &Message, me_id: &str) -> String {
 /// `sender: body`, the body on one line and cut after 120 characters.
 fn forward_line(sender: &str, body: &str) -> String {
   let body = body.trim().replace(['\r', '\n'], " ");
-  format!("{sender}: {}", message::clip(&body, 120))
+  tr!(
+    "conversation.forward_preview",
+    sender = sender,
+    text = message::clip(&body, 120)
+  )
 }
 
 #[cfg(test)]

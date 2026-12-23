@@ -47,11 +47,11 @@ pub enum Purpose {
 
 impl Purpose {
   /// The confirming button's label.
-  const fn action(&self) -> &'static str {
+  fn action(&self) -> &'static str {
     match self {
-      Self::Start => "Start chat",
-      Self::Add { .. } => "Add",
-      Self::Pick(_) => "Done",
+      Self::Start => tr!("details.start_chat"),
+      Self::Add { .. } => tr!("common.add"),
+      Self::Pick(_) => tr!("common.done"),
     }
   }
 }
@@ -116,8 +116,8 @@ impl NewChat {
     cx: &mut Context<Self>,
   ) -> Self {
     let placeholder = match purpose {
-      Purpose::Start => "Add 1 or more people",
-      Purpose::Add { .. } | Purpose::Pick(_) => "Add people by name or email",
+      Purpose::Start => tr!("details.add_one_or_more"),
+      Purpose::Add { .. } | Purpose::Pick(_) => tr!("details.add_by_name"),
     };
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
     let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -291,7 +291,7 @@ impl Render for NewChat {
           .flex()
           .items_center()
           .text_color(rgb(MUTED))
-          .child("No people match"),
+          .child(tr!("details.no_people")),
       );
     }
     for (ix, user) in self.results.iter().enumerate() {

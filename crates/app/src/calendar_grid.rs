@@ -13,7 +13,7 @@ use jiff::civil::Date;
 use crate::calendar::{CalendarView, TOOLBAR_HEIGHT};
 use crate::calendar_layout::{
   Block, DAY_MINUTES, MINUTE, Mode, Run, add_months, agenda, busy_days, clock, clock_range, day_blocks, day_start,
-  days, hour_label, is_banner, local, month_weeks, now_micros, row, today, whole,
+  days, event_title, hour_label, is_banner, local, month_weeks, now_micros, row, today, whole,
 };
 use crate::root::TOP_BAR_HEIGHT;
 use crate::theme::{
@@ -95,7 +95,7 @@ impl CalendarView {
       .min_w_0()
       .truncate()
       .when(look.struck, gpui_kit::Styled::line_through)
-      .child(event.title.clone());
+      .child(event_title(&event.title).to_owned());
     let chip = h_flex()
       .id(("chip", run.event * 8 + usize::from(run.first)))
       .size_full()
@@ -195,7 +195,7 @@ impl CalendarView {
                   this.open_day(day, cx);
                 }),
               )
-              .child(format!("+{hidden} more")),
+              .child(tr!("calendar.more_events", count = hidden)),
           )
           .into_any_element()
       })
@@ -216,9 +216,9 @@ impl CalendarView {
     // A tall block puts the time under the title; a short one fits both on its one line.
     let tall = height >= 38.;
     let title = if tall {
-      event.title.clone()
+      event_title(&event.title).to_owned()
     } else {
-      format!("{}, {}", event.title, clock(event.start))
+      format!("{}, {}", event_title(&event.title), clock(event.start))
     };
     let inner = v_flex()
       .id(("block", block.event))
@@ -330,7 +330,7 @@ impl CalendarView {
             .text_size(FONT_XS)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if is_today { ACCENT } else { MUTED }))
-            .child(day.strftime("%a").to_string().to_uppercase()),
+            .child(crate::dates::weekday(*day).to_uppercase()),
         )
         .child(
           div()
@@ -432,7 +432,7 @@ impl CalendarView {
     let cells = week.iter().enumerate().map(|(column, day)| {
       let (date, is_today) = (*day, *day == now);
       let label = if day.day() == 1 {
-        day.strftime("%b %-d").to_string()
+        crate::dates::day(*day)
       } else {
         day.day().to_string()
       };
@@ -505,7 +505,7 @@ impl CalendarView {
           .text_size(FONT_XS)
           .font_weight(FontWeight::MEDIUM)
           .text_color(rgb(MUTED))
-          .child(day.strftime("%a").to_string().to_uppercase())
+          .child(crate::dates::weekday(*day).to_uppercase())
       }))
     });
     let rows: Vec<Stateful<Div>> = weeks
@@ -545,7 +545,7 @@ impl CalendarView {
                 this.anchor = month;
                 this.set_mode(Mode::Month, cx);
               }))
-              .child(month.strftime("%B").to_string()),
+              .child(crate::dates::month(month)),
           )
           .child(self.mini_month(month, slot, Some(&marks), cx)),
       );
@@ -573,7 +573,7 @@ impl CalendarView {
     let look = self.look(event, now);
     let (tracker, opens) = self.card_opener(events, index, day, cx);
     let time = if is_banner(event) {
-      "All day".to_string()
+      tr!("common.all_day").to_string()
     } else {
       clock_range(event.start, event.end)
     };
@@ -614,7 +614,7 @@ impl CalendarView {
             .text_size(FONT_MD)
             .text_color(rgb(TEXT))
             .when(look.struck, gpui_kit::Styled::line_through)
-            .child(event.title.clone()),
+            .child(event_title(&event.title).to_owned()),
         )
         .when(event.meet_url.is_some(), |line| line.child(icon(Icon::Video, 14., MUTED))),
     )
@@ -633,9 +633,9 @@ impl CalendarView {
         .justify_center()
         .text_color(rgb(MUTED))
         .child(if loaded {
-          "Nothing is scheduled in these two months."
+          tr!("calendar.empty_schedule")
         } else {
-          "Loading…"
+          tr!("common.loading")
         })
         .into_any_element();
     }
@@ -645,7 +645,7 @@ impl CalendarView {
       let is_today = day == this_day;
       let head = h_flex()
         .id("agenda-head")
-        .w(px(108.))
+        .w(px(120.))
         .h(px(32.))
         .flex_shrink_0()
         .gap_2()
@@ -670,7 +670,14 @@ impl CalendarView {
             .text_size(FONT_XS)
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if is_today { ACCENT } else { MUTED }))
-            .child(day.strftime("%b, %a").to_string().to_uppercase()),
+            .child(
+              tr!(
+                "calendar.agenda_heading",
+                month = crate::dates::short_month(day),
+                weekday = crate::dates::weekday(day)
+              )
+              .to_uppercase(),
+            ),
         );
       let lines = held
         .into_iter()

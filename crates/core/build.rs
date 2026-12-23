@@ -2,5 +2,6 @@
 
 fn main() -> std::io::Result<()> {
   println!("cargo:rerun-if-changed=proto/googlechat.proto");
+  println!("cargo:rerun-if-changed=locales");
   prost_build::compile_protos(&["proto/googlechat.proto"], &["proto"])
 }

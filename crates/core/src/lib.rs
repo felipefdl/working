@@ -3,6 +3,11 @@
 //! The core owns a Tokio runtime on its own threads. A UI on any executor sends [`Command`]s and awaits
 //! [`Event`]s; nothing here touches the UI thread.
 
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+pub mod language;
+
 mod browser;
 mod cache;
 mod calendar;

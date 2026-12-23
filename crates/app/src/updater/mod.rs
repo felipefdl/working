@@ -162,13 +162,13 @@ pub fn card(cx: &App) -> Option<AnyElement> {
             .text_size(FONT_MD)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
-            .child(format!("Working {} is ready", ready.version)),
+            .child(tr!("shell.update.ready", version = ready.version)),
         )
         .child(
           div()
             .text_size(FONT_SM)
             .text_color(rgb(MUTED))
-            .child("Restart to finish updating."),
+            .child(tr!("shell.update.finish")),
         ),
     )
     .child(
@@ -186,7 +186,7 @@ pub fn card(cx: &App) -> Option<AnyElement> {
         .cursor_pointer()
         .hover(|style| style.opacity(0.85))
         .on_click(move |_, _, cx| os::restart(&pending, cx))
-        .child("Restart"),
+        .child(tr!("shell.update.restart")),
     );
   Some(crate::ui::appear("update-card-in", card).into_any_element())
 }

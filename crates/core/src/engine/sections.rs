@@ -25,9 +25,9 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
-use super::{Engine, Refused, WEB_REQUEST_HEADER, created_group, refuse};
+use super::{Engine, Refused, created_group, refuse};
 use crate::convert::{self, ROSTER_CUSTOM, Roster};
-use crate::http::request_header;
+use crate::http::{request_header, web_request_header};
 use crate::model::{Event, GroupId, GroupKind, SectionId, SidebarSection};
 use crate::proto;
 
@@ -45,12 +45,12 @@ pub(crate) enum SectionWrite {
 
 impl SectionWrite {
   /// The short text a failure shows.
-  const fn failure(&self) -> &'static str {
+  fn failure(&self) -> &'static str {
     match self {
-      Self::Create(_) => "The section was not created.",
-      Self::Rename { .. } => "The section was not renamed.",
-      Self::Delete(_) => "The section was not deleted.",
-      Self::Move { .. } => "The section was not moved.",
+      Self::Create(_) => tr!("engine.create_section_failed"),
+      Self::Rename { .. } => tr!("engine.rename_section_failed"),
+      Self::Delete(_) => tr!("engine.delete_section_failed"),
+      Self::Move { .. } => tr!("engine.move_section_failed"),
     }
   }
 }
@@ -83,7 +83,7 @@ impl Engine {
     let mut section = vec![serde_json::Value::Null; 13];
     section[0] = 1.into();
     section[12] = true.into();
-    let header: serde_json::Value = serde_json::from_str(WEB_REQUEST_HEADER)?;
+    let header = web_request_header()?;
     let request = serde_json::json!([header, [section], null, [4, 2, 5, 6, 7, 3, 8], true, null, true]);
     let answer = self.http.api_json("paginated_world", &request).await?;
     let sidebar = convert::sidebar(&answer).ok_or_else(|| anyhow!("paginated_world answered no sidebar sections"))?;
@@ -147,7 +147,7 @@ impl Engine {
   pub(crate) async fn change_sections(self: &Arc<Self>, write: &SectionWrite, report: bool) -> Result<()> {
     let _turn = self.section_writes.lock().await;
     let mut result = if self.readonly {
-      Err(refuse("Read-only mode: the sidebar was not changed."))
+      Err(refuse(tr!("engine.readonly_sidebar")))
     } else {
       self.section_request(write).await
     };
@@ -204,7 +204,7 @@ impl Engine {
         let section = sidebar
           .iter()
           .position(|section| section.section_id().as_ref() == Some(id))
-          .ok_or_else(|| refuse("That section is no longer there."))?;
+          .ok_or_else(|| refuse(tr!("engine.missing_section")))?;
         // The listed section it changes places with; the ones the app does not list stay where they are among them.
         let neighbour = if *up {
           sidebar[..section].iter().rev().find(|other| other.section_id().is_some())
@@ -213,9 +213,9 @@ impl Engine {
         };
         let neighbour = neighbour.ok_or_else(|| {
           refuse(if *up {
-            "That section is already first."
+            tr!("engine.section_first")
           } else {
-            "That section is already last."
+            tr!("engine.section_last")
           })
         })?;
         self
@@ -245,11 +245,11 @@ impl Engine {
     user_ids: Vec<String>,
   ) -> Result<GroupId> {
     if self.readonly {
-      return Err(refuse("Read-only mode: the space was not created."));
+      return Err(refuse(tr!("engine.readonly_create_space")));
     }
     let name = name.trim();
     if name.is_empty() {
-      return Err(refuse("Type a name for the space."));
+      return Err(refuse(tr!("engine.space_name_required")));
     }
     let emoji = emoji.filter(|emoji| !emoji.is_empty());
     let me = self.me_id();
@@ -260,7 +260,7 @@ impl Engine {
       let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
       let mut group = created_group(id, ids.clone(), &me, &state.users);
       group.kind = GroupKind::Space;
-      group.name = name.to_string();
+      group.rename(name);
       group.avatar_url = None;
       group.member_avatars = Vec::new();
       group.emoji.clone_from(&emoji);
@@ -302,7 +302,7 @@ impl Engine {
       .as_ref()
       .and_then(|group| group.group_id.as_ref())
       .and_then(convert::group_id)
-      .ok_or_else(|| anyhow!("Google Chat did not return the new space"))?;
+      .ok_or_else(|| anyhow!(tr!("engine.missing_space")))?;
     let group = space(id.clone());
     self
       .state
@@ -320,7 +320,7 @@ impl Engine {
 /// A section name as typed, trimmed; an empty one is refused.
 fn named(name: &str) -> Result<&str> {
   match name.trim() {
-    "" => Err(refuse("Type a name.")),
+    "" => Err(refuse(tr!("engine.name_required"))),
     name => Ok(name),
   }
 }
@@ -330,12 +330,12 @@ fn custom<'a>(sidebar: &'a [Roster], id: &str) -> Result<&'a Roster> {
   sidebar
     .iter()
     .find(|section| section.section_id() == Some(SectionId::Custom(id.to_string())))
-    .ok_or_else(|| refuse("That section is no longer there."))
+    .ok_or_else(|| refuse(tr!("engine.missing_section")))
 }
 
 /// A positional-JSON request with the web client's header at field 100.
 fn with_header(mut fields: Vec<serde_json::Value>) -> Result<serde_json::Value> {
   fields.resize(100, serde_json::Value::Null);
-  fields[99] = serde_json::from_str(WEB_REQUEST_HEADER)?;
+  fields[99] = web_request_header()?;
   Ok(serde_json::Value::Array(fields))
 }

@@ -43,11 +43,17 @@ pub fn read_by(names: &[&str]) -> String {
   let named: Vec<&str> = names
     .iter()
     .take(MAX_NAMED)
-    .map(|name| if name.is_empty() { "Someone" } else { name })
+    .map(|name| {
+      if name.is_empty() {
+        tr!("conversation.someone")
+      } else {
+        name
+      }
+    })
     .collect();
   match names.len().saturating_sub(MAX_NAMED) {
-    0 => format!("Read by {}", named.join(", ")),
-    more => format!("Read by {} and {more} more", named.join(", ")),
+    0 => tr!("conversation.read_by", names = named.join(", ")),
+    more => trn!("conversation.read_more", more, names = named.join(", ")),
   }
 }
 
@@ -391,5 +397,6 @@ mod tests {
        and 2 more"
     );
     assert_eq!(read_by(&names[..10]), format!("Read by {}", names[..10].join(", ")));
+    assert_eq!(read_by(&names[..11]), format!("Read by {} and 1 more", names[..10].join(", ")));
   }
 }

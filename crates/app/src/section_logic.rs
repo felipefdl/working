@@ -41,13 +41,15 @@ pub fn sidebar_order(listed: &[SidebarSection], present: &HashSet<Section>) -> V
     .map(section)
     .filter(|section| matches!(section, Section::Custom { .. }) || present.contains(section))
     .collect();
-  let mut unnamed: Vec<Section> = present
+  let mut unlisted: Vec<_> = present
     .iter()
-    .filter(|section| matches!(section, Section::Custom { .. }) && !order.contains(section))
-    .cloned()
+    .filter_map(|section| match section {
+      Section::Custom { name, .. } if !order.contains(section) => Some((name, section)),
+      _ => None,
+    })
     .collect();
-  unnamed.sort_by_key(|section| section.title().to_lowercase());
-  order.extend(unnamed);
+  unlisted.sort_by_cached_key(|(name, _)| name.to_lowercase());
+  order.extend(unlisted.into_iter().map(|(_, section)| section.clone()));
   let fixed = [Section::Dms, Section::Apps, Section::Spaces, Section::Meetings];
   for section in fixed {
     if present.contains(&section) && !order.contains(&section) {
@@ -81,14 +83,14 @@ pub enum Entry {
 }
 
 impl Entry {
-  pub const fn label(self) -> &'static str {
+  pub fn label(self) -> &'static str {
     match self {
-      Self::CreateSpace => "Create a space",
-      Self::CreateSection => "Create new section",
-      Self::Rename => "Rename section",
-      Self::Delete => "Delete section",
-      Self::MoveUp => "Move section up",
-      Self::MoveDown => "Move section down",
+      Self::CreateSpace => tr!("details.create_space"),
+      Self::CreateSection => tr!("details.create_section"),
+      Self::Rename => tr!("details.rename_section"),
+      Self::Delete => tr!("details.delete_section"),
+      Self::MoveUp => tr!("details.move_up"),
+      Self::MoveDown => tr!("details.move_down"),
     }
   }
 }
@@ -159,10 +161,22 @@ mod tests {
 
   #[test]
   fn sections_not_listed_yet_come_after_the_listed_ones() {
-    let present = HashSet::from([Section::Apps, Section::Dms, custom("zeta", "Zeta"), custom("alpha", "Alpha")]);
+    let present = HashSet::from([
+      Section::Apps,
+      Section::Dms,
+      custom("zeta", "Zeta"),
+      custom("alpha", "alpha"),
+      custom("missing", ""),
+    ]);
     assert_eq!(
       sidebar_order(&[], &present),
-      [custom("alpha", "Alpha"), custom("zeta", "Zeta"), Section::Dms, Section::Apps]
+      [
+        custom("missing", ""),
+        custom("alpha", "alpha"),
+        custom("zeta", "Zeta"),
+        Section::Dms,
+        Section::Apps
+      ]
     );
   }
 

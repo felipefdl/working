@@ -128,7 +128,13 @@ impl TextPanel {
       .pr_1()
       .gap_1()
       .items_center()
-      .child(div().flex_1().text_size(FONT_SM).text_color(rgb(MUTED)).child("Message text"))
+      .child(
+        div()
+          .flex_1()
+          .text_size(FONT_SM)
+          .text_color(rgb(MUTED))
+          .child(tr!("conversation.message_text")),
+      )
       .child(
         pill("text-panel-copy")
           .h(px(26.))
@@ -136,7 +142,7 @@ impl TextPanel {
           .gap_1()
           .text_size(FONT_SM)
           .child(icon(Icon::Copy, 14., TEXT))
-          .child("Copy all")
+          .child(tr!("conversation.copy_all"))
           .on_click(cx.listener(|this, _, window, cx| {
             if let Some(shown) = &this.shown {
               cx.write_to_clipboard(ClipboardItem::new_string(shown.text.to_string()));
@@ -147,7 +153,7 @@ impl TextPanel {
       .child(
         round_button("text-panel-close", Icon::X)
           .size(px(26.))
-          .tooltip(hint("Close"))
+          .tooltip(hint(tr!("common.close")))
           .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
       )
   }

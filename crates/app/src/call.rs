@@ -23,8 +23,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::call_audio::{self, Audio, Devices, Route};
-use crate::call_camera::{self, Camera, Cameras};
+use crate::call_audio::{self, Audio, AudioError, Devices, Route};
+use crate::call_camera::{self, Camera, CameraError, Cameras};
 use crate::call_chat::{Chat, ChatMessage};
 use crate::call_people::{self, Guest, Person, Roster};
 use crate::chrome;
@@ -142,23 +142,52 @@ impl Control {
   }
 
   /// What a press does now.
-  const fn label(self, state: CallState, chat_shown: bool, audio_shown: bool) -> &'static str {
+  fn label(self, state: CallState, chat_shown: bool, audio_shown: bool) -> &'static str {
     match self {
-      Self::Mic if state.mic => "Turn off microphone",
-      Self::Mic => "Turn on microphone",
-      Self::Audio if audio_shown => "Hide audio settings",
-      Self::Audio => "Audio and camera settings",
-      Self::Camera if state.camera => "Turn off camera",
-      Self::Camera => "Turn on camera",
-      Self::Share if state.presenting => "Stop presenting",
-      Self::Share => "Share screen",
-      Self::Hand if state.hand => "Lower hand",
-      Self::Hand => "Raise hand",
-      Self::Notes if state.notes => "Gemini is taking notes",
-      Self::Notes => "Take notes with Gemini",
-      Self::Chat if chat_shown => "Hide chat",
-      Self::Chat => "Show chat",
-      Self::Leave => "Leave call",
+      Self::Mic if state.mic => tr!("call.mic_off"),
+      Self::Mic => tr!("call.mic_on"),
+      Self::Audio if audio_shown => tr!("call.hide_audio"),
+      Self::Audio => tr!("call.show_audio"),
+      Self::Camera if state.camera => tr!("call.camera_off"),
+      Self::Camera => tr!("call.camera_on"),
+      Self::Share if state.presenting => tr!("call.stop_presenting"),
+      Self::Share => tr!("call.share_screen"),
+      Self::Hand if state.hand => tr!("call.lower_hand"),
+      Self::Hand => tr!("call.raise_hand"),
+      Self::Notes if state.notes => tr!("call.notes.active"),
+      Self::Notes => tr!("call.notes.take"),
+      Self::Chat if chat_shown => tr!("call.hide_chat"),
+      Self::Chat => tr!("call.show_chat"),
+      Self::Leave => tr!("call.leave"),
+    }
+  }
+}
+
+impl AudioError {
+  fn message(self) -> SharedString {
+    match self {
+      Self::Permission => tr!("call.audio.permission").into(),
+      Self::NoUnit => tr!("call.audio.no_unit").into(),
+      Self::CreateUnit(status) => tr!("call.audio.create_unit", status = status).into(),
+      Self::StartUnit(status) => tr!("call.audio.start_unit", status = status).into(),
+      Self::StartMic(status) => tr!("call.audio.start_mic", status = status).into(),
+      Self::ChooseMic(status) => tr!("call.audio.choose_mic", status = status).into(),
+      Self::ChooseSpeaker(status) => tr!("call.audio.choose_speaker", status = status).into(),
+      Self::MicFormat(status) => tr!("call.audio.mic_format", status = status).into(),
+      Self::SpeakerFormat(status) => tr!("call.audio.speaker_format", status = status).into(),
+      Self::Capture(status) => tr!("call.audio.capture", status = status).into(),
+      Self::Playback(status) => tr!("call.audio.playback", status = status).into(),
+    }
+  }
+}
+
+impl CameraError {
+  fn message(&self) -> SharedString {
+    match self {
+      Self::Missing => tr!("call.camera.missing").into(),
+      Self::Open(error) => tr!("call.camera.open", error = error).into(),
+      Self::Busy => tr!("call.camera.busy").into(),
+      Self::NoVideo => tr!("call.camera.video").into(),
     }
   }
 }
@@ -207,8 +236,8 @@ struct CallView {
   call: Call,
   /// The microphone and the speaker. `None` in the demo, which is silent, and when they could not be opened.
   audio: Option<Audio>,
-  /// Why there is no sound, for the Audio panel.
-  audio_error: Option<SharedString>,
+  /// Compare retries by the failing operation, not its message in the Audio panel.
+  audio_error: Option<(AudioError, SharedString)>,
   /// The audio settings `audio` was opened with.
   audio_choice: CallAudio,
   /// The devices `audio` was opened on, or none after it could not be opened: when the call's route is another
@@ -241,7 +270,7 @@ struct CallView {
   notes_stopping: bool,
   /// The microphones and speakers this Mac has, read while the Audio panel shows.
   devices: Devices,
-  /// The Audio panel's select box that is open, by its title.
+  /// The Audio panel's open select box, by its stable catalog key.
   device_list: Option<&'static str>,
   /// How many of the chat's messages the panel has shown: the ones after them count on the chat button.
   chat_seen: usize,
@@ -398,7 +427,7 @@ impl CallView {
       TextareaState::new(window, cx)
         .auto_grow(1, 5)
         .submit_on_enter(true)
-        .placeholder("Send a message")
+        .placeholder(tr!("call.chat.placeholder"))
     });
     let draft_events = cx.subscribe_in(&draft, window, |this, _, event: &InputEvent, _, cx| match event {
       InputEvent::Change if this.send_failed => {
@@ -518,10 +547,7 @@ impl CallView {
         self.mic_asked = true;
       },
       permissions::Status::Denied => {
-        self.audio_error = Some(
-          "Working may not use the microphone. Allow it in System Settings, under Privacy & Security, Microphone."
-            .into(),
-        );
+        self.audio_error = Some((AudioError::Permission, AudioError::Permission.message()));
       },
     }
     // Read before the unit opens, so a change while it opens is seen on the next tick.
@@ -534,11 +560,12 @@ impl CallView {
       Err(error) => {
         // No route is kept, so the next tick tries again: a device that just connected may not be ready yet.
         self.route = Route::default();
-        let error: SharedString = format!("No sound: {error}.").into();
-        if failed.as_ref() != Some(&error) {
-          tracing::warn!("call audio: {error}");
+        if failed.as_ref().is_some_and(|(previous, _)| *previous == error) {
+          self.audio_error = failed;
+        } else {
+          tracing::warn!("call audio: {error:?}");
+          self.audio_error = Some((error, error.message()));
         }
-        self.audio_error = Some(error);
       },
     }
     cx.notify();
@@ -728,7 +755,14 @@ impl CallView {
     let thread = format!("{DOOR_KEY}{}", self.code);
     let id = format!("{thread}/{}", guest.id);
     let sound = cx.global::<Settings>().sound.resolved();
-    crate::notify::post(&id, &thread, &guest.name, Some("Meeting"), "Wants to join the call", sound);
+    crate::notify::post(
+      &id,
+      &thread,
+      &guest.name,
+      Some(tr!("call.meeting")),
+      tr!("call.guest.notification"),
+      sound,
+    );
     self.notified.push(id);
   }
 
@@ -752,8 +786,8 @@ impl CallView {
         .child(label)
     };
     let (deny, admit) = (
-      button("deny", "Deny", FIELD, TEXT, false),
-      button("admit", "Admit", ACCENT, BG, true),
+      button("deny", tr!("call.guest.deny"), FIELD, TEXT, false),
+      button("admit", tr!("call.guest.admit"), ACCENT, BG, true),
     );
     h_flex()
       .h(px(GUEST_HEIGHT))
@@ -779,7 +813,7 @@ impl CallView {
               .text_color(rgb(TEXT))
               .child(guest.name.clone()),
           )
-          .child(div().flex_shrink_0().text_color(rgb(MUTED)).child("wants to join")),
+          .child(div().flex_shrink_0().text_color(rgb(MUTED)).child(tr!("call.guest.request"))),
       )
       .child(deny)
       .child(admit)
@@ -915,7 +949,7 @@ impl CallView {
     let thread = format!("{CHAT_KEY}{}", self.code);
     let id = format!("{thread}/{index}");
     let sound = cx.global::<Settings>().sound.resolved();
-    crate::notify::post(&id, &thread, &message.sender, Some("Meeting"), &message.text, sound);
+    crate::notify::post(&id, &thread, &message.sender, Some(tr!("call.meeting")), &message.text, sound);
     self.notified.push(id);
   }
 
@@ -1005,7 +1039,7 @@ impl CallView {
         return;
       },
       permissions::Status::Denied => {
-        self.camera_error = Some("Working may not use the camera: allow it in System Settings.".into());
+        self.camera_error = Some(tr!("call.camera.permission").into());
         cx.open_url(crate::settings_view::CAMERA_PANE);
         cx.notify();
         return;
@@ -1026,11 +1060,10 @@ impl CallView {
     let camera = match Camera::start(self.camera_choice.as_deref(), frame_tx, mirror_tx) {
       Ok(camera) => camera,
       Err(error) => {
-        tracing::warn!("call camera: {error}");
-        self.camera_error = Some(format!("No camera: {error}.").into());
+        tracing::warn!("call camera: {error:?}");
         // The camera this one was to replace is gone too.
         self.set_camera(false, cx);
-        self.camera_error = Some(format!("No camera: {error}.").into());
+        self.camera_error = Some(error.message());
         return;
       },
     };
@@ -1187,7 +1220,7 @@ impl CallView {
       if head != Some((&message.sender, &message.time)) {
         head = Some((&message.sender, &message.time));
         let sender = if message.sender.is_empty() {
-          "You".into()
+          tr!("common.you").into()
         } else {
           message.sender.clone()
         };
@@ -1222,7 +1255,7 @@ impl CallView {
         .justify_center()
         .text_size(FONT_MD)
         .text_color(rgb(MUTED))
-        .child("No messages yet")
+        .child(tr!("call.chat.empty"))
         .into_any_element()
     } else {
       div()
@@ -1276,7 +1309,7 @@ impl CallView {
         cx.stop_propagation();
       }))
       .child(Self::panel_head(
-        "In-call messages",
+        tr!("call.chat.messages"),
         "chat-close",
         cx.listener(|this, _, window, cx| this.toggle_chat(window, cx)),
       ))
@@ -1286,7 +1319,7 @@ impl CallView {
           .flex_shrink_0()
           .p_3()
           .gap_1p5()
-          .children(self.send_failed.then(|| note("Not sent. Press Enter to try again.")))
+          .children(self.send_failed.then(|| note(tr!("call.chat.not_sent"))))
           .child(field),
       )
   }
@@ -1361,13 +1394,13 @@ impl CallView {
     };
     // The devices of one kind in a select box: closed it names the chosen one, open it lists Default, each one
     // there is, and the chosen one while it is unplugged. The list opens in the panel, under the box.
-    let section = |title: &'static str,
+    let section = |key: &'static str,
                    names: &[SharedString],
                    chosen: Option<&String>,
                    in_use: Option<SharedString>,
                    slot: fn(&mut Settings) -> &mut Option<String>,
                    cx: &mut Context<Self>| {
-      let open = self.device_list == Some(title);
+      let open = self.device_list == Some(key);
       let text = |name: SharedString, note: Option<SharedString>| {
         v_flex()
           .flex_1()
@@ -1378,15 +1411,15 @@ impl CallView {
       // The chosen one is unplugged: the call uses another until it is back.
       let unplugged = chosen.filter(|name| !names.iter().any(|known| known.as_ref() == name.as_str()));
       let note = if unplugged.is_some() {
-        Some(SharedString::from("Not connected"))
+        Some(SharedString::from(tr!("call.audio.disconnected")))
       } else if chosen.is_none() {
         in_use.clone()
       } else {
         None
       };
-      let name = chosen.map_or_else(|| SharedString::from("Default"), |name| SharedString::from(name.clone()));
+      let name = chosen.map_or_else(|| SharedString::from(tr!("common.default")), SharedString::from);
       let head = h_flex()
-        .id(title)
+        .id(key)
         .mx_2()
         .min_h(px(36.))
         .px_3()
@@ -1398,7 +1431,7 @@ impl CallView {
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(cx.listener(move |this, _, _, cx| {
-          this.device_list = (!open).then_some(title);
+          this.device_list = (!open).then_some(key);
           cx.notify();
         }))
         .child(text(name, note))
@@ -1411,7 +1444,7 @@ impl CallView {
           14.,
           MUTED,
         ));
-      let mut list = v_flex().w_full().child(label(title)).child(head);
+      let mut list = v_flex().w_full().child(label(tr!(key))).child(head);
       if !open {
         return list;
       }
@@ -1421,7 +1454,7 @@ impl CallView {
                     choice: Option<String>,
                     cx: &mut Context<Self>| {
         let picked = chosen == choice.as_ref();
-        row((title, index).into())
+        row((key, index).into())
           .on_click(cx.listener(move |this, _, _, cx| {
             this.device_list = None;
             let choice = choice.clone();
@@ -1436,12 +1469,14 @@ impl CallView {
           )
           .child(text(name, note))
       };
-      list = list.child(div().h(px(4.))).child(device(0, "Default".into(), in_use, None, cx));
+      list = list
+        .child(div().h(px(4.)))
+        .child(device(0, tr!("common.default").into(), in_use, None, cx));
       for (index, name) in names.iter().enumerate() {
         list = list.child(device(index + 1, name.clone(), None, Some(name.to_string()), cx));
       }
       if let Some(name) = unplugged {
-        let note = Some("Not connected".into());
+        let note = Some(tr!("call.audio.disconnected").into());
         list = list.child(device(usize::MAX, name.clone().into(), note, Some(name.clone()), cx));
       }
       list
@@ -1459,7 +1494,7 @@ impl CallView {
     let names = |names: &[String]| names.iter().map(SharedString::from).collect::<Vec<_>>();
     let standing = |name: &String| (!name.is_empty()).then(|| SharedString::from(name));
     let microphones = section(
-      "Microphone",
+      "call.audio.microphone",
       &names(&self.devices.mics),
       audio.mic.as_ref(),
       standing(&self.devices.default_mic),
@@ -1467,7 +1502,7 @@ impl CallView {
       cx,
     );
     let speakers = section(
-      "Speaker",
+      "call.audio.speaker",
       &names(&self.devices.speakers),
       audio.speaker.as_ref(),
       standing(&self.devices.default_speaker),
@@ -1479,7 +1514,7 @@ impl CallView {
     // "Camera always off" leaves no camera to choose.
     let cameras = (!no_camera).then(|| {
       section(
-        "Camera",
+        "call.audio.camera",
         &names(&self.cameras.names),
         camera.as_ref(),
         standing(&self.cameras.default),
@@ -1492,17 +1527,17 @@ impl CallView {
       .child(microphones)
       .child(speakers)
       .children(cameras)
-      .child(label("Processing"))
+      .child(label(tr!("call.audio.processing")))
       .child(toggle(
         "voice-processing",
-        "Voice processing",
+        tr!("call.audio.voice_processing"),
         audio.voice_processing,
         |audio| audio.voice_processing.toggle(),
         cx,
       ))
       .child(toggle(
         "auto-gain",
-        "Automatic volume",
+        tr!("call.audio.automatic_volume"),
         audio.auto_gain,
         |audio| audio.auto_gain.toggle(),
         cx,
@@ -1517,18 +1552,20 @@ impl CallView {
               .min_w_0()
               .text_size(FONT_MD)
               .text_color(rgb(TEXT))
-              .child("Microphone mode…"),
+              .child(tr!("call.audio.mic_mode")),
           )
           .child(icon(Icon::ChevronRight, 14., MUTED)),
       )
-      .child(self.audio_error.clone().map_or_else(
+      .child(self.audio_error.as_ref().map_or_else(
         || {
-          div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(MUTED)).child(
-            "Voice processing takes the call's own sound and the room's noise out of the microphone. Turn it off \
-             only with headphones: without it, the others hear themselves.",
-          )
+          div()
+            .px_2()
+            .pt_2()
+            .text_size(FONT_XS)
+            .text_color(rgb(MUTED))
+            .child(tr!("call.audio.processing_explanation"))
         },
-        |error| div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(ACCENT)).child(error),
+        |(_, error)| div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(ACCENT)).child(error.clone()),
       ));
     v_flex()
       .w(px(width))
@@ -1537,7 +1574,7 @@ impl CallView {
       .border_l_1()
       .border_color(rgb(BORDER))
       .child(Self::panel_head(
-        "Audio and camera",
+        tr!("call.audio.title"),
         "audio-close",
         cx.listener(|this, _, window, cx| this.toggle_audio(window, cx)),
       ))
@@ -1612,13 +1649,11 @@ impl CallView {
     let body = if !state.notes {
       v_flex()
         .gap_1()
-        .child(line("Let Gemini take notes for this meeting"))
-        .child(small(
-          "Notes will be sent to the host and co-hosts. Everyone in the call is told that notes are being taken.",
-        ))
-        .child(transcript("Also start transcription", cx))
+        .child(line(tr!("call.notes.prompt")))
+        .child(small(tr!("call.notes.notice")))
+        .child(transcript(tr!("call.notes.start_transcript"), cx))
         .child(
-          buttons().child(button("notes-start", "Start taking notes", ACCENT, BG).on_click(cx.listener(
+          buttons().child(button("notes-start", tr!("call.notes.start"), ACCENT, BG).on_click(cx.listener(
             |this, _, _, cx| {
               this.notes_shown = false;
               this.set_notes(true, this.notes_transcript, cx);
@@ -1628,31 +1663,35 @@ impl CallView {
     } else if self.notes_stopping {
       v_flex()
         .gap_1()
-        .child(line("Stop taking notes?"))
-        .children(state.transcript.then(|| transcript("Also stop transcription", cx)))
+        .child(line(tr!("call.notes.confirm_stop")))
+        .children(state.transcript.then(|| transcript(tr!("call.notes.stop_transcript"), cx)))
         .child(
           buttons()
             .child(
-              button("notes-cancel", "Cancel", FIELD, TEXT).on_click(cx.listener(|this, _, _, cx| {
+              button("notes-cancel", tr!("common.cancel"), FIELD, TEXT).on_click(cx.listener(|this, _, _, cx| {
                 this.notes_stopping = false;
                 cx.notify();
               })),
             )
-            .child(button("notes-stop", "Stop", ACCENT, BG).on_click(cx.listener(|this, _, _, cx| {
-              this.notes_shown = false;
-              this.set_notes(false, this.notes_transcript, cx);
-            }))),
+            .child(
+              button("notes-stop", tr!("call.notes.stop_button"), ACCENT, BG).on_click(cx.listener(
+                |this, _, _, cx| {
+                  this.notes_shown = false;
+                  this.set_notes(false, this.notes_transcript, cx);
+                },
+              )),
+            ),
         )
     } else {
       v_flex()
         .gap_1()
         .child(line(if state.transcript {
-          "Gemini is taking notes, and the call is being transcribed"
+          tr!("call.notes.transcribing")
         } else {
-          "Gemini is taking notes"
+          tr!("call.notes.active")
         }))
         .child(
-          buttons().child(button("notes-end", "Stop taking notes", FIELD, TEXT).on_click(cx.listener(
+          buttons().child(button("notes-end", tr!("call.notes.stop"), FIELD, TEXT).on_click(cx.listener(
             |this, _, _, cx| {
               this.notes_stopping = true;
               this.notes_transcript = true;
@@ -1668,7 +1707,7 @@ impl CallView {
       .border_l_1()
       .border_color(rgb(BORDER))
       .child(Self::panel_head(
-        "Notes",
+        tr!("call.notes.title"),
         "notes-close",
         cx.listener(|this, _, window, cx| this.toggle_notes(window, cx)),
       ))
@@ -1760,7 +1799,7 @@ impl CallView {
           .flex_shrink_0()
           .text_size(FONT_SM)
           .text_color(rgb(MUTED))
-          .child(format!("+{rest}"))
+          .child(tr!("call.more_people", count = rest))
       }))
   }
 
@@ -1827,7 +1866,7 @@ impl CallView {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMain), cx))
         .child(h_flex().h(line).items_center().child(icon(Icon::AppWindow, 13., TEXT)))
-        .children(labeled.then_some("Open Working"))
+        .children(labeled.then(|| tr!("call.open_working")))
     })
   }
 
@@ -1883,7 +1922,7 @@ impl CallView {
             .text_size(FONT_MD)
             .text_color(rgb(TEXT))
             .child(if person.me {
-              SharedString::from("You")
+              SharedString::from(tr!("common.you"))
             } else {
               person.name.clone()
             }),
@@ -1914,7 +1953,7 @@ impl CallView {
     }
     let note = |text: &'static str| div().text_size(FONT_MD).text_color(rgb(MUTED)).child(text);
     if self.state.phase == Phase::Joining {
-      return stage.child(note("Joining…"));
+      return stage.child(note(tr!("call.joining")));
     }
     let images = cx.global::<Images>();
     stage.child(
@@ -1936,16 +1975,16 @@ impl CallView {
             .clone()
             .map(|error| div().text_size(FONT_MD).text_color(rgb(ACCENT)).child(error)),
         )
-        .children(self.state.presenting.then(|| note("You are sharing your screen")))
+        .children(self.state.presenting.then(|| note(tr!("call.sharing"))))
         .children(self.state.notes.then(|| {
           note(if self.state.transcript {
-            "Gemini is taking notes, and the call is being transcribed"
+            tr!("call.notes.transcribing")
           } else {
-            "Gemini is taking notes"
+            tr!("call.notes.active")
           })
         }))
-        .children(self.notes_refused.then(|| note("Gemini cannot take notes in this meeting")))
-        .children((self.people.len() < 2).then(|| note("Nobody else is here"))),
+        .children(self.notes_refused.then(|| note(tr!("call.notes.refused"))))
+        .children((self.people.len() < 2).then(|| note(tr!("call.alone")))),
     )
   }
 }
@@ -1969,7 +2008,7 @@ impl Render for CallView {
           .text_size(FONT_LG)
           .font_weight(FontWeight::SEMIBOLD)
           .text_color(rgb(TEXT))
-          .child("Meeting"),
+          .child(tr!("call.meeting")),
       )
       .child(div().text_size(FONT_SM).text_color(rgb(MUTED)).child(self.code.clone()))
       // For what this window does not do (cameras): the meeting in the default browser, and this window closed.
@@ -1986,7 +2025,7 @@ impl Render for CallView {
           .hover(|s| s.opacity(0.85))
           .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
           .on_click(cx.listener(|this, _, window, cx| this.open_in_browser(window, cx)))
-          .child("Open in browser"),
+          .child(tr!("call.open_browser")),
       )
       .child(self.people_row(width, cx));
     // Under this width the bar has no room for the button's words beside the others.
@@ -2008,7 +2047,11 @@ impl Render for CallView {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
         .child(icon(Icon::Copy, 13., TEXT))
-        .child(if self.copied { "Copied" } else { "Copy link" }),
+        .child(if self.copied {
+          tr!("call.copied")
+        } else {
+          tr!("call.copy_link")
+        }),
     );
 
     // The controls show in a call, not while it is being joined.
@@ -2065,13 +2108,16 @@ impl Render for CallView {
     let hint = self.hint.map(|control| {
       div().absolute().right_3().top_0().bottom_0().flex().items_center().child(
         h_flex()
+          .max_w(px(room))
           .gap_2()
           .text_size(FONT_SM)
-          .children(
-            (room >= HINT_MIN_WIDTH)
-              .then(|| div().text_color(rgb(TEXT)).child(control.label(state, chat_shown, audio_shown))),
-          )
-          .child(div().text_color(rgb(MUTED)).child(keys::text(control.keys()))),
+          .children((room >= HINT_MIN_WIDTH).then(|| {
+            div()
+              .min_w_0()
+              .text_color(rgb(TEXT))
+              .child(control.label(state, chat_shown, audio_shown))
+          }))
+          .child(div().flex_shrink_0().text_color(rgb(MUTED)).child(keys::text(control.keys()))),
       )
     });
     let controls = native.then(|| {
@@ -2246,7 +2292,7 @@ pub fn open(url: &str, cx: &mut App) {
     window_min_size: Some(size(px(640.), px(420.))),
     ..Default::default()
   };
-  chrome::set_title_bar(&mut options, "Meeting", TOP_BAR_HEIGHT);
+  chrome::set_title_bar(&mut options, tr!("call.meeting"), TOP_BAR_HEIGHT);
   let opening = open_window(options, cx, move |window, cx| {
     cx.new(|cx| CallView::new(&url, call, window, cx))
   });
@@ -2281,9 +2327,9 @@ pub fn close_window(window: AnyWindowHandle, cx: &mut App) -> bool {
     }
     let answer = window.prompt(
       PromptLevel::Warning,
-      "Leave the call?",
-      Some("Closing this window leaves the meeting."),
-      &["Leave", "Cancel"],
+      tr!("call.confirm_leave"),
+      Some(tr!("call.close_warning")),
+      &[tr!("call.leave_button"), tr!("common.cancel")],
       cx,
     );
     window

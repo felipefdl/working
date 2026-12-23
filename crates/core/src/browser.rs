@@ -32,7 +32,14 @@ const SEC_FETCH_USER: HeaderName = HeaderName::from_static("sec-fetch-user");
 const UPGRADE_INSECURE_REQUESTS: HeaderName = HeaderName::from_static("upgrade-insecure-requests");
 const PRIORITY: HeaderName = HeaderName::from_static("priority");
 
-const LANGUAGES: &str = "en-US,en;q=0.9";
+static LANGUAGES: LazyLock<String> = LazyLock::new(|| accept_language(crate::language::region()));
+
+fn accept_language(region: &str) -> String {
+  match region.split_once('-') {
+    Some((language, _)) => format!("{region},{language};q=0.9"),
+    None => region.to_string(),
+  }
+}
 
 /// The request headers a browser sends: Safari's, or Chromium's (Edge: client hints, `upgrade-insecure-requests`,
 /// `sec-fetch-user`, its own `accept` and `priority` values, and its order).
@@ -272,7 +279,7 @@ fn headers(identity: &Identity, kind: Kind, url: &str) -> HeaderMap {
   headers.insert(SEC_FETCH_SITE, HeaderValue::from_static(site));
   headers.insert(SEC_FETCH_MODE, HeaderValue::from_static(mode));
   headers.insert(SEC_FETCH_DEST, HeaderValue::from_static(dest));
-  headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static(LANGUAGES));
+  headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static(&LANGUAGES));
   headers.insert(PRIORITY, HeaderValue::from_static(priority));
   headers.insert(ACCEPT_ENCODING, HeaderValue::from_static(identity.family.accept_encoding()));
   headers
@@ -570,6 +577,18 @@ mod tests {
           );
         }
       }
+    }
+  }
+
+  #[test]
+  fn the_regional_language_precedes_its_base_and_is_sent_once() {
+    assert_eq!(super::accept_language("pt-BR"), "pt-BR,pt;q=0.9");
+    assert_eq!(super::accept_language("en-GB"), "en-GB,en;q=0.9");
+    assert_eq!(super::accept_language("en"), "en");
+    for browser in [safari(), edge()] {
+      let sent = headers(&browser, Kind::Page, "https://mail.google.com/mail/u/0/");
+      let languages: Vec<_> = sent.get_all("accept-language").iter().collect();
+      assert_eq!(languages, ["en-US,en;q=0.9"]);
     }
   }
 

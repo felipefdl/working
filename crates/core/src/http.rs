@@ -23,6 +23,7 @@ use wreq::redirect::Policy;
 use wreq::{Method, StatusCode, Uri, Version};
 
 use crate::browser::{self, Kind};
+use crate::model::SignOutReason;
 use crate::proto;
 
 const ORIGIN: &str = "https://chat.google.com";
@@ -46,8 +47,8 @@ pub struct SessionCookie {
 
 /// Reads session cookies from the JSON file the app or `scripts/login.sh` writes.
 pub fn read_cookies(path: &std::path::Path) -> Result<Vec<SessionCookie>> {
-  let text = std::fs::read_to_string(path).map_err(|_| SignedOut("Sign in to start.".into()))?;
-  serde_json::from_str(&text).context("cookies.json is not valid")
+  let text = std::fs::read_to_string(path).map_err(|_| SignOutReason::FirstSignIn)?;
+  serde_json::from_str(&text).context(tr!("auth.invalid_cookies"))
 }
 
 /// Puts the chat cookies of the file at `path` into `jar`, replacing same-named ones.
@@ -160,18 +161,6 @@ fn is_google(url: &Uri) -> bool {
 fn root_path() -> String {
   "/".into()
 }
-
-/// The session was refused: the cookies are missing, expired, or signed out.
-#[derive(Debug)]
-pub struct SignedOut(pub String);
-
-impl std::fmt::Display for SignedOut {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(&self.0)
-  }
-}
-
-impl std::error::Error for SignedOut {}
 
 /// Whether `url` is Google's sign-in page, where a service sends a session it does not take.
 pub(crate) fn asks_sign_in(url: &Uri) -> bool {
@@ -488,7 +477,7 @@ impl ServiceSession {
 
   /// The error of a session that asked to sign in again.
   pub(crate) fn refused(&self) -> anyhow::Error {
-    SignedOut(format!("{} asks you to sign in again.", self.service)).into()
+    SignOutReason::Service(self.service).into()
   }
 
   /// Takes the answer of opening the service's session: a refusal signs the app out and is logged once.
@@ -496,7 +485,7 @@ impl ServiceSession {
     match &result {
       Ok(_) => self.logged.store(false, Ordering::Relaxed),
       Err(error) => {
-        if let Some(SignedOut(reason)) = error.downcast_ref::<SignedOut>() {
+        if let Some(reason) = error.downcast_ref::<SignOutReason>() {
           if !self.logged.swap(true, Ordering::Relaxed) {
             log_refusal(&self.cookie_path, self.service);
           }
@@ -629,7 +618,7 @@ impl Http {
       let xsrf = self.xsrf.read().unwrap_or_else(std::sync::PoisonError::into_inner);
       if xsrf.generation != seen {
         if let Some(reason) = &xsrf.refused {
-          return Err(SignedOut(reason.clone()).into());
+          return Err(reason.clone().into());
         }
         if let Some(token) = &xsrf.token {
           return Ok(token.clone());
@@ -637,7 +626,7 @@ impl Http {
       }
     }
     let result = match self.read_bootstrap().await {
-      Err(error) if error.downcast_ref::<SignedOut>().is_some() => {
+      Err(error) if error.is::<SignOutReason>() => {
         // The cookies in use were rotated away (by a Meet call): take the saved ones and try once more.
         load_cookies(&self.jar.jar, &self.cookie_path)?;
         self.read_bootstrap().await
@@ -647,7 +636,7 @@ impl Http {
     match &result {
       Ok(_) => self.refused.store(false, Ordering::Relaxed),
       Err(error) => {
-        if let Some(SignedOut(reason)) = error.downcast_ref::<SignedOut>() {
+        if let Some(reason) = error.downcast_ref::<SignOutReason>() {
           let mut xsrf = self.xsrf.write().unwrap_or_else(std::sync::PoisonError::into_inner);
           xsrf.refused = Some(reason.clone());
           xsrf.generation += 1;
@@ -668,6 +657,7 @@ impl Http {
   }
 
   async fn read_bootstrap(&self) -> Result<String> {
+    // `hs` identifies the captured Gmail build and its script, not the user's language.
     let hs = r#"["h_hs",null,null,[1,0],null,null,"gmail.pinto-server_20230730.06_p0",1,null,[15,38,36,35,26,30,41,18,24,11,21,14,6],null,null,"3Mu86PSulM4.en..es5",0,null,null,[0]]"#;
     // The page Gmail loads in its Chat frame.
     let response = browser::get(
@@ -678,7 +668,7 @@ impl Http {
     .query(&[
       ("origin", "https://mail.google.com"),
       ("shell", "9"),
-      ("hl", "en"),
+      ("hl", crate::language::tag()),
       ("wfi", "gtn-roster-iframe-id"),
       ("hs", hs),
     ])
@@ -701,7 +691,7 @@ impl Http {
       + start;
     let wiz: serde_json::Value = serde_json::from_str(&body[start..end]).context("bootstrap data is not JSON")?;
     if wiz["qwAQke"].as_str() == Some("AccountsSignInUi") {
-      return Err(SignedOut("The Google session expired. Sign in again.".into()).into());
+      return Err(SignOutReason::Expired.into());
     }
     let token = wiz["SMqcke"]
       .as_str()
@@ -739,7 +729,7 @@ impl Http {
       Kind::Fetch(ORIGIN),
       "https://chat.google.com/u/0/_/DynamiteWebUi/data/batchexecute",
     )
-    .query(&[("rpcids", rpc), ("hl", "en"), ("rt", "c")])
+    .query(&[("rpcids", rpc), ("hl", crate::language::tag()), ("rt", "c")])
     .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
     .header("x-same-domain", "1")
     .header("referer", "https://chat.google.com/")
@@ -891,7 +881,7 @@ impl Http {
     let response = browser::get(&self.client, Kind::Download(ORIGIN), url).send().await?;
     let status = response.status();
     if !status.is_success() {
-      bail!("Drive answered {status}");
+      bail!(tr!("google.drive_status", status = status));
     }
     let page = response
       .headers()
@@ -899,7 +889,7 @@ impl Http {
       .and_then(|value| value.to_str().ok())
       .is_some_and(|kind| kind.starts_with("text/html"));
     if page {
-      bail!("Drive answered with a page, not the file");
+      bail!(tr!("google.drive_page"));
     }
     Ok(Vec::from(response.bytes().await?))
   }
@@ -918,12 +908,10 @@ impl Http {
       .send()
       .await?;
     if !start.status().is_success() {
-      bail!("the upload was refused ({})", start.status());
+      bail!(tr!("google.upload_refused", status = start.status()));
     }
     let target = start.headers().get("x-goog-upload-url").and_then(|value| value.to_str().ok());
-    let target = target
-      .ok_or_else(|| anyhow!("the upload was not given a destination"))?
-      .to_string();
+    let target = target.ok_or_else(|| anyhow!(tr!("google.upload_destination")))?.to_string();
     // No overall timeout: a large file takes as long as the connection needs.
     let sent = browser::request(&self.stream_client, Method::PUT, Kind::Fetch(ORIGIN), &target)
       .header("x-goog-upload-protocol", "resumable")
@@ -935,7 +923,7 @@ impl Http {
     let status = sent.status();
     let answer = sent.bytes().await?;
     if !status.is_success() {
-      bail!("the upload failed ({status})");
+      bail!(tr!("google.upload_failed", status = status));
     }
     let decoded = BASE64.decode(&answer).context("the upload answer is not base64")?;
     proto::UploadMetadata::decode(decoded.as_slice()).context("the upload answer does not decode")
@@ -965,16 +953,21 @@ struct Xsrf {
   token: Option<String>,
   generation: u64,
   /// Why the last bootstrap read was refused, until a token arrives.
-  refused: Option<String>,
+  refused: Option<SignOutReason>,
 }
 
 /// Header every API request carries: who we are and which features the answers may use.
 pub fn request_header() -> proto::RequestHeader {
+  request_header_for(crate::language::tag())
+}
+
+fn request_header_for(locale: &str) -> proto::RequestHeader {
   use proto::client_feature_capabilities::CapabilityLevel::FullySupported;
   let full = Some(FullySupported as i32);
   proto::RequestHeader {
     client_type: Some(proto::request_header::ClientType::Web as i32),
     client_version: Some(2440378181258),
+    locale: Some(locale.to_string()),
     client_feature_capabilities: Some(proto::ClientFeatureCapabilities {
       // Both tombstone levels, so that a deleted message comes as its tombstone. `tombstone_level` alone makes
       // `list_topics` answer 500 for spaces.
@@ -1001,6 +994,18 @@ pub fn request_header() -> proto::RequestHeader {
   }
 }
 
+/// The web app's positional JSON header has a different client version and capability list from protobuf.
+pub(crate) fn web_request_header() -> Result<serde_json::Value> {
+  web_request_header_for(crate::language::tag())
+}
+
+fn web_request_header_for(locale: &str) -> Result<serde_json::Value> {
+  const TEMPLATE: &str = "[0,3,1,null,[null,null,null,null,2,2,null,2,2,2,2,null,null,null,null,2,2,2,2,2,2,2,2,2,2,2,2,2,2,null,null,2,2,null,null,2,2,2,null,null,null,null,2,2,2,2,null,2,null,null,2,null,2,2,2,2,null,2,null,2,2,2,2,2,2,2,2,2,2,2,null,2,2,null,2,2,null,2]]";
+  let mut header: serde_json::Value = serde_json::from_str(TEMPLATE)?;
+  header[3] = locale.into();
+  Ok(header)
+}
+
 #[cfg(test)]
 mod tests {
   use wreq::Version;
@@ -1008,6 +1013,18 @@ mod tests {
   use wreq::header::HeaderValue;
 
   use super::{HandBack, SessionJar, SetOsidForm, asks_sign_in, attributes, hand_back, set_cookie, unescape};
+
+  #[test]
+  fn chat_headers_agree_on_field_four_without_replacing_capabilities() {
+    for locale in ["en", "pt-BR"] {
+      let proto = super::request_header_for(locale);
+      assert_eq!(proto.locale.as_deref(), Some(locale));
+      assert!(proto.client_feature_capabilities.is_some());
+      let web = super::web_request_header_for(locale).expect("web header");
+      assert_eq!(web[3], locale);
+      assert_eq!(web[4][4], 2);
+    }
+  }
 
   /// The `Cookie` header the jar sends to `url` over HTTP/1.1, when it sends one.
   fn sent(jar: &dyn CookieStore, url: &str) -> Option<String> {

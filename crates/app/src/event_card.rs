@@ -80,34 +80,33 @@ fn action(id: &'static str, glyph: Icon, tip: &'static str) -> Stateful<Div> {
 
 /// `3 guests: 2 yes, 1 awaiting`.
 fn guest_summary(guests: &[Guest]) -> String {
-  let count = |rsvp: Rsvp| guests.iter().filter(|guest| guest.rsvp == rsvp).count();
-  let parts: Vec<String> = [
-    (Rsvp::Accepted, "yes"),
-    (Rsvp::Declined, "no"),
-    (Rsvp::Tentative, "maybe"),
-    (Rsvp::NeedsAction, "awaiting"),
+  let (mut yes, mut no, mut maybe, mut awaiting) = (0_usize, 0_usize, 0_usize, 0_usize);
+  for guest in guests {
+    match guest.rsvp {
+      Rsvp::Accepted => yes += 1,
+      Rsvp::Declined => no += 1,
+      Rsvp::Tentative => maybe += 1,
+      Rsvp::NeedsAction => awaiting += 1,
+    }
+  }
+  let parts: Vec<_> = [
+    (yes, "calendar.guests_yes"),
+    (no, "calendar.guests_no"),
+    (maybe, "calendar.guests_maybe"),
+    (awaiting, "calendar.guests_awaiting"),
   ]
   .into_iter()
-  .filter(|(rsvp, _)| count(*rsvp) > 0)
-  .map(|(rsvp, word)| format!("{} {word}", count(rsvp)))
+  .filter(|(count, _)| *count > 0)
+  .map(|(count, key)| tr!(key, count = count))
   .collect();
-  let noun = if guests.len() == 1 { "guest" } else { "guests" };
-  format!("{} {noun}: {}", guests.len(), parts.join(", "))
+  trn!("calendar.guests", guests.len(), responses = parts.join(", "))
 }
 
 fn reminder_text(reminder: Reminder) -> Option<String> {
   let Reminder::Minutes(minutes) = reminder else {
     return None;
   };
-  Some(match minutes {
-    0 => "At the time of the event".into(),
-    1..60 => format!("{minutes} minutes before"),
-    60 => "1 hour before".into(),
-    1440 => "1 day before".into(),
-    _ if minutes % 1440 == 0 => format!("{} days before", minutes / 1440),
-    _ if minutes % 60 == 0 => format!("{} hours before", minutes / 60),
-    _ => format!("{minutes} minutes before"),
-  })
+  Some(crate::calendar_layout::reminder_time(minutes))
 }
 
 impl EventCard {
@@ -178,7 +177,10 @@ impl EventCard {
         let card = card.clone();
         MenuItem::new(label, move |_, cx| card.update(cx, |this, cx| this.delete(scope, notify, cx)))
       };
-      let items = vec![choice("Delete, email guests", true), choice("Delete, no email", false)];
+      let items = vec![
+        choice(tr!("calendar.delete_notify"), true),
+        choice(tr!("calendar.delete_silent"), false),
+      ];
       menu::show(at, items, window, cx);
     });
   }
@@ -188,7 +190,7 @@ impl EventCard {
     h_flex()
       .justify_end()
       .when(self.event.can_edit, |row| {
-        row.child(action("event-edit", Icon::Pencil, "Edit").on_mouse_down(
+        row.child(action("event-edit", Icon::Pencil, tr!("common.edit")).on_mouse_down(
           MouseButton::Left,
           cx.listener(|this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
@@ -200,7 +202,7 @@ impl EventCard {
         ))
       })
       .when(self.event.can_delete, |row| {
-        row.child(action("event-delete", Icon::Trash, "Delete").on_mouse_down(
+        row.child(action("event-delete", Icon::Trash, tr!("common.delete")).on_mouse_down(
           MouseButton::Left,
           cx.listener(|this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
@@ -210,20 +212,23 @@ impl EventCard {
       })
       .when(!link.is_empty(), |row| {
         row.child(
-          action("event-open", Icon::ExternalLink, "Open in Google Calendar")
+          action("event-open", Icon::ExternalLink, tr!("calendar.open_google"))
             .on_click(move |_, _, cx| cx.open_url(&link)),
         )
       })
-      .child(action("event-close", Icon::X, "Close").on_click(cx.listener(|_, _, _, cx| cx.emit(CardEvent::Close))))
+      .child(
+        action("event-close", Icon::X, tr!("common.close"))
+          .on_click(cx.listener(|_, _, _, cx| cx.emit(CardEvent::Close))),
+      )
   }
 
   fn heading(&self) -> Div {
     let kind = match self.event.kind {
       EventKind::Event => None,
-      EventKind::OutOfOffice => Some("Out of office"),
-      EventKind::FocusTime => Some("Focus time"),
-      EventKind::WorkingLocation => Some("Working location"),
-      EventKind::Birthday => Some("Birthday"),
+      EventKind::OutOfOffice => Some(tr!("calendar.out_of_office")),
+      EventKind::FocusTime => Some(tr!("calendar.focus_time")),
+      EventKind::WorkingLocation => Some(tr!("calendar.working_location")),
+      EventKind::Birthday => Some(tr!("calendar.birthday")),
     };
     let when = when_line(&self.event);
     h_flex()
@@ -247,7 +252,7 @@ impl EventCard {
               .text_size(FONT_TITLE)
               .line_height(px(26.))
               .text_color(rgb(TEXT))
-              .child(self.event.title.clone()),
+              .child(crate::calendar_layout::event_title(&self.event.title).to_owned()),
           )
           .child(div().text_size(FONT_MD).text_color(rgb(MUTED)).child(when))
           .children(kind.map(|kind| div().text_size(FONT_SM).text_color(rgb(ACCENT)).child(kind))),
@@ -281,10 +286,10 @@ impl EventCard {
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.9))
                 .on_click(move |_, _, cx| crate::call::open(&join, cx))
-                .child("Join with Google Meet"),
+                .child(tr!("calendar.join_google")),
             )
             .child(
-              action("event-copy-meet", Icon::Copy, "Copy the meeting link")
+              action("event-copy-meet", Icon::Copy, tr!("calendar.copy_meeting_link"))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             ),
         )
@@ -320,7 +325,7 @@ impl EventCard {
                 .flex_shrink_0()
                 .text_size(FONT_XS)
                 .text_color(rgb(MUTED))
-                .child("Organizer"),
+                .child(tr!("calendar.organizer")),
             )
           })
           .when(guest.optional, |row| {
@@ -329,7 +334,7 @@ impl EventCard {
                 .flex_shrink_0()
                 .text_size(FONT_XS)
                 .text_color(rgb(MUTED))
-                .child("Optional"),
+                .child(tr!("calendar.optional")),
             )
           }),
       );
@@ -343,7 +348,7 @@ impl EventCard {
           .items_center()
           .text_size(FONT_SM)
           .text_color(rgb(MUTED))
-          .child(format!("and {} more", guests.len() - GUESTS_SHOWN)),
+          .child(tr!("calendar.more_guests", count = guests.len() - GUESTS_SHOWN)),
       );
     }
     line(Icon::Users).child(list)
@@ -359,10 +364,10 @@ impl EventCard {
       parts.push(self.event.organizer.clone());
     }
     if !self.event.busy && !self.event.all_day {
-      parts.push("Free".into());
+      parts.push(tr!("calendar.free").into());
     }
     if self.event.visibility == Visibility::Private {
-      parts.push("Private".into());
+      parts.push(tr!("calendar.private").into());
     }
     line(Icon::Calendar).child(body(parts.join(" ⋅ ")))
   }
@@ -407,10 +412,16 @@ impl EventCard {
       .items_center()
       .border_t_1()
       .border_color(rgb(BORDER))
-      .child(div().flex_1().text_size(FONT_MD).text_color(rgb(MUTED)).child("Going?"))
-      .child(choice("event-yes", "Yes", Rsvp::Accepted))
-      .child(choice("event-no", "No", Rsvp::Declined))
-      .child(choice("event-maybe", "Maybe", Rsvp::Tentative))
+      .child(
+        div()
+          .flex_1()
+          .text_size(FONT_MD)
+          .text_color(rgb(MUTED))
+          .child(tr!("calendar.going")),
+      )
+      .child(choice("event-yes", tr!("calendar.yes"), Rsvp::Accepted))
+      .child(choice("event-no", tr!("calendar.no"), Rsvp::Declined))
+      .child(choice("event-maybe", tr!("calendar.maybe"), Rsvp::Tentative))
   }
 }
 
@@ -458,7 +469,7 @@ impl Render for EventCard {
       .overflow_y_scroll()
       .child(self.heading())
       .when(event.series.is_some(), |card| {
-        card.child(line(Icon::Repeat).child(body("Repeats")))
+        card.child(line(Icon::Repeat).child(body(tr!("calendar.repeats"))))
       })
       .children(event.meet_url.as_deref().map(Self::meet))
       .when(!event.location.is_empty(), |card| {

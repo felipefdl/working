@@ -34,7 +34,7 @@ impl Demo {
   pub(super) fn create_section(&mut self, name: &str) {
     let name = name.trim();
     if name.is_empty() {
-      return self.section_written(Err("Type a name."));
+      return self.section_written(Err(tr!("engine.name_required")));
     }
     let id = format!("demo-section-{}", self.next_serial());
     self.sections.push(SidebarSection {
@@ -51,8 +51,8 @@ impl Demo {
       .iter_mut()
       .find(|section| section.id == SectionId::Custom(id.to_string()))
     {
-      _ if name.is_empty() => Err("Type a name."),
-      None => Err("That section is no longer there."),
+      _ if name.is_empty() => Err(tr!("engine.name_required")),
+      None => Err(tr!("engine.missing_section")),
       Some(section) => {
         section.name = name.to_string();
         Ok(())
@@ -85,7 +85,7 @@ impl Demo {
     let before = self.sections.len();
     self.sections.retain(|section| section.id != SectionId::Custom(id.to_string()));
     if self.sections.len() == before {
-      return self.section_written(Err("That section is no longer there."));
+      return self.section_written(Err(tr!("engine.missing_section")));
     }
     for group in self.placed_in(id) {
       self.update_group(&group, |group| group.placement = Placement::ByKind);
@@ -95,9 +95,9 @@ impl Demo {
 
   pub(super) fn move_section(&mut self, id: &SectionId, up: bool) {
     let result = match self.sections.iter().position(|section| section.id == *id) {
-      None => Err("That section is no longer there."),
-      Some(0) if up => Err("That section is already first."),
-      Some(index) if !up && index + 1 == self.sections.len() => Err("That section is already last."),
+      None => Err(tr!("engine.missing_section")),
+      Some(0) if up => Err(tr!("engine.section_first")),
+      Some(index) if !up && index + 1 == self.sections.len() => Err(tr!("engine.section_last")),
       Some(index) => {
         let other = if up { index - 1 } else { index + 1 };
         self.sections.swap(index, other);
@@ -111,7 +111,7 @@ impl Demo {
   pub(super) fn create_space(&mut self, name: &str, emoji: Option<String>, user_ids: Vec<String>) {
     let name = name.trim();
     if name.is_empty() {
-      return self.emit(Event::ChatFailed("Type a name for the space.".into()));
+      return self.emit(Event::ChatFailed(tr!("engine.space_name_required").into()));
     }
     let mut ids: Vec<String> = user_ids
       .into_iter()
@@ -124,6 +124,7 @@ impl Demo {
       id: id.clone(),
       kind: GroupKind::Space,
       name: name.to_string(),
+      name_source: crate::model::GroupName::Named,
       avatar_url: None,
       emoji,
       member_ids: Vec::new(),

@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gchat_core::{Command, Connection, Core, DndFor, MyStatus, Presence};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{FocusTrapElement as _, h_flex, v_flex};
-use jiff::civil::{Date, Time};
-use jiff::{ToSpan as _, ZonedDateTime};
+use jiff::ZonedDateTime;
+use jiff::civil::{Date, Time, Weekday};
 
 use gpui_kit::*;
 
@@ -27,19 +27,19 @@ const WIDTH: f32 = 280.0;
 
 /// How long a custom status stays, in the order the composer lists them.
 const DURATIONS: [(&str, Span); 5] = [
-  ("30 min", Span::For(30 * 60)),
-  ("1 hour", Span::For(60 * 60)),
-  ("4 hours", Span::For(4 * 60 * 60)),
-  ("Today", Span::Today),
-  ("This week", Span::Week),
+  ("settings.status.half_hour", Span::For(30 * 60)),
+  ("settings.status.hour", Span::For(60 * 60)),
+  ("settings.status.four_hours", Span::For(4 * 60 * 60)),
+  ("common.today", Span::Today),
+  ("settings.status.week", Span::Week),
 ];
 
 /// The suggestions Google Chat offers, filled in as a starting point.
 const PRESETS: [(&str, &str); 4] = [
-  ("👟", "Be right back"),
-  ("🚌", "Commuting"),
-  ("🤒", "Out sick"),
-  ("🌴", "Vacationing"),
+  ("👟", "settings.status.back_soon"),
+  ("🚌", "settings.status.commuting"),
+  ("🤒", "settings.status.sick"),
+  ("🌴", "settings.status.vacation"),
 ];
 
 #[derive(Clone, Copy)]
@@ -48,7 +48,7 @@ enum Span {
   For(i64),
   /// Until the next local midnight.
   Today,
-  /// Until next Monday, local midnight.
+  /// Until next Monday at local midnight, regardless of the calendar's first weekday.
   Week,
 }
 
@@ -71,7 +71,7 @@ pub struct StatusComposer {
 
 impl StatusComposer {
   pub fn new(core: Core, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let text = cx.new(|cx| InputState::new(window, cx).placeholder("What's happening?"));
+    let text = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("settings.status.placeholder")));
     Self {
       open: false,
       at: Point::default(),
@@ -149,7 +149,7 @@ impl Render for StatusComposer {
     let emoji = self.emoji.clone();
 
     let mut spans = h_flex().gap_1().flex_wrap();
-    for (ix, (label, _)) in DURATIONS.iter().enumerate() {
+    for (ix, (key, _)) in DURATIONS.iter().enumerate() {
       let selected = ix == duration;
       spans = spans.child(
         div()
@@ -165,17 +165,14 @@ impl Render for StatusComposer {
             this.duration = ix;
             cx.notify();
           }))
-          .child(*label),
+          .child(tr!(*key)),
       );
     }
 
     let mut presets = v_flex();
 
-    for (ix, (mark, label)) in PRESETS.iter().enumerate() {
-      let mark = (*mark).to_string();
-      let label = (*label).to_string();
-      let shown = mark.clone();
-      let shown_label = label.clone();
+    for (ix, &(mark, key)) in PRESETS.iter().enumerate() {
+      let label = tr!(key);
       presets = presets.child(
         div()
           .id(("status-preset", ix))
@@ -188,12 +185,12 @@ impl Render for StatusComposer {
           .cursor_pointer()
           .hover(|s| s.bg(rgb(ROW_HOVER)))
           .on_click(cx.listener(move |this, _, window, cx| {
-            this.emoji = mark.clone();
-            this.text.update(cx, |state, cx| state.set_value(&label, window, cx));
+            this.emoji = mark.into();
+            this.text.update(cx, |state, cx| state.set_value(label, window, cx));
             this.save(window, cx);
           }))
-          .child(div().w(px(20.)).child(shown))
-          .child(shown_label),
+          .child(div().w(px(20.)).child(mark))
+          .child(label),
       );
     }
 
@@ -215,7 +212,7 @@ impl Render for StatusComposer {
           .px_1()
           .text_size(FONT_SM)
           .font_weight(FontWeight::SEMIBOLD)
-          .child("Add a status"),
+          .child(tr!("settings.status.add")),
       )
       .child(
         h_flex()
@@ -259,7 +256,13 @@ impl Render for StatusComposer {
           )
           .child(div().flex_1().child(Input::new(&self.text).appearance(false).bordered(false))),
       )
-      .child(div().px_1().text_size(FONT_XS).text_color(rgb(MUTED)).child("Clear after"))
+      .child(
+        div()
+          .px_1()
+          .text_size(FONT_XS)
+          .text_color(rgb(MUTED))
+          .child(tr!("settings.status.clear_after")),
+      )
       .child(spans)
       .child(presets)
       .child(
@@ -281,7 +284,7 @@ impl Render for StatusComposer {
                 this.save(window, cx);
               }),
             )
-            .child("Save"),
+            .child(tr!("common.save")),
         ),
       );
 
@@ -315,23 +318,23 @@ pub fn show(at: Point<Pixels>, core: Core, window: &mut Window, cx: &mut App) {
   let text = text.to_string();
   let editing = mine.custom(now).is_some();
   let mut items = vec![
-    item(mark(!away && !dnd, "Automatic"), {
+    item(mark(!away && !dnd, tr!("settings.status.automatic")), {
       let core = core.clone();
       move |_, cx| choose_automatic(&core, cx)
     }),
-    item(mark(dnd, "Do not disturb"), {
+    item(mark(dnd, tr!("settings.status.dnd")), {
       let core = core.clone();
       move |window, cx| show_dnd(at, core.clone(), dnd, window, cx)
     }),
-    item(mark(away && !dnd, "Set as away"), {
+    item(mark(away && !dnd, tr!("settings.status.set_away")), {
       let core = core.clone();
       move |_, cx| choose_away(&core, cx)
     }),
     item(
       if editing {
-        "Edit status"
+        tr!("settings.status.edit")
       } else {
-        "Add a status"
+        tr!("settings.status.add")
       },
       move |window, cx| {
         let composer = cx.global::<ComposerHandle>().0.clone();
@@ -341,7 +344,7 @@ pub fn show(at: Point<Pixels>, core: Core, window: &mut Window, cx: &mut App) {
   ];
   if editing {
     let core = core;
-    items.push(item("Clear status", move |_, _| {
+    items.push(item(tr!("settings.status.clear"), move |_, _| {
       core.send(Command::SetStatus {
         emoji: String::new(),
         text: String::new(),
@@ -349,23 +352,24 @@ pub fn show(at: Point<Pixels>, core: Core, window: &mut Window, cx: &mut App) {
       });
     }));
   }
-  items.push(item("Notification settings", |window, cx| {
+  items.push(item(tr!("settings.status.notifications"), |window, cx| {
     window.dispatch_action(Box::new(OpenNotificationSettings), cx);
   }));
   menu::show(at, items, window, cx);
 }
 
 fn show_dnd(at: Point<Pixels>, core: Core, on: bool, window: &mut Window, cx: &mut App) {
-  let choices = [
-    ("For 30 minutes", DndFor::For(30 * 60 * 1_000_000)),
-    ("For 1 hour", DndFor::For(60 * 60 * 1_000_000)),
-    ("For 2 hours", DndFor::For(2 * 60 * 60 * 1_000_000)),
-    ("For 4 hours", DndFor::For(4 * 60 * 60 * 1_000_000)),
-    ("For 8 hours", DndFor::For(8 * 60 * 60 * 1_000_000)),
-    ("For 24 hours", DndFor::For(24 * 60 * 60 * 1_000_000)),
-  ];
+  let choices = std::iter::once((
+    tr!("settings.status.for_half_hour").to_string(),
+    DndFor::For(30 * 60 * 1_000_000),
+  ))
+  .chain([1, 2, 4, 8, 24].map(|hours| {
+    (
+      trn!("settings.status.for_hours", hours),
+      DndFor::For(hours * 60 * 60 * 1_000_000),
+    )
+  }));
   let mut items: Vec<MenuItem> = choices
-    .into_iter()
     .map(|(label, choice)| {
       let core = core.clone();
       item(label, move |_, cx| {
@@ -378,7 +382,9 @@ fn show_dnd(at: Point<Pixels>, core: Core, on: bool, window: &mut Window, cx: &m
     .collect();
   if on {
     let core = core;
-    items.push(item("Turn off", move |_, _| core.send(Command::SetDnd(DndFor::Off))));
+    items.push(item(tr!("settings.status.turn_off"), move |_, _| {
+      core.send(Command::SetDnd(DndFor::Off))
+    }));
   }
   menu::show(at, items, window, cx);
 }
@@ -416,8 +422,8 @@ pub fn button(
 ) -> (crate::theme::Tone, String) {
   if connection != Connection::Online {
     return match connection {
-      Connection::Connecting => (AMBER, "Connecting".into()),
-      Connection::Online | Connection::Offline => (RED, "Offline".into()),
+      Connection::Connecting => (AMBER, tr!("settings.status.connecting").into()),
+      Connection::Online | Connection::Offline => (RED, tr!("settings.status.offline").into()),
     };
   }
   let now = now_usec();
@@ -427,11 +433,11 @@ pub fn button(
     status::presence(settings)
   };
   let (color, word) = if mine.dnd_on(now) {
-    (RED, "Do not disturb")
+    (RED, tr!("settings.status.dnd"))
   } else if presence == Presence::Active {
-    (GREEN, "Active")
+    (GREEN, tr!("settings.status.active"))
   } else {
-    (AMBER, "Away")
+    (AMBER, tr!("settings.status.away"))
   };
   let label = mine
     .custom(now)
@@ -476,7 +482,24 @@ fn end_of_today_usec() -> i64 {
 }
 
 fn end_of_week_usec() -> i64 {
-  let now = ZonedDateTime::now();
-  let days = 8 - i64::from(now.weekday().to_monday_one_offset());
-  now.date().checked_add(days.days()).map_or_else(|_| now_usec(), midnight_usec)
+  end_of_week(ZonedDateTime::now().date()).map_or_else(|_| now_usec(), midnight_usec)
+}
+
+fn end_of_week(today: Date) -> Result<Date, jiff::Error> {
+  today.nth_weekday(1, Weekday::Monday)
+}
+
+#[cfg(test)]
+mod tests {
+  use jiff::civil::date;
+
+  use super::end_of_week;
+
+  #[test]
+  fn this_week_status_clears_next_monday() {
+    let monday = date(2024, 1, 1);
+    assert_eq!(end_of_week(date(2023, 12, 29)).unwrap(), monday);
+    assert_eq!(end_of_week(date(2023, 12, 31)).unwrap(), monday);
+    assert_eq!(end_of_week(monday).unwrap(), date(2024, 1, 8));
+  }
 }

@@ -57,13 +57,13 @@ impl Harness {
   }
 
   /// What to do with the setup.
-  const fn note(self) -> &'static str {
+  fn note(self) -> &'static str {
     match self {
       Self::ClaudeCode | Self::Codex | Self::Grok | Self::Pi | Self::OpenClaw | Self::Antigravity => {
-        "Run it in a terminal. It adds the server for every project."
+        tr!("settings.agent.terminal")
       },
-      Self::Hermes => "Run it in a terminal. Hermes then asks for the token: paste it from Copy token.",
-      Self::Omp => "Type it in omp. It adds the server for every project.",
+      Self::Hermes => tr!("settings.agent.hermes"),
+      Self::Omp => tr!("settings.agent.omp"),
     }
   }
 
@@ -220,7 +220,7 @@ impl Render for AgentDialog {
                   .text_size(FONT_MD)
                   .font_weight(FontWeight::MEDIUM)
                   .text_color(rgb(MUTED))
-                  .child("Add to an agent"),
+                  .child(tr!("settings.agent.add")),
               )
               .child(
                 div()
@@ -272,9 +272,9 @@ impl Render for AgentDialog {
               .justify_end()
               .border_t_1()
               .border_color(rgb(BORDER))
-              .child(plain_button("agent-dismiss", "Close").on_click(cx.listener(|_, _, _, cx| cx.emit(AgentEvent::Close))))
+              .child(plain_button("agent-dismiss", tr!("common.close")).on_click(cx.listener(|_, _, _, cx| cx.emit(AgentEvent::Close))))
               .child(
-                primary_button("agent-copy", if self.copied { "Copied" } else { "Copy" }, true)
+                primary_button("agent-copy", if self.copied { tr!("settings.copied") } else { tr!("common.copy") }, true)
                   .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
               ),
           ),

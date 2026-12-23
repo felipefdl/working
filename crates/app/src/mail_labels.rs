@@ -117,8 +117,12 @@ impl MailView {
       _ => None,
     };
     let selected = picked.is_some() || self.labels_open;
-    let name = picked.map_or_else(|| "Labels".to_string(), |label| leaf_name(&label.name).to_string());
-    let path = picked.map_or("Labels", |label| label.name.as_str());
+    let (name, path): (SharedString, &str) = if let Some(label) = picked {
+      (leaf_name(&label.name).to_owned().into(), label.name.as_str())
+    } else {
+      let title = tr!("mail.labels");
+      (title.into(), title)
+    };
     let tip: SharedString = format!("{path} ({})", keys::text(keys::MAIL_LABELS)).into();
     let control = h_flex()
       .id("mail-labels")
@@ -171,7 +175,7 @@ impl MailView {
         .py_2()
         .text_size(FONT_MD)
         .text_color(rgb(MUTED))
-        .child("No label matches")
+        .child(tr!("mail.no_matching_labels"))
         .into_any_element()
     } else {
       v_flex()

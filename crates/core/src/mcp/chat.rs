@@ -15,6 +15,7 @@
   reason = "tool schemas are verbose JSON and answers slice text on char boundaries"
 )]
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -422,9 +423,25 @@ const fn kind_text(kind: GroupKind) -> &'static str {
   }
 }
 
+fn name(group: &Group) -> Cow<'_, str> {
+  group.name_source.label("en").map_or(Cow::Borrowed(&group.name), Cow::Owned)
+}
+
+fn body<'a>(text: &'a str, notice: Option<&crate::model::ChatNotice>) -> Cow<'a, str> {
+  notice.map_or(Cow::Borrowed(text), |notice| Cow::Owned(notice.text("en")))
+}
+
+pub(super) fn button_label(button: &crate::model::CardButton) -> &str {
+  if button.label.is_empty() {
+    "Open"
+  } else {
+    &button.label
+  }
+}
+
 /// A conversation as answers name it: `Jordan Park (direct message, dm/abc)`.
 pub(super) fn label(group: &Group) -> String {
-  format!("{} ({}, {})", group.name, kind_text(group.kind), id_text(&group.id))
+  format!("{} ({}, {})", name(group), kind_text(group.kind), id_text(&group.id))
 }
 
 pub(super) fn offline(error: anyhow::Error) -> String {
@@ -454,7 +471,7 @@ pub(super) fn resolve(directory: &[(Group, String)], reference: &str, exact: boo
   let named: Vec<&Group> = directory
     .iter()
     .map(|(group, _)| group)
-    .filter(|group| group.name.to_lowercase() == lower)
+    .filter(|group| name(group).to_lowercase() == lower)
     .collect();
   let candidates = match named.as_slice() {
     [one] => return Ok((*one).clone()),
@@ -505,7 +522,8 @@ fn line(message: &Message, me: &str) -> String {
     };
     let _ = write!(out, " ({what}{}: \"{}\")", quote.sender_name, clip(&quote.text, 80));
   }
-  let text = message.text.trim();
+  let body = body(&message.text, message.notice.as_deref());
+  let text = body.trim();
   if !text.is_empty() {
     let shown: String = text.chars().take(2000).collect();
     let _ = write!(out, " {}", shown.replace('\n', "\n      "));
@@ -544,8 +562,8 @@ fn line(message: &Message, me: &str) -> String {
         }
       }));
       parts.extend(section.buttons.iter().map(|button| match &button.url {
-        Some(url) => format!("{}: {url}", button.label),
-        None => format!("[{}]", button.label),
+        Some(url) => format!("{}: {url}", button_label(button)),
+        None => format!("[{}]", button_label(button)),
       }));
     }
     parts.retain(|part| !part.trim().is_empty());
@@ -694,7 +712,7 @@ async fn inbox(engine: &Arc<Engine>, arguments: Value) -> Result<String, String>
   let mut loads = JoinSet::new();
   for (index, group) in shown.iter().enumerate() {
     let (engine, id) = (engine.clone(), group.id.clone());
-    loads.spawn(async move { (index, engine.topics(&id, Page::Latest).await) });
+    loads.spawn(super::for_agent(async move { (index, engine.topics(&id, Page::Latest).await) }));
   }
   let mut pages = Vec::from_fn(shown.len(), |_| None);
   while let Some(loaded) = loads.join_next().await {
@@ -936,7 +954,7 @@ async fn recent_activity(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
   let mut loads = JoinSet::new();
   for (index, group) in groups.iter().enumerate() {
     let (engine, id) = (engine.clone(), group.id.clone());
-    loads.spawn(async move { (index, engine.topics(&id, Page::Latest).await) });
+    loads.spawn(super::for_agent(async move { (index, engine.topics(&id, Page::Latest).await) }));
   }
   let mut pages: HashMap<usize, Vec<Topic>> = HashMap::new();
   let mut failed = Vec::new();
@@ -1068,7 +1086,8 @@ fn find_conversations(engine: &Arc<Engine>, arguments: Value) -> Result<String, 
       } else {
         &snippet.sender_name
       };
-      let _ = write!(out, " — last {} {sender}: {}", stamp(snippet.time), clip(&snippet.text, 80));
+      let text = body(&snippet.text, snippet.notice.as_deref());
+      let _ = write!(out, " — last {} {sender}: {}", stamp(snippet.time), clip(&text, 80));
     }
     out.push('\n');
   }
@@ -1288,7 +1307,7 @@ async fn search_messages(engine: &Arc<Engine>, arguments: Value) -> Result<Strin
     let place = all
       .iter()
       .find(|(group, _)| group.id == hit.group)
-      .map_or(id.clone(), |(group, _)| format!("{} ({id})", group.name));
+      .map_or(id.clone(), |(group, _)| format!("{} ({id})", name(group)));
     let sender = match () {
       () if hit.sender_id == me => "You",
       () if hit.sender_name.is_empty() => "Someone",
@@ -1467,6 +1486,7 @@ mod tests {
           sender_name: "U".into(),
           sender_avatar: None,
           text: String::new(),
+          notice: None,
           spans: Vec::new(),
           time,
           update_time: 0,
@@ -1494,6 +1514,7 @@ mod tests {
       id: GroupId::Space("s".into()),
       kind,
       name: "Field team".into(),
+      name_source: crate::model::GroupName::Named,
       avatar_url: None,
       emoji: None,
       member_ids: Vec::new(),
@@ -1530,6 +1551,21 @@ mod tests {
       time: NOW - minutes * MINUTE,
       ..topic(0, 1).1[0].as_ref().clone()
     }
+  }
+
+  #[test]
+  fn tools_use_english_for_generated_lines_but_not_for_the_users_words() {
+    let mut chat = group(GroupKind::GroupDm);
+    chat.name_source = crate::model::GroupName::SingleParticipant("João".into());
+    chat.name = chat.name_source.label("pt-BR").unwrap();
+    assert!(super::label(&chat).starts_with("Group: João ("));
+    let mut message = said("m", "m", "u", 1);
+    let deleted = crate::model::ChatNotice::Deleted { by_author: false };
+    message.text = deleted.text("pt-BR");
+    message.notice = Some(Arc::new(deleted));
+    assert!(super::line(&message, ME).contains("Message deleted"));
+    message.notice = None;
+    assert!(super::line(&message, ME).contains("Mensagem excluída"));
   }
 
   fn mentioning(mut message: Message) -> Message {

@@ -447,9 +447,17 @@ fn when_text(event: &CalendarEvent) -> String {
   }
 }
 
+pub(super) const fn title_text(title: &str) -> &str {
+  if title.is_empty() {
+    "(No title)"
+  } else {
+    title
+  }
+}
+
 /// An event as answers show it. `full` adds the description, organizer, and whether it repeats.
 fn event_text(event: &CalendarEvent, calendar: Option<&Calendar>, full: bool) -> String {
-  let mut out = format!("- [{}] {}\n", when_text(event), event.title);
+  let mut out = format!("- [{}] {}\n", when_text(event), title_text(&event.title));
   let calendar_name = calendar.map_or(event.calendar_id.as_str(), |calendar| calendar.name.as_str());
   let _ = writeln!(
     out,
@@ -979,7 +987,7 @@ async fn calendar_update_event(engine: &Arc<Engine>, arguments: Value) -> Result
   }
   draft.notify = draft.notify && !draft.guests.is_empty();
   engine.calendar_save(&draft).await.map_err(|error| offline(&error))?;
-  Ok(format!("Changed \"{}\".", draft.title))
+  Ok(format!("Changed \"{}\".", title_text(&draft.title)))
 }
 
 async fn calendar_delete_event(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
@@ -1001,7 +1009,7 @@ async fn calendar_delete_event(engine: &Arc<Engine>, arguments: Value) -> Result
   } else {
     ""
   };
-  Ok(format!("Deleted \"{}\"{which}.", event.title))
+  Ok(format!("Deleted \"{}\"{which}.", title_text(&event.title)))
 }
 
 async fn calendar_respond(engine: &Arc<Engine>, arguments: Value) -> Result<String, String> {
@@ -1023,7 +1031,7 @@ async fn calendar_respond(engine: &Arc<Engine>, arguments: Value) -> Result<Stri
     .calendar_respond(&args.calendar_id, &args.event_id, scope, rsvp)
     .await
     .map_err(|error| offline(&error))?;
-  Ok(format!("Answered \"{}\": {}.", event.title, rsvp_text(rsvp)))
+  Ok(format!("Answered \"{}\": {}.", title_text(&event.title), rsvp_text(rsvp)))
 }
 
 #[cfg(test)]
@@ -1104,6 +1112,16 @@ mod tests {
       can_delete: true,
       my_rsvp: None,
     }
+  }
+
+  #[test]
+  fn an_untitled_event_has_a_label_but_its_update_does_not_set_a_title() {
+    let mut item = event(None);
+    item.title.clear();
+    assert!(super::event_text(&item, None, false).contains("] (No title)\n"));
+    assert_eq!(super::draft_of(&item).title, "");
+    "(No title)".clone_into(&mut item.title);
+    assert_eq!(super::draft_of(&item).title, "(No title)");
   }
 
   #[test]

@@ -41,19 +41,18 @@ pub enum Ask {
 }
 
 impl Ask {
-  const fn title(&self) -> &'static str {
+  fn title(&self) -> &'static str {
     match self {
-      Self::CreateSpace => "Create a space",
-      Self::CreateSection => "Create new section",
-      Self::Rename { .. } => "Rename section",
+      Self::CreateSpace => tr!("details.create_space"),
+      Self::CreateSection => tr!("details.create_section"),
+      Self::Rename { .. } => tr!("details.rename_section"),
     }
   }
 
-  const fn action(&self) -> &'static str {
+  fn action(&self) -> &'static str {
     match self {
-      Self::CreateSpace => "Create",
-      Self::CreateSection => "Create",
-      Self::Rename { .. } => "Save",
+      Self::CreateSpace | Self::CreateSection => tr!("details.create"),
+      Self::Rename { .. } => tr!("common.save"),
     }
   }
 }
@@ -92,7 +91,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
 
 impl SectionDialog {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("details.name")));
     let subs = vec![
       cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| match event {
         InputEvent::Change => cx.notify(),
@@ -268,7 +267,7 @@ impl SectionDialog {
       );
     }
     chips = chips.child(
-      plain_button("space-people", "Add people")
+      plain_button("space-people", tr!("details.add_people"))
         .on_click(cx.listener(|this, _, window, cx| this.pick_people(window, cx))),
     );
     let emoji = div()
@@ -290,14 +289,14 @@ impl SectionDialog {
     v_flex()
       .gap_3()
       .child(labeled(
-        "Name",
+        tr!("details.name"),
         h_flex()
           .gap_2()
           .items_center()
           .child(emoji)
           .child(field().flex_1().child(Input::new(&self.name).appearance(false).bordered(false))),
       ))
-      .child(labeled("People (optional)", chips))
+      .child(labeled(tr!("details.optional_people"), chips))
   }
 }
 
@@ -314,12 +313,17 @@ impl Render for SectionDialog {
     };
     let waiting = self.creating;
     let enabled = !waiting && self.typed(cx).is_some();
-    let label = if waiting { "Creating…" } else { ask.action() };
+    let label = if waiting {
+      tr!("details.creating")
+    } else {
+      ask.action()
+    };
     let fields = match ask {
       Ask::CreateSpace => self.space_fields(cx),
-      Ask::CreateSection | Ask::Rename { .. } => {
-        labeled("Name", field().child(Input::new(&self.name).appearance(false).bordered(false)))
-      },
+      Ask::CreateSection | Ask::Rename { .. } => labeled(
+        tr!("details.name"),
+        field().child(Input::new(&self.name).appearance(false).bordered(false)),
+      ),
     };
 
     let surface = div()
@@ -371,7 +375,7 @@ impl Render for SectionDialog {
               .border_t_1()
               .border_color(rgb(BORDER))
               .child(
-                plain_button("section-dialog-cancel", "Cancel")
+                plain_button("section-dialog-cancel", tr!("common.cancel"))
                   .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
               )
               .child(primary_button("section-dialog-submit", label, enabled).when(enabled, |button| {

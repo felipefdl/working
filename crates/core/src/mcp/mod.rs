@@ -486,7 +486,7 @@ async fn dispatch(context: &Context, method: &str, params: &Value) -> Result<Val
       let unknown = || Refusal::new(StatusCode::OK, INVALID_PARAMS, format!("Unknown tool: {name}"));
       let group = Group::owner(&context.config, name).ok_or_else(unknown)?;
       let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-      call(context, group, name, arguments).await.ok_or_else(unknown)
+      for_agent(call(context, group, name, arguments)).await.ok_or_else(unknown)
     },
     _ => Err(Refusal::new(
       StatusCode::NOT_FOUND,
@@ -494,6 +494,12 @@ async fn dispatch(context: &Context, method: &str, params: &Value) -> Result<Val
       format!("Method not found: {method}"),
     )),
   }
+}
+
+/// Tool answers, including errors from shared providers, are in English. A spawned task or the mail
+/// write queue must enter this scope separately. Google requests and cached content use the app language.
+pub(crate) fn for_agent<F: Future>(work: F) -> impl Future<Output = F::Output> {
+  crate::language::display_in("en", work)
 }
 
 /// Runs a tool of `group`. `None` when it has no tool of that name.

@@ -55,7 +55,8 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The `x-gmail-btai` header the web page sends, as captured, with the per-session fields left null: the
 /// `BTAI_*` paths say where each goes.
-const BTAI_TEMPLATE: &str = r#"[null,null,[null,null,null,null,null,null,null,null,null,1,null,null,1,null,0,1,1,0,1,null,null,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1,"en",null,1,0,25,null,0,1,0,1,1,1,1,1,null,1,1,null,1,1,0,1,null,1,1,null,1,1,null,null,1,null,1,0,1,1,null,0,0,0,null,null,1,100,1,1,0,1,0,null,0,0,0,1,1,null,null,1,null,null,1,null,null,1,null,1,0,1,0,1,1,1,0,null,1,null,1,1,1,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,0,1,1,0,0,0,0,0,0,0],null,null,null,25,null,1,5,"",null,null,null,null,null,"","",null]"#;
+const BTAI_TEMPLATE: &str = r#"[null,null,[null,null,null,null,null,null,null,null,null,1,null,null,1,null,0,1,1,0,1,null,null,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1,null,null,1,0,25,null,0,1,0,1,1,1,1,1,null,1,1,null,1,1,0,1,null,1,1,null,1,1,null,null,1,null,1,0,1,1,null,0,0,0,null,null,1,100,1,1,0,1,0,null,0,0,0,1,1,null,null,1,null,null,1,null,null,1,null,1,0,1,0,1,1,1,0,null,1,null,1,1,1,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,0,1,1,0,0,0,0,0,0,0],null,null,null,25,null,1,5,"",null,null,null,null,null,"","",null]"#;
+const BTAI_LOCALE: &str = "/2/36";
 const BTAI_USER_AGENT: &str = "/2/37";
 const BTAI_ID_KEY: &str = "/4";
 const BTAI_BUILD: &str = "/7";
@@ -326,7 +327,7 @@ struct Refused;
 
 impl std::fmt::Display for Refused {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str("Gmail refused the session")
+    f.write_str(tr!("google.gmail_session_refused"))
   }
 }
 
@@ -773,17 +774,22 @@ impl Session {
       .map_err(|_| late(READ_TIMEOUT))?
       .map_err(|error| too_slow(error, READ_TIMEOUT))?;
     let Landing::Page { landed, text: page } = landing else {
-      bail!("Gmail did not open");
+      bail!(tr!("google.gmail_open"));
     };
     if asks_sign_in(&landed) {
       return Err(signed.refused());
     }
     if landed.host() != Some("mail.google.com") {
-      bail!("Gmail did not open");
+      bail!(tr!("google.gmail_open"));
     }
     let config = PageConfig::parse(&page)?;
     let offset_ms = i64::from(jiff::ZonedDateTime::now().offset().seconds()) * 1000;
-    let btai = config.btai(browser::user_agent(), offset_ms, &crate::engine::device_time_zone());
+    let btai = config.btai(
+      crate::language::tag(),
+      browser::user_agent(),
+      offset_ms,
+      &crate::engine::device_time_zone(),
+    );
     let id_key = config.id_key;
     Ok(Self {
       http,
@@ -826,14 +832,14 @@ impl Session {
     let answer = self.call("s", &body).await?;
     let results = items(&answer, WRITE_RESULTS);
     if results.is_empty() {
-      bail!("Gmail did not confirm the change");
+      bail!(tr!("google.gmail_unconfirmed"));
     }
     for result in results {
       if let Some(version) = result.get(RESULT_VERSION).and_then(Value::as_u64) {
         self.version.fetch_max(version, Ordering::Relaxed);
       }
       if result.get(RESULT_CODE).and_then(Value::as_u64) != Some(0) {
-        bail!("Gmail did not take the change");
+        bail!(tr!("google.gmail_refused"));
       }
     }
     Ok(())
@@ -847,14 +853,14 @@ impl Session {
   /// `reply` as the email `id` from the signed-in address, read against its thread as Gmail has it now, with its
   /// files and inline images uploaded (`attach`).
   async fn reply_email(&self, reply: &MailReply, id: &str) -> Result<Draft> {
-    let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
+    let me = self.me.as_ref().context(tr!("google.gmail_sender"))?;
     let detail = thread_detail(&self.details(&reply.thread).await?, &reply.thread)?;
     let (answered, header) = detail
       .messages
       .iter()
       .zip(&detail.message_ids)
       .find(|(message, _)| message.id == reply.message)
-      .context("the email to answer is no longer in the thread")?;
+      .context(tr!("google.gmail_reply_missing"))?;
     let signature = self.signatures.reply.as_ref().filter(|_| reply.signature);
     let (written, quoted) = reply_body(&reply.body, quoted_html(answered), signature, self.signatures.before_quote);
     let recipients: Vec<MailAddress> = reply.to.iter().chain(&reply.cc).cloned().collect();
@@ -879,7 +885,7 @@ impl Session {
   /// written as Gmail's compose writes it (`body_html`), the signature for new emails under it when asked, then a
   /// forward's block; a forward's carried files, then its files and inline images uploaded (`attach`).
   async fn new_email(&self, recipients: &Recipients, text: &NewText<'_>, thread: &str, id: &str) -> Result<Draft> {
-    let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
+    let me = self.me.as_ref().context(tr!("google.gmail_sender"))?;
     let signature = self.signatures.new.as_ref().filter(|_| text.signature);
     let written = body_html(
       text.body,
@@ -1002,7 +1008,12 @@ impl Session {
     };
     let response = browser::post(&self.http, Kind::Fetch(ORIGIN), &format!("{SYNC}/{kind}"))
       .timeout(limit)
-      .query(&[("hl", "en"), ("c", &count.to_string()), ("rt", "r"), ("pt", "ji")])
+      .query(&[
+        ("hl", crate::language::tag()),
+        ("c", &count.to_string()),
+        ("rt", "r"),
+        ("pt", "ji"),
+      ])
       .header("content-type", "application/json")
       .header("x-framework-xsrf-token", &self.xsrf)
       .header("x-gmail-btai", btai.to_string())
@@ -1023,10 +1034,10 @@ impl Session {
       if code == 400 || code == 401 {
         return Err(Refused.into());
       }
-      bail!("Gmail answered error {code}");
+      bail!(tr!("google.gmail_error", code = code));
     }
     if !status.is_success() {
-      bail!("Gmail answered {status}");
+      bail!(tr!("google.gmail_status", status = status));
     }
     answer
   }
@@ -1035,13 +1046,13 @@ impl Session {
     let response = browser::get(&self.http, Kind::Image(ORIGIN), url)
       .send()
       .await
-      .context("Gmail did not answer")?;
+      .context(tr!("google.gmail_no_answer"))?;
     if response.uri().host() == Some("accounts.google.com") {
       return Err(Refused.into());
     }
     let status = response.status();
     if !status.is_success() {
-      bail!("Gmail answered {status}");
+      bail!(tr!("google.gmail_status", status = status));
     }
     Ok(response.bytes().await?.to_vec())
   }
@@ -1050,8 +1061,8 @@ impl Session {
   /// names it: a resumable upload started with who the email is from and to, then the bytes in one piece. Answers
   /// Gmail's token for the file, which the email's file entry carries (`FILE_TOKEN`).
   async fn upload(&self, message: &str, to: &[MailAddress], name: &str, mime: &str, bytes: Vec<u8>) -> Result<String> {
-    let me = self.me.as_ref().context("Gmail did not say which address sends mail")?;
-    let file_name = HeaderValue::from_bytes(name.as_bytes()).context("the file's name cannot be sent")?;
+    let me = self.me.as_ref().context(tr!("google.gmail_sender"))?;
+    let file_name = HeaderValue::from_bytes(name.as_bytes()).context(tr!("google.gmail_filename"))?;
     let started = browser::post(&self.http, Kind::Fetch(ORIGIN), UPLOAD)
       .timeout(WRITE_TIMEOUT)
       .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
@@ -1071,13 +1082,13 @@ impl Session {
       return Err(Refused.into());
     }
     if !started.status().is_success() {
-      bail!("Gmail answered {} to the upload", started.status());
+      bail!(tr!("google.gmail_upload_status", status = started.status()));
     }
     let url = started
       .headers()
       .get("x-goog-upload-url")
       .and_then(|url| url.to_str().ok())
-      .context("Gmail gave no address to upload the file to")?
+      .context(tr!("google.gmail_upload_destination"))?
       .to_string();
     let sent = browser::post(&self.http, Kind::Fetch(ORIGIN), &url)
       .timeout(UPLOAD_TIMEOUT)
@@ -1093,12 +1104,12 @@ impl Session {
       .await
       .map_err(|error| too_slow(error, UPLOAD_TIMEOUT))?;
     if !sent.status().is_success() {
-      bail!("Gmail answered {} to the upload", sent.status());
+      bail!(tr!("google.gmail_upload_status", status = sent.status()));
     }
     let token = sent.text().await.map_err(|error| too_slow(error, UPLOAD_TIMEOUT))?;
     let token = token.trim();
     if token.is_empty() || token.starts_with('<') {
-      bail!("Gmail did not take the file");
+      bail!(tr!("google.gmail_file_refused"));
     }
     Ok(token.to_string())
   }
@@ -1146,13 +1157,13 @@ fn too_slow(error: wreq::Error, limit: Duration) -> anyhow::Error {
   if error.is_timeout() {
     late(limit)
   } else {
-    anyhow::Error::new(error).context("Gmail did not answer")
+    anyhow::Error::new(error).context(tr!("google.gmail_no_answer"))
   }
 }
 
 /// Gmail gave no answer in `limit`.
 fn late(limit: Duration) -> anyhow::Error {
-  anyhow!("Gmail did not answer in {} s", limit.as_secs())
+  anyhow!(tr!("google.gmail_timeout", seconds = limit.as_secs()))
 }
 
 /// What a session takes from the Gmail page.
@@ -1330,11 +1341,12 @@ impl PageConfig {
   }
 
   /// The `x-gmail-btai` header of this page, its time left for each call to set.
-  fn btai(&self, user_agent: &str, offset_ms: i64, time_zone: &str) -> Value {
+  fn btai(&self, locale: &str, user_agent: &str, offset_ms: i64, time_zone: &str) -> Value {
     static TEMPLATE: LazyLock<Value> =
       LazyLock::new(|| serde_json::from_str(BTAI_TEMPLATE).expect("valid header template"));
     let mut btai = TEMPLATE.clone();
     let fields = [
+      (BTAI_LOCALE, Value::from(locale)),
       (BTAI_USER_AGENT, Value::from(user_agent)),
       (BTAI_ID_KEY, Value::from(self.id_key.as_str())),
       (BTAI_BUILD, Value::from(self.build.as_str())),
@@ -1557,7 +1569,7 @@ fn thread_from(entry: &Value) -> Option<MailThread> {
   }
   Some(MailThread {
     id,
-    subject: subject(&text(entry, THREAD_SUBJECT)),
+    subject: one_line(at(entry, THREAD_SUBJECT).as_str().unwrap_or_default()),
     snippet: one_line(&text(entry, THREAD_SNIPPET)),
     senders,
     time: micros(entry, THREAD_TIME),
@@ -1568,15 +1580,6 @@ fn thread_from(entry: &Value) -> Option<MailThread> {
       .iter()
       .any(|message| !attachments(message, LISTED_ATTACHMENTS).is_empty()),
   })
-}
-
-fn subject(text: &str) -> String {
-  let text = one_line(text);
-  if text.is_empty() {
-    "(no subject)".into()
-  } else {
-    text
-  }
 }
 
 fn one_line(text: &str) -> String {
@@ -1601,7 +1604,7 @@ fn thread_detail(answer: &Value, thread_id: &str) -> Result<ThreadDetail> {
   let entry = items(answer, DETAILS_THREADS)
     .iter()
     .find(|entry| at(entry, ENTRY_ID).as_str() == Some(thread_id))
-    .context("Gmail did not answer this thread")?;
+    .context(tr!("google.gmail_thread_missing"))?;
   let details: HashMap<&str, &Value> = items(entry, ENTRY_DETAILS)
     .iter()
     .filter_map(|detail| Some((at(detail, DETAIL_ID).as_str()?, at(detail, DETAIL_FIELDS))))
@@ -1893,7 +1896,7 @@ fn message_ids_of(answer: &Value, thread: &str) -> Result<Vec<String>> {
     .map(|message| message.id)
     .collect();
   if ids.is_empty() {
-    bail!("Gmail has no such thread");
+    bail!(tr!("google.gmail_no_thread"));
   }
   Ok(ids)
 }
@@ -1945,7 +1948,7 @@ async fn read_local(
       .await
       .ok()
       .filter(std::fs::Metadata::is_file)
-      .ok_or_else(|| anyhow!("“{}” is not a file on this computer.", path.display()))?;
+      .ok_or_else(|| anyhow!(tr!("google.not_file", path = path.display())))?;
     total = total.saturating_add(metadata.len());
   }
   check_files_size(total)?;
@@ -1964,7 +1967,7 @@ async fn read_local(
 async fn read_file(path: &Path) -> Result<LocalFile> {
   let bytes = tokio::fs::read(path)
     .await
-    .with_context(|| format!("“{}” could not be read.", path.display()))?;
+    .with_context(|| tr!("google.cannot_read", path = path.display()))?;
   Ok(LocalFile {
     name: path
       .file_name()
@@ -1978,11 +1981,7 @@ async fn read_file(path: &Path) -> Result<LocalFile> {
 fn check_files_size(total: u64) -> Result<()> {
   if total > FILES_LIMIT {
     let tenths = total.saturating_mul(10).div_ceil(1 << 20);
-    bail!(
-      "The files come to {}.{} MB; Gmail sends at most 25 MB with one email.",
-      tenths / 10,
-      tenths % 10
-    );
+    bail!(tr!("google.files_limit", whole = tenths / 10, fraction = tenths % 10));
   }
   Ok(())
 }
@@ -2181,10 +2180,10 @@ fn forwarded_images(html: &str, files: &[Value]) -> String {
 /// `local@domain`. The error is short enough to show.
 pub(crate) fn check_recipients(to: &[MailAddress], cc: &[MailAddress], bcc: &[MailAddress]) -> Result<()> {
   if to.is_empty() && cc.is_empty() && bcc.is_empty() {
-    bail!("Add someone to send the email to.");
+    bail!(tr!("google.add_recipient"));
   }
   if let Some(wrong) = to.iter().chain(cc).chain(bcc).find(|address| !plausible_email(&address.email)) {
-    bail!("“{}” is not an email address.", wrong.email.trim());
+    bail!(tr!("google.invalid_address", address = wrong.email.trim()));
   }
   Ok(())
 }
@@ -2368,6 +2367,9 @@ fn reply_body(
     None => (body_html(body, None), quoted),
   }
 }
+
+// Quote and forward headers are part of the outgoing message, not UI. Keep Gmail's English
+// wording and date format so changing the app language never rewrites what recipients get.
 
 /// When an email came, as Gmail writes it above a quote or in a forward (`Thu, Nov 19, 2026 at 3:28 PM`), in local
 /// time.
@@ -3090,7 +3092,7 @@ mod tests {
       ]
     );
     assert!(first.unread && first.starred && first.attachments);
-    assert_eq!(second.subject, "(no subject)");
+    assert_eq!(second.subject, "");
     assert!(!second.unread && !second.starred);
     assert!(!second.attachments, "an image inside the HTML is not a file");
   }
@@ -3290,6 +3292,20 @@ mod tests {
   }
 
   #[test]
+  fn translated_display_names_do_not_replace_addresses_or_supply_a_subject() {
+    let mut answer = details_answer();
+    *answer.pointer_mut("/1/1/1/0/1").expect("subject") = Value::Null;
+    *answer.pointer_mut("/1/1/1/1/1/1/2").expect("sender name") = json!("Eu");
+    let detail = thread_detail(&answer, "thread-f:1").expect("thread");
+    assert_eq!(detail.subject, "");
+    let message = detail.messages.last().expect("message");
+    assert_eq!(message.from, person("Eu", "rbrooks@example.com"));
+    assert!(message.unread);
+    *answer.pointer_mut("/1/1/1/0/1").expect("subject") = json!("(no subject)");
+    assert_eq!(thread_detail(&answer, "thread-f:1").expect("thread").subject, "(no subject)");
+  }
+
+  #[test]
   fn thread_emails_read_addresses_body_and_files() {
     let messages = messages_from(&details_answer(), "thread-f:1").expect("parses");
     let [first, second] = messages.as_slice() else {
@@ -3441,7 +3457,7 @@ mod tests {
         email: "other@example.com".into()
       })
     );
-    let btai = config.btai("Agent/1", -18_000_000, "America/New_York");
+    let btai = config.btai("en", "Agent/1", -18_000_000, "America/New_York");
     assert_eq!(btai.pointer(BTAI_USER_AGENT), Some(&json!("Agent/1")));
     assert_eq!(btai.pointer(BTAI_ID_KEY), Some(&json!("0a1b2c3d4e")));
     assert_eq!(btai.pointer(BTAI_BUILD), Some(&json!("gmail.pinto-server_20261110.06_p0")));
@@ -3450,6 +3466,9 @@ mod tests {
     assert_eq!(btai.pointer(BTAI_GLOBALS), Some(&json!(1_021_169_763)));
     assert_eq!(btai.pointer(BTAI_NOW), Some(&Value::Null));
     assert_eq!(btai.pointer("/2/36"), Some(&json!("en")));
+    let portuguese = config.btai("pt-BR", "Agent/1", -10_800_000, "America/Sao_Paulo");
+    assert_eq!(portuguese.pointer("/2/36"), Some(&json!("pt-BR")));
+    assert_eq!(portuguese.pointer("/2/37"), Some(&json!("Agent/1")));
   }
 
   #[test]
@@ -3810,6 +3829,7 @@ mod tests {
       files: Vec::new(),
       now: 1_794_896_454_636,
     });
+    assert_eq!(message.get(SENT_SUBJECT), Some(&json!("")));
     let labels = message.get(SENT_LABELS).cloned().unwrap_or_default();
     assert!(
       labels
@@ -3819,6 +3839,7 @@ mod tests {
     assert!(new_thread_id().starts_with("thread-a:r"));
     // The thread is made with the same email as a draft: draft labels, no send kind, the rest as sent.
     let draft = draft_of(&message);
+    assert_eq!(draft.get(SENT_SUBJECT), Some(&json!("")));
     assert_eq!(
       draft.get(SENT_LABELS),
       Some(&json!(["^all", "^r", "^r_bt", "^io_im", "^io_imc3"]))

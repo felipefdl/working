@@ -124,7 +124,7 @@ impl Engine {
     let request = proto::ListMessagesRequest {
       request_header: Some(request_header()),
       parent_id: Some(message_parent(group, topic.to_owned())),
-      page_size: Some(i32::try_from(expected).context("This thread is too large to load.")?),
+      page_size: Some(i32::try_from(expected).context(tr!("engine.thread_too_large"))?),
     };
     let response: proto::ListMessagesResponse = self.http.api("list_messages", &request).await?;
     let users = self.users();
@@ -154,10 +154,7 @@ impl Engine {
     let Some((start, _)) = preview(&history.messages, topic) else {
       return Ok(());
     };
-    ensure!(
-      fill_gap(&mut history.messages, start, &full),
-      "The thread changed. Reopen it to load earlier replies."
-    );
+    ensure!(fill_gap(&mut history.messages, start, &full), tr!("engine.thread_changed"));
     self.emit_history(group, history, 0);
     self.save_history(group, history);
     drop(state);
@@ -173,7 +170,7 @@ fn check_thread(messages: &[Arc<Message>], group: &GroupId, topic: &str, expecte
       && messages.iter().enumerate().all(|(index, message)| {
         &message.group == group && message.topic_id == topic && message.reply == (index > 0) && ids.insert(&message.id)
       }),
-    "Google Chat did not return the complete thread."
+    tr!("engine.incomplete_thread")
   );
   Ok(())
 }

@@ -57,7 +57,7 @@ fn drawable() -> impl Iterator<Item = &'static emojis::Emoji> {
 
 impl EmojiPicker {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("conversation.search_emoji")));
     let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
       if matches!(event, InputEvent::Change) {
         let query = input.read(cx).value().trim().to_lowercase();
@@ -167,7 +167,7 @@ impl Render for EmojiPicker {
         .items_center()
         .justify_center()
         .text_color(rgb(MUTED))
-        .child("No emoji found")
+        .child(tr!("conversation.emoji_not_found"))
         .into_any_element()
     } else {
       div()

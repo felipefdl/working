@@ -56,10 +56,10 @@ enum Tab {
 impl Tab {
   const ALL: [Self; 2] = [Self::Meetings, Self::Calls];
 
-  const fn label(self) -> &'static str {
+  fn label(self) -> &'static str {
     match self {
-      Self::Meetings => "Meetings",
-      Self::Calls => "Calls",
+      Self::Meetings => tr!("calendar.meet.meetings"),
+      Self::Calls => tr!("calendar.meet.calls"),
     }
   }
 }
@@ -106,11 +106,13 @@ impl EventEmitter<MeetEvent> for MeetView {}
 
 impl MeetView {
   pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let code = cx.new(|cx| InputState::new(window, cx).placeholder("Enter a code or nickname"));
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search contacts"));
+    let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("calendar.meet.code")));
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("calendar.meet.search")));
     let day = today();
     let picker = cx.new(|cx| {
-      let mut state = DatePickerState::new(window, cx).date_format("%a, %b %-d");
+      let mut state = DatePickerState::new(window, cx)
+        .date_formatter(crate::dates::picker_day)
+        .first_day_of_week(crate::dates::first_weekday());
       state.set_date(day, window, cx);
       state
     });
@@ -345,7 +347,7 @@ impl MeetView {
       self.failure = None;
       self.code.update(cx, |state, cx| state.set_value("", window, cx));
     } else {
-      self.failure = Some("Enter a meeting code, a link, or a nickname.".into());
+      self.failure = Some(tr!("calendar.meet.invalid_code").into());
     }
     cx.notify();
   }
@@ -480,7 +482,10 @@ impl MeetView {
       let selected = tab == self.tab;
       tabs = tabs.child(
         div()
-          .id(tab.label())
+          .id(match tab {
+            Tab::Meetings => "Meetings",
+            Tab::Calls => "Calls",
+          })
           .px_3()
           .py_1()
           .rounded(RADIUS_SM)
@@ -518,12 +523,12 @@ impl MeetView {
       return Some(line(error.clone(), RED));
     }
     if let Some(call) = &store.meet.calling {
-      return Some(line(format!("Calling {}…", call.name), MUTED));
+      return Some(line(tr!("calendar.meet.calling", name = call.name), MUTED));
     }
     if store.meet.creating.is_some() {
-      return Some(line("Creating the meeting…".into(), MUTED));
+      return Some(line(tr!("calendar.meet.creating").into(), MUTED));
     }
-    (self.tab == Tab::Meetings && !store.meet.loaded).then(|| line("Loading…".into(), MUTED))
+    (self.tab == Tab::Meetings && !store.meet.loaded).then(|| line(tr!("common.loading").into(), MUTED))
   }
 
   fn toolbar(&self, cx: &Context<Self>) -> Div {
@@ -584,7 +589,7 @@ impl MeetView {
     pill("meet-calendars")
       .gap_1()
       .child(icon(Icon::Calendar, 15., if open { ACCENT } else { TEXT }))
-      .child("Calendars")
+      .child(tr!("calendar.meet.calendars"))
       .text_color(rgb(if open { ACCENT } else { TEXT }))
       .on_click(cx.listener(|this, _, _, cx| {
         this.calendars_open = !this.calendars_open;
@@ -595,10 +600,13 @@ impl MeetView {
   /// Join: it waits for something to join.
   fn join_button(&self, cx: &Context<Self>) -> Stateful<Div> {
     if self.code.read(cx).value().trim().is_empty() {
-      return idle_pill("meet-join").child("Join").text_color(rgb(MUTED)).opacity(0.6);
+      return idle_pill("meet-join")
+        .child(tr!("calendar.meet.join"))
+        .text_color(rgb(MUTED))
+        .opacity(0.6);
     }
     pill("meet-join")
-      .child("Join")
+      .child(tr!("calendar.meet.join"))
       .text_color(rgb(ACCENT))
       .on_click(cx.listener(|this, _, window, cx| this.join(window, cx)))
   }
@@ -628,7 +636,7 @@ pub(crate) fn solid_button(id: &'static str, glyph: Icon, label: &'static str, e
 /// The New button, in the toolbar and in the empty list: it opens the menu of ways to make a meeting. While one is
 /// being made it waits.
 pub(crate) fn new_button(id: &'static str, view: Entity<MeetView>, busy: bool) -> Stateful<Div> {
-  solid_button(id, Icon::Plus, "New", !busy).when(!busy, |button| {
+  solid_button(id, Icon::Plus, tr!("calendar.meet.new"), !busy).when(!busy, |button| {
     button.on_mouse_down(MouseButton::Left, move |event, window, cx| {
       cx.stop_propagation();
       show_new_menu(&view, event.position, window, cx);
@@ -644,11 +652,11 @@ fn show_new_menu(view: &Entity<MeetView>, at: Point<Pixels>, window: &mut Window
     MenuItem::new(label, move |_, cx| view.update(cx, run)).icon(glyph)
   };
   let mut items = vec![
-    item("Create a meeting for later", Icon::Link, MeetView::create_later),
-    item("Start an instant meeting", Icon::Plus, MeetView::create_instant),
+    item(tr!("calendar.meet.create_later"), Icon::Link, MeetView::create_later),
+    item(tr!("calendar.meet.create_instant"), Icon::Plus, MeetView::create_instant),
   ];
   if cx.global::<Settings>().calendar {
-    items.push(item("Schedule in Google Calendar", Icon::Calendar, MeetView::schedule));
+    items.push(item(tr!("calendar.meet.schedule"), Icon::Calendar, MeetView::schedule));
   }
   menu::show_sized(at, MENU_WIDTH, items, window, cx);
 }

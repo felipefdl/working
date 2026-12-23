@@ -12,6 +12,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use gchat_core::language;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -326,21 +327,34 @@ fn remove(data: &Path) -> std::io::Result<()> {
 /// of an entry this app wrote. The window class and the notifications' desktop entry are both `working`, which ties
 /// them to this file.
 fn entry_text(appimage: &Path) -> String {
-  format!(
+  // The launcher chooses its own locale, independently of Working's language setting.
+  let mut entry = format!(
     "[Desktop Entry]\n\
      Type=Application\n\
      Name=Working\n\
      GenericName=Chat\n\
-     Comment=Google Chat on your desktop\n\
+     Comment={}\n\
      Exec={}\n\
      Icon=working\n\
      Terminal=false\n\
      Categories=Network;InstantMessaging;Chat;\n\
      StartupWMClass=working\n\
-     StartupNotify=true\n\
-     {MARK}\n",
+     StartupNotify=true\n",
+    language::text_for("en", "shell.desktop.comment"),
     quote(&appimage.to_string_lossy()),
-  )
+  );
+  for &(tag, _) in language::choices() {
+    if tag != "en" {
+      entry.push_str("Comment[");
+      entry.push_str(&tag.replace('-', "_"));
+      entry.push_str("]=");
+      entry.push_str(language::text_for(tag, "shell.desktop.comment"));
+      entry.push('\n');
+    }
+  }
+  entry.push_str(MARK);
+  entry.push('\n');
+  entry
 }
 
 /// Quotes a path for an `Exec` key: in double quotes, with the characters the Desktop Entry Specification reserves
@@ -398,13 +412,13 @@ pub fn card(cx: &App) -> Option<AnyElement> {
             .text_size(FONT_MD)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
-            .child("Add Working to your apps menu?"),
+            .child(tr!("shell.desktop.offer")),
         )
         .child(
           div()
             .text_size(FONT_SM)
             .text_color(rgb(MUTED))
-            .child("Shows its icon and name in the dock and the app launcher."),
+            .child(tr!("shell.desktop.detail")),
         ),
     )
     .child(
@@ -412,13 +426,13 @@ pub fn card(cx: &App) -> Option<AnyElement> {
         .gap_2()
         .justify_end()
         .child(
-          button("desktop-entry-no", "No thanks")
+          button("desktop-entry-no", tr!("shell.desktop.decline"))
             .text_color(rgb(MUTED))
             .hover(|style| style.bg(rgb(ROW_HOVER)))
             .on_click(|_, _, cx| set(false, cx)),
         )
         .child(
-          button("desktop-entry-yes", "Add")
+          button("desktop-entry-yes", tr!("common.add"))
             .bg(rgb(ACCENT_BG))
             .text_color(rgb(ACCENT))
             .hover(|style| style.opacity(0.85))
@@ -470,6 +484,8 @@ mod tests {
     let text = entry_text(Path::new("/home/jpark/Applications/Working.AppImage"));
     assert!(text.contains("Exec=\"/home/jpark/Applications/Working.AppImage\"\n"));
     assert!(text.contains("StartupWMClass=working\n"));
+    let comment = |prefix| text.lines().find_map(|line| line.strip_prefix(prefix)).unwrap();
+    assert_ne!(comment("Comment="), comment("Comment[pt_BR]="));
     assert!(text.ends_with("X-Working-Self-Integrated=true\n"));
     assert_eq!(exec(&text).unwrap(), ["/home/jpark/Applications/Working.AppImage"]);
   }

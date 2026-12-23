@@ -828,6 +828,7 @@ fn placement_text(group: &Group) -> String {
   match &group.placement {
     Placement::ByKind => kind_section(group.kind).1.to_string(),
     Placement::Meeting => "Meetings".into(),
+    Placement::Custom { name, .. } if name.is_empty() => "Section".into(),
     Placement::Custom { name, .. } => name.clone(),
   }
 }
@@ -1531,6 +1532,34 @@ mod tests {
   use crate::model::{DndFor, Group, GroupId, GroupKind, Notify, Placement, SectionId, SidebarSection, User};
   use serde_json::json;
 
+  #[tokio::test]
+  async fn agent_refusals_stay_english_alongside_a_localized_ui() {
+    let refused = || anyhow::Error::new(super::Refused(crate::tr!("engine.remove_self").into()));
+    let session = crate::model::SignOutReason::Service("Google Chat");
+    let account_language = crate::language::tag();
+    crate::language::display_in("pt-BR", async {
+      let agent = crate::mcp::for_agent(async {
+        tokio::task::yield_now().await;
+        assert_eq!(crate::language::tag(), account_language);
+        assert_eq!(
+          super::unchanged(&refused()),
+          "Nothing was changed. Leave the conversation to remove yourself."
+        );
+        assert_eq!(super::unread(refused()), "Leave the conversation to remove yourself.");
+        let wrapped = anyhow::Error::new(session.clone()).context("get_group");
+        assert!(super::cause(&wrapped).contains("get_group: Google Chat asks you to sign in again."));
+      });
+      let ui = async {
+        assert_eq!(refused().to_string(), "Para deixar de ser membro, saia da conversa.");
+        tokio::task::yield_now().await;
+        assert_eq!(session.to_string(), "O Google Chat pede que você faça login novamente.");
+      };
+      tokio::join!(agent, ui);
+      assert_eq!(refused().to_string(), "Para deixar de ser membro, saia da conversa.");
+    })
+    .await;
+  }
+
   fn user(id: &str, name: &str, email: &str) -> User {
     User {
       id: id.into(),
@@ -1545,6 +1574,7 @@ mod tests {
       id: GroupId::Space("s".into()),
       kind,
       name: "Field team".into(),
+      name_source: crate::model::GroupName::Named,
       avatar_url: None,
       emoji: None,
       member_ids: Vec::new(),

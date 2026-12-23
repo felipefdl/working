@@ -146,9 +146,9 @@ pub fn run(
   kind: Kind,
 ) -> Result<String, String> {
   let Some(name) = tool.bin() else {
-    return Err("Rewrite is off.".into());
+    return Err(tr!("details.rewrite.off").into());
   };
-  let bin = resolve(name).ok_or_else(|| format!("{name} is not installed."))?;
+  let bin = resolve(name).ok_or_else(|| tr!("details.rewrite.not_installed", name = name))?;
   let tmp = unique_tmp()?;
   let system = if blank(draft) {
     answer_prompt(extra, kind)
@@ -169,7 +169,7 @@ pub fn run(
   let text = last.filter(|text| !text.trim().is_empty()).unwrap_or(stdout);
   let text = clean(&text);
   if text.is_empty() {
-    return Err(format!("{name} returned no text."));
+    return Err(tr!("details.rewrite.empty", name = name));
   }
   Ok(text)
 }
@@ -293,7 +293,7 @@ fn listed(tool: RewriteTool, args: &[&str]) -> Result<String, String> {
   let Some(name) = tool.bin() else {
     return Ok(String::new());
   };
-  let bin = resolve(name).ok_or_else(|| format!("{name} is not installed."))?;
+  let bin = resolve(name).ok_or_else(|| tr!("details.rewrite.not_installed", name = name))?;
   let mut cmd = command(&bin);
   cmd.args(args).env("PATH", enriched_path());
   let output = run_cmd(&mut cmd, None)?;
@@ -310,12 +310,13 @@ fn listed(tool: RewriteTool, args: &[&str]) -> Result<String, String> {
 /// The models in `codex debug models`: a JSON catalog whose entries have a `slug`, a `display_name`, the efforts in
 /// `supported_reasoning_levels`, and a `visibility` that is `list` for those Codex's own picker shows.
 fn codex_models(json: &str) -> Result<Vec<Model>, String> {
-  let catalog: serde_json::Value = serde_json::from_str(json).map_err(|_| "codex listed no models.".to_string())?;
+  let catalog: serde_json::Value =
+    serde_json::from_str(json).map_err(|_| tr!("details.rewrite.no_models").to_string())?;
   let entries = catalog
     .get("models")
     .unwrap_or(&catalog)
     .as_array()
-    .ok_or_else(|| "codex listed no models.".to_string())?;
+    .ok_or_else(|| tr!("details.rewrite.no_models").to_string())?;
   Ok(
     entries
       .iter()
@@ -441,18 +442,13 @@ mod ui {
       .hover(|s| s.bg(rgb(BORDER)))
       .when(always, |button| button.bg(rgb(ACCENT_BG)))
       .tooltip({
-        let lead = if answer {
-          "Write an answer from the conversation."
-        } else {
-          "Rewrite."
+        let tip = match (answer, always) {
+          (true, true) => tr!("details.rewrite.answer_always"),
+          (true, false) => tr!("details.rewrite.answer"),
+          (false, true) => tr!("details.rewrite.draft_always"),
+          (false, false) => tr!("details.rewrite.draft"),
         };
-        let tail = if always {
-          "Always rewrite is on: right-click to turn it off"
-        } else {
-          "Right-click to always rewrite before sending"
-        };
-        let tip = SharedString::from(format!("{lead} {tail}"));
-        move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+        move |window, cx| Tooltip::new(tip).build(window, cx)
       })
       .on_click(cx.listener(on_click))
       .on_mouse_down(MouseButton::Right, |_, _, cx| {
@@ -693,7 +689,7 @@ fn run_cmd(cmd: &mut Command, stdin: Option<&str>) -> Result<Output, String> {
     Ok(Err(error)) => Err(error.to_string()),
     Err(_) => {
       kill_tree(pid);
-      Err("timed out.".into())
+      Err(tr!("details.rewrite.timeout").into())
     },
   }
 }
@@ -887,7 +883,7 @@ fn fail(name: &str, output: &Output) -> String {
     .lines()
     .map(str::trim)
     .find(|line| !line.is_empty())
-    .unwrap_or("exited with an error");
+    .unwrap_or_else(|| tr!("details.rewrite.failed"));
   format!("{name}: {line}")
 }
 

@@ -51,8 +51,8 @@ impl Render for ShortcutView {
       return div().into_any_element();
     };
     let (title, empty) = match list.shortcut {
-      Shortcut::Mentions => ("Mentions", "No one has mentioned you yet."),
-      Shortcut::Starred => ("Starred", "Messages you star in Google Chat show here."),
+      Shortcut::Mentions => (tr!("common.mentions"), tr!("settings.mentions_empty")),
+      Shortcut::Starred => (tr!("common.starred"), tr!("settings.starred_empty")),
     };
     let header = h_flex()
       .h(px(56.))
@@ -69,7 +69,7 @@ impl Render for ShortcutView {
         .justify_center()
         .text_color(rgb(MUTED))
         .child(if list.hits.is_none() {
-          "Loading…"
+          tr!("common.loading")
         } else {
           empty
         })

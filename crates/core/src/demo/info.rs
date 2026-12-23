@@ -9,9 +9,6 @@ use super::Demo;
 use super::data::ME;
 use crate::model::{Event, GroupId, GroupInfo, GroupKind, Member, MemberRole, sort_members};
 
-/// What `Event::Info` says about a conversation the demo no longer has.
-const GONE: &str = "This conversation is no longer there.";
-
 /// One conversation's settings beyond its `Group`.
 pub struct Settings {
   /// Owners and managers of a space, by user id, the demo user included; everyone else is a member.
@@ -77,7 +74,7 @@ impl Demo {
 
   /// What the conversation is now: its members, the demo user included, and what the user may change.
   fn group_info(&mut self, id: &GroupId) -> Result<GroupInfo, String> {
-    let kind = self.groups.get(id).ok_or(GONE)?.kind;
+    let kind = self.groups.get(id).ok_or_else(|| tr!("engine.missing_conversation"))?.kind;
     let settings = self.settings.entry(id.clone()).or_insert_with(|| seed(id, kind));
     let role_of = |user: &str| match kind {
       GroupKind::Space => settings.roles.get(user).copied().unwrap_or(MemberRole::Member),
@@ -141,7 +138,7 @@ impl Demo {
     write: impl FnOnce(&mut Self, &GroupId, GroupKind, &GroupInfo) -> Result<(), String>,
   ) {
     let result = self.group_info(&group).and_then(|before| {
-      let kind = self.groups.get(&group).ok_or(GONE)?.kind;
+      let kind = self.groups.get(&group).ok_or_else(|| tr!("engine.missing_conversation"))?.kind;
       write(self, &group, kind, &before)
     });
     if let Err(text) = result {
@@ -153,10 +150,10 @@ impl Demo {
   pub(super) fn add_members(&mut self, group: GroupId, user_ids: Vec<String>) {
     self.write_info(group, |demo, id, kind, before| {
       if !before.can_add {
-        return Err("People can't be added to a direct message.".into());
+        return Err(tr!("engine.dm_add_disallowed").into());
       }
       if user_ids.is_empty() {
-        return Err("Pick at least one person.".into());
+        return Err(tr!("engine.pick_member").into());
       }
       let mut added: Vec<String> = user_ids
         .into_iter()
@@ -165,7 +162,7 @@ impl Demo {
       added.sort();
       added.dedup();
       if added.is_empty() {
-        return Err("Everyone you picked is already here.".into());
+        return Err(tr!("engine.already_members").into());
       }
       demo.members.entry(id.clone()).or_default().extend(added.iter().cloned());
       if kind == GroupKind::GroupDm {
@@ -178,14 +175,14 @@ impl Demo {
   pub(super) fn remove_member(&mut self, group: GroupId, user_id: &str) {
     self.write_info(group, |demo, id, kind, before| {
       if !before.can_manage {
-        return Err("Only the space's owners and managers can remove people.".into());
+        return Err(tr!("engine.remove_permission").into());
       }
       if user_id == ME {
-        return Err("Leave the conversation to remove yourself.".into());
+        return Err(tr!("engine.remove_self").into());
       }
-      let target = role(before, user_id).ok_or("They are no longer in this conversation.")?;
+      let target = role(before, user_id).ok_or_else(|| tr!("engine.missing_member"))?;
       if target == MemberRole::Owner && role(before, ME) != Some(MemberRole::Owner) {
-        return Err("Only an owner can remove an owner.".into());
+        return Err(tr!("engine.remove_owner").into());
       }
       if let Some(members) = demo.members.get_mut(id) {
         members.retain(|member| member != user_id);
@@ -198,18 +195,18 @@ impl Demo {
   pub(super) fn set_role(&mut self, group: GroupId, user_id: &str, new: MemberRole) {
     self.write_info(group, |demo, id, kind, before| {
       if kind != GroupKind::Space {
-        return Err("Only a space has roles.".into());
+        return Err(tr!("engine.role_kind").into());
       }
       if !before.can_manage {
-        return Err("Only the space's owners and managers can change roles.".into());
+        return Err(tr!("engine.role_permission").into());
       }
-      let target = role(before, user_id).ok_or("They are no longer in this conversation.")?;
+      let target = role(before, user_id).ok_or_else(|| tr!("engine.missing_member"))?;
       let owners = before.members.iter().filter(|member| member.role == MemberRole::Owner).count();
       if (target == MemberRole::Owner || new == MemberRole::Owner) && role(before, ME) != Some(MemberRole::Owner) {
-        return Err("Only an owner can make or remove owners.".into());
+        return Err(tr!("engine.owner_permission").into());
       }
       if target == MemberRole::Owner && new != MemberRole::Owner && owners == 1 {
-        return Err("A space needs at least one owner.".into());
+        return Err(tr!("engine.last_owner").into());
       }
       let roles = &mut demo.settings(id, kind).roles;
       if new == MemberRole::Member {
@@ -224,16 +221,16 @@ impl Demo {
   pub(super) fn rename(&mut self, group: GroupId, name: &str) {
     self.write_info(group, |demo, id, kind, before| {
       if matches!(kind, GroupKind::Dm | GroupKind::App) {
-        return Err("A direct message has no name to change.".into());
+        return Err(tr!("engine.dm_rename_disallowed").into());
       }
       if !before.can_edit {
-        return Err("Only the space's owners and managers can rename it.".into());
+        return Err(tr!("engine.rename_permission").into());
       }
       let name = name.trim();
       if name.is_empty() {
-        return Err("Type a name.".into());
+        return Err(tr!("engine.name_required").into());
       }
-      demo.update_group(id, |group| group.name = name.to_string());
+      demo.update_group(id, |group| group.rename(name));
       Ok(())
     });
   }
@@ -241,10 +238,10 @@ impl Demo {
   pub(super) fn set_details(&mut self, group: GroupId, description: String, guidelines: String) {
     self.write_info(group, |demo, id, kind, before| {
       if kind != GroupKind::Space {
-        return Err("Only a space has a description and guidelines.".into());
+        return Err(tr!("engine.details_kind").into());
       }
       if !before.can_edit {
-        return Err("Only the space's owners and managers can change its details.".into());
+        return Err(tr!("engine.details_permission").into());
       }
       let settings = demo.settings(id, kind);
       settings.description = description;
@@ -256,10 +253,10 @@ impl Demo {
   pub(super) fn set_history(&mut self, group: GroupId, on: bool) {
     self.write_info(group, |demo, id, kind, before| {
       if before.history.is_none() {
-        return Err("This conversation has no history setting.".into());
+        return Err(tr!("engine.history_kind").into());
       }
       if !before.can_set_history {
-        return Err("Only the space's owners and managers can turn history on or off.".into());
+        return Err(tr!("engine.history_permission").into());
       }
       demo.settings(id, kind).history = Some(on);
       Ok(())

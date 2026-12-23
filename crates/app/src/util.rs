@@ -2,16 +2,22 @@
 
 use gchat_core::Micros;
 use gpui_kit::{Hsla, hsla};
+use jiff::ZonedDateTime;
 use jiff::civil::{Date, Time};
-use jiff::{SignedDuration, ZonedDateTime};
+
+use crate::dates;
 
 pub fn local(t: Micros) -> ZonedDateTime {
   gchat_core::local_time(t).unwrap_or_else(ZonedDateTime::now)
 }
 
-/// The local date a day (24 hours) before `now`.
-fn day_before(now: &ZonedDateTime) -> Date {
-  (now - SignedDuration::from_hours(24)).date()
+/// Message headers and conversation rows share the same labels for the first hour.
+fn recent(seconds: i64) -> Option<String> {
+  match seconds {
+    ..60 => Some(tr!("dates.now").into()),
+    60..3600 => Some(tr!("dates.minutes", count = seconds / 60)),
+    _ => None,
+  }
 }
 
 /// `now`, `4 min`, `11:22 AM` (`11:22` on a 24-hour clock), `Yesterday`, `Nov 3`.
@@ -21,23 +27,19 @@ pub fn rel_time(t: Micros) -> String {
   }
   let now = ZonedDateTime::now();
   let then = local(t);
-  let secs = now.duration_since(&then).as_secs();
-  if secs < 60 {
-    return "now".into();
-  }
-  if secs < 3600 {
-    return format!("{} min", secs / 60);
+  if let Some(text) = recent(now.duration_since(&then).as_secs()) {
+    return text;
   }
   if then.date() == now.date() {
     return clock_text(&then, crate::clock::is_24_hour());
   }
-  if then.date() == day_before(&now) {
-    return "Yesterday".into();
+  if now.date().yesterday().ok() == Some(then.date()) {
+    return tr!("common.yesterday").into();
   }
   if then.year() == now.year() {
-    then.strftime("%b %-d").to_string()
+    dates::day(then.date())
   } else {
-    then.strftime("%b %-d, %Y").to_string()
+    dates::short_date(then.date())
   }
 }
 
@@ -45,28 +47,14 @@ pub fn rel_time(t: Micros) -> String {
 pub fn message_time(t: Micros) -> String {
   let now = ZonedDateTime::now();
   let then = local(t);
-  let secs = now.duration_since(&then).as_secs();
-  if secs < 60 {
-    "now".into()
-  } else if secs < 3600 {
-    format!("{} min", secs / 60)
-  } else {
-    clock_text(&then, crate::clock::is_24_hour())
-  }
+  recent(now.duration_since(&then).as_secs()).unwrap_or_else(|| clock_text(&then, crate::clock::is_24_hour()))
 }
 
-// Every time of day the app writes goes through these, on the OS's 12- or 24-hour clock (`crate::clock::is_24_hour`,
-// passed in as `h24`): a time alone is `7:24 AM`; an hour label and a range drop zero minutes (`11 AM`,
-// `11 AM – 12 PM`) and name the half of the day once when both ends share it (`10 – 11:30 AM`). On a 24-hour clock
-// every time keeps its minutes: `7:24`, `11:00`, `11:00 – 12:00`.
+// The desktop decides the hour cycle. ICU handles field order, day periods and shared range fields.
 
 /// `7:24 AM`, or `7:24` when `h24`: a time of day on its own, as lists and message headers write it.
 pub fn time_text(at: Time, h24: bool) -> String {
-  if h24 {
-    format!("{}:{:02}", at.hour(), at.minute())
-  } else {
-    format!("{}:{:02} {}", twelve_hour(at), at.minute(), half(at))
-  }
+  dates::time_text(at, h24)
 }
 
 /// `time_text` of a zoned time.
@@ -77,45 +65,12 @@ pub fn clock_text(at: &ZonedDateTime, h24: bool) -> String {
 /// `11 AM` (`11:00` when `h24`): the label of an hour line.
 pub fn hour_text(hour: i8, h24: bool) -> String {
   let at = Time::new(hour.rem_euclid(24), 0, 0, 0).unwrap_or(Time::midnight());
-  if h24 {
-    time_text(at, true)
-  } else {
-    format!("{} {}", bare(at), half(at))
-  }
+  dates::range_text(at, at, h24)
 }
 
 /// `11 AM – 12 PM`, `10 – 11:30 AM` (`11:00 – 12:00` when `h24`): a start and an end of one day.
 pub fn range_text(start: Time, end: Time, h24: bool) -> String {
-  if h24 {
-    return format!("{} – {}", time_text(start, true), time_text(end, true));
-  }
-  let (first, last) = (bare(start), format!("{} {}", bare(end), half(end)));
-  if half(start) == half(end) {
-    format!("{first} – {last}")
-  } else {
-    format!("{first} {} – {last}", half(start))
-  }
-}
-
-/// The hour on a 12-hour clock: 12 for noon and midnight.
-fn twelve_hour(at: Time) -> i8 {
-  match at.hour() % 12 {
-    0 => 12,
-    hour => hour,
-  }
-}
-
-fn half(at: Time) -> &'static str {
-  if at.hour() < 12 { "AM" } else { "PM" }
-}
-
-/// `11` on the hour, else `11:30`: a 12-hour time without its half of the day.
-fn bare(at: Time) -> String {
-  if at.minute() == 0 {
-    twelve_hour(at).to_string()
-  } else {
-    format!("{}:{:02}", twelve_hour(at), at.minute())
-  }
+  dates::range_text(start, end, h24)
 }
 
 /// The local day of `t` as a number (days since 0001-01-01), and the span of microseconds of that day, so the times
@@ -133,16 +88,18 @@ pub fn day_span(t: Micros) -> (i32, std::ops::Range<Micros>) {
 }
 
 pub fn date_label(t: Micros) -> String {
-  let now = ZonedDateTime::now();
-  let then = local(t);
-  if then.date() == now.date() {
-    "Today".into()
-  } else if then.date() == day_before(&now) {
-    "Yesterday".into()
-  } else if then.year() == now.year() {
-    then.strftime("%A, %b %-d").to_string()
+  day_label(local(t).date(), ZonedDateTime::now().date())
+}
+
+fn day_label(then: Date, today: Date) -> String {
+  if then == today {
+    tr!("common.today").into()
+  } else if today.yesterday().ok() == Some(then) {
+    tr!("common.yesterday").into()
+  } else if then.year() == today.year() {
+    dates::full_weekday_day(then)
   } else {
-    then.strftime("%A, %b %-d, %Y").to_string()
+    dates::full_weekday_date(then)
   }
 }
 
@@ -236,7 +193,21 @@ mod tests {
 
 #[cfg(test)]
 mod day_tests {
-  use super::day_span;
+  use jiff::civil::date;
+
+  use super::{day_label, day_span, recent};
+
+  #[test]
+  fn relative_labels_change_on_the_minute_and_at_the_civil_day_boundary() {
+    assert_eq!(recent(59).as_deref(), Some("now"));
+    assert_eq!(recent(60).as_deref(), Some("1 min"));
+    assert_eq!(recent(3599).as_deref(), Some("59 min"));
+    assert_eq!(recent(3600), None);
+    let today = date(2027, 1, 1);
+    assert_eq!(day_label(today, today), "Today");
+    assert_eq!(day_label(date(2026, 12, 31), today), "Yesterday");
+    assert_eq!(day_label(date(2026, 12, 30), today), "Wednesday, Dec 30, 2026");
+  }
 
   #[test]
   fn day_span_holds_its_time_and_the_rest_of_its_day() {

@@ -80,8 +80,16 @@ impl LinkPrompt {
     cx: &mut Context<ConversationView>,
   ) -> Self {
     let filled = !label.is_empty();
-    let text = cx.new(|cx| InputState::new(window, cx).placeholder("Text").default_value(label));
-    let url = cx.new(|cx| InputState::new(window, cx).placeholder("Link").default_value(url));
+    let text = cx.new(|cx| {
+      InputState::new(window, cx)
+        .placeholder(tr!("conversation.link_text"))
+        .default_value(label)
+    });
+    let url = cx.new(|cx| {
+      InputState::new(window, cx)
+        .placeholder(tr!("conversation.link"))
+        .default_value(url)
+    });
     let on_event =
       |this: &mut ConversationView, event: &InputEvent, window: &mut Window, cx: &mut Context<ConversationView>| {
         match event {
@@ -155,8 +163,8 @@ impl LinkPrompt {
           .pt_4()
           .pb_3()
           .gap_3()
-          .child(labeled("Text", input(&self.text)))
-          .child(labeled("Link", input(&self.url))),
+          .child(labeled(tr!("conversation.link_text"), input(&self.text)))
+          .child(labeled(tr!("conversation.link"), input(&self.url))),
       )
       .child(
         h_flex()
@@ -168,11 +176,11 @@ impl LinkPrompt {
           .border_t_1()
           .border_color(rgb(BORDER))
           .child(
-            plain_button(("link-prompt-cancel", id), "Cancel")
+            plain_button(("link-prompt-cancel", id), tr!("common.cancel"))
               .on_click(cx.listener(|this, _, window, cx| this.close_link(true, window, cx))),
           )
           .child(
-            primary_button(("link-prompt-insert", id), "Insert", enabled).when(enabled, |button| {
+            primary_button(("link-prompt-insert", id), tr!("conversation.insert"), enabled).when(enabled, |button| {
               button.on_click(cx.listener(|this, _, window, cx| this.insert_link(window, cx)))
             }),
           ),

@@ -165,6 +165,10 @@ pub struct Room {
   token: Mutex<String>,
 }
 
+fn meeting_page(code: &str, locale: &str) -> String {
+  format!("{ORIGIN}/{code}?hl={locale}")
+}
+
 impl Room {
   /// Opens the meeting `code` (`abc-defg-hij`) with the saved session: loads its page, which holds the meeting's
   /// name and the first token.
@@ -172,18 +176,18 @@ impl Room {
     let cookies = read_cookies(&crate::config_dir().join("cookies.json"))?;
     let apisids = apisids(&cookies);
     if apisids.is_empty() {
-      bail!("the Google session has no SAPISID cookie");
+      bail!(tr!("google.session_missing"));
     }
     let http = browser::client()
       .cookie_provider(Arc::new(jar(&cookies)))
       .connect_timeout(Duration::from_secs(15))
       .timeout(Duration::from_secs(45))
       .build()?;
-    let page = format!("{ORIGIN}/{code}?hl=en");
+    let page = meeting_page(code, crate::language::tag());
     let Landing::Page { text, .. } = open_page(&http, &page, "meet.google.com").await? else {
-      bail!("Meet did not open");
+      bail!(tr!("google.meet_open"));
     };
-    let start = bootstrap(&text).context("the meeting's page has no meeting in it")?;
+    let start = bootstrap(&text).context(tr!("google.meet_missing"))?;
     Ok(Self {
       session: Arc::new(Session { http, apisids, debug_id: start.debug_id }),
       space: start.space,
@@ -538,6 +542,18 @@ mod tests {
     MediaSession, NOTES, TEMPLATE, TEMPLATE_ICE, TEMPLATE_SHARE, TEMPLATE_SHARE_ICE, TRANSCRIPT, bootstrap,
     ice_credentials, record_start, record_stop, replace,
   };
+
+  #[test]
+  fn meeting_page_keeps_the_code_and_the_full_language_tag() {
+    assert_eq!(
+      super::meeting_page("abc-defg-hij", "pt-BR"),
+      "https://meet.google.com/abc-defg-hij?hl=pt-BR"
+    );
+    assert_eq!(
+      super::meeting_page("abc-defg-hij", "en"),
+      "https://meet.google.com/abc-defg-hij?hl=en"
+    );
+  }
 
   #[test]
   fn the_requests_of_notes_and_the_transcript_are_the_pages() {

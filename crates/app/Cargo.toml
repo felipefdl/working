@@ -11,7 +11,12 @@ publish.workspace = true
 [dependencies]
 gchat-core.workspace = true
 gpui-kit.workspace = true
+icu_calendar.workspace = true
+icu_datetime.workspace = true
+icu_locale.workspace = true
+icu_time.workspace = true
 jiff.workspace = true
+jiff-icu.workspace = true
 image.workspace = true
 gpui-webview.workspace = true
 wry.workspace = true
@@ -28,6 +33,7 @@ rodio.workspace = true
 symphonia.workspace = true
 symphonia-adapter-libopus.workspace = true
 wsola.workspace = true
+writeable.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gchat-meet.workspace = true
