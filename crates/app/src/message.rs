@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::emoji_font;
 use crate::emoji_picker;
 use crate::forward;
-use crate::images::Images;
+use crate::images::{self, Images};
 use crate::menu::{self, MenuItem};
 use crate::receipt_logic;
 use crate::settings::{MessageStyle, Settings};
@@ -2070,7 +2070,7 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
   if att.kind == AttachmentKind::LinkPreview {
     return link_card(msg, i, att, id, bubble, ctx, cx);
   }
-  if let (AttachmentKind::Image, Some(thumb)) = (att.kind, att.thumb_url.as_deref()) {
+  if att.kind == AttachmentKind::Image && att.thumb_url.is_some() {
     let (w, h) = fit(att.width, att.height, THUMB_MAX, 320.);
     let (open, menu_msg, menu_core) = (msg.clone(), msg.clone(), ctx.core.clone());
     let mut frame = div()
@@ -2087,8 +2087,8 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
           viewer::image_menu(&menu_core, att, event.position, window, cx);
         }
       });
-    if let Some(image) = ctx.images.thumb(thumb, w.max(h), ctx.scale, cx) {
-      frame = frame.child(img(image).size_full().rounded(RADIUS_LG).object_fit(ObjectFit::Cover));
+    if let Some(image) = ctx.images.attachment(att, w.max(h), ctx.scale, cx) {
+      frame = frame.child(images::media(image).size_full().rounded(RADIUS_LG).object_fit(ObjectFit::Cover));
     }
     return frame.into_any_element();
   }
@@ -2109,7 +2109,8 @@ fn attachment_view(msg: &Arc<Message>, i: usize, id: ElementId, bubble: Tone, ct
 }
 
 /// A link's preview, drawn as a second bubble of its message so it reads as part of it: the page's image at its
-/// own proportions, then its title and domain. The whole card opens the link; hovering shows the full address.
+/// own proportions, then its title and domain. The whole card opens the link, except a playing picture, which opens
+/// in the viewer; hovering shows the full address.
 fn link_card(
   msg: &Arc<Message>,
   i: usize,
@@ -2124,9 +2125,15 @@ fn link_card(
   let (image_w, image_h) = fit(att.width, att.height, 400., 300.);
   let card_w = image_w.max(280.);
   let (open, address) = (msg.clone(), msg.clone());
-  let image = att.thumb_url.as_deref().map(|thumb| {
+  let picture = att
+    .thumb_url
+    .as_deref()
+    .and_then(|thumb| ctx.images.thumb(thumb, image_w.max(image_h), ctx.scale, cx));
+  let plays = picture.as_ref().is_some_and(|image| image.frame_count() > 1);
+  let image = att.thumb_url.is_some().then(|| {
     let (menu_msg, menu_core) = (msg.clone(), ctx.core.clone());
     let mut frame = h_flex()
+      .id("picture")
       .w_full()
       .h(px(image_h))
       .justify_center()
@@ -2137,10 +2144,14 @@ fn link_card(
           viewer::image_menu(&menu_core, att, event.position, window, cx);
         }
       });
-    if let Some(image) = ctx.images.thumb(thumb, image_w.max(image_h), ctx.scale, cx) {
+    if plays {
+      let open = msg.clone();
+      frame = frame.on_click(move |_, window, cx| open_attachment(&open, i, window, cx));
+    }
+    if let Some(image) = picture {
       // An explicit size: with `size_full` the image's own aspect ratio sets its height.
       frame = frame.child(
-        img(image)
+        images::media(image)
           .w(px(image_w))
           .h(px(image_h))
           .flex_shrink_0()
@@ -2151,7 +2162,40 @@ fn link_card(
   });
   let domain = link_domain(&att.url);
   let title = (!att.name.is_empty() && att.name != domain).then(|| att.name.clone());
-  v_flex()
+  let open_link = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+    if let Some(att) = open.attachments.get(i) {
+      cx.open_url(&att.url);
+    }
+  };
+  let source = v_flex()
+    .id("source")
+    .px_3p5()
+    .py_2p5()
+    .gap_1()
+    .children(title.map(|title| {
+      div()
+        .text_size(FONT_LG)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
+        .line_clamp(2)
+        .group_hover(GROUP, |title| title.text_color(rgb(ACCENT)))
+        .child(title)
+    }))
+    .child(
+      h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(icon(Icon::ExternalLink, 12., MUTED))
+        .child(
+          div()
+            .min_w_0()
+            .text_size(FONT_SM)
+            .text_color(rgb(MUTED))
+            .truncate()
+            .child(domain),
+        ),
+    );
+  let card = v_flex()
     .id(id)
     .group(GROUP)
     .w(px(card_w))
@@ -2162,43 +2206,14 @@ fn link_card(
     .tooltip(move |window, cx| {
       let url = address.attachments.get(i).map_or_default(|att| att.url.clone());
       Tooltip::new(url).build(window, cx)
-    })
-    .on_click(move |_, _, cx| {
-      if let Some(att) = open.attachments.get(i) {
-        cx.open_url(&att.url);
-      }
-    })
-    .children(image)
-    .child(
-      v_flex()
-        .px_3p5()
-        .py_2p5()
-        .gap_1()
-        .children(title.map(|title| {
-          div()
-            .text_size(FONT_LG)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(TEXT))
-            .line_clamp(2)
-            .group_hover(GROUP, |title| title.text_color(rgb(ACCENT)))
-            .child(title)
-        }))
-        .child(
-          h_flex()
-            .gap_1p5()
-            .items_center()
-            .child(icon(Icon::ExternalLink, 12., MUTED))
-            .child(
-              div()
-                .min_w_0()
-                .text_size(FONT_SM)
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(domain),
-            ),
-        ),
-    )
-    .into_any_element()
+    });
+  // Beside a playing picture only the text opens the link, so a click on the picture never reaches the browser.
+  let (card, source) = if plays {
+    (card, source.on_click(open_link))
+  } else {
+    (card.on_click(open_link), source)
+  };
+  card.children(image).child(source).into_any_element()
 }
 
 /// The host a link points at, without `www.`, as the card's second line.

@@ -30,6 +30,7 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std", "obj
 emojis = "0.9.1"
 flate2 = "1"
 flume = "0.12"
+gif = "0.14"
 # Keep both crates on the same revision until crates.io ships DatePickerState::date_formatter.
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "8af5d4314575c627dc26c1d984dd62f81b71db35", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 gpui-webview = { git = "https://github.com/longbridge/gpui-kit", rev = "8af5d4314575c627dc26c1d984dd62f81b71db35", default-features = false, features = ["gpui-fast"] }

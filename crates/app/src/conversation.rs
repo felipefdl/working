@@ -1932,7 +1932,7 @@ impl ConversationView {
     let read = path.clone();
     let decoding = cx
       .background_executor()
-      .spawn(async move { std::fs::read(&read).ok().and_then(|bytes| images::decode(&bytes, CHIP_THUMB)) });
+      .spawn(async move { std::fs::read(&read).ok().and_then(|bytes| images::still(&bytes, CHIP_THUMB)) });
     cx.spawn(async move |this, cx| {
       let Some(thumb) = decoding.await else {
         return;

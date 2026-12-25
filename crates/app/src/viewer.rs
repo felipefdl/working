@@ -487,7 +487,8 @@ fn serve(
 // State.
 
 struct ImageView {
-  thumb_url: Option<String>,
+  /// The window's pixels per point when the image opened, which its stand-in stays decoded for.
+  scale_factor: f32,
   full: Option<Arc<RenderImage>>,
   loading: bool,
   /// Natural size in logical pixels; filled from the attachment, else from the first decoded image.
@@ -539,6 +540,31 @@ pub struct Viewer {
 
 fn fit_scale(natural: (f32, f32), viewport: (f32, f32)) -> f32 {
   (viewport.0 / natural.0).min(viewport.1 / natural.1).min(1.0)
+}
+
+/// The picture the conversation draws for the attachment, shown until the original is there.
+fn stand_in(images: &Images, att: &Attachment, scale_factor: f32, cx: &App) -> Option<Arc<RenderImage>> {
+  images.attachment(att, crate::message::THUMB_MAX, scale_factor, cx)
+}
+
+/// Whether the stand-in is already the whole animation at its own size, so the original has nothing to add.
+fn plays_in_full(image: &RenderImage, att: &Attachment) -> bool {
+  let (Some(width), Some(height)) = (att.width, att.height) else {
+    return false;
+  };
+  let size = image.size(0);
+  image.frame_count() > 1
+    && i64::from(size.width.0) >= i64::from(width)
+    && i64::from(size.height.0) >= i64::from(height)
+}
+
+/// The image to show: the original, unless it is a still (the poster, when the original did not load) and the
+/// stand-in plays.
+fn best_image(full: Option<Arc<RenderImage>>, stand_in: Option<Arc<RenderImage>>) -> Option<Arc<RenderImage>> {
+  match (full, stand_in) {
+    (Some(full), Some(stand_in)) if full.frame_count() == 1 && stand_in.frame_count() > 1 => Some(stand_in),
+    (full, stand_in) => full.or(stand_in),
+  }
 }
 
 impl Viewer {
@@ -621,10 +647,11 @@ impl Viewer {
       (Some(w), Some(h)) => Some((w as f32 / scale_factor, h as f32 / scale_factor)),
       _ => None,
     };
+    let complete = stand_in(&self.images, &att, scale_factor, cx).is_some_and(|image| plays_in_full(&image, &att));
     let view = ImageView {
-      thumb_url: att.thumb_url.clone(),
+      scale_factor,
       full: None,
-      loading: true,
+      loading: !complete,
       natural,
       scale: None,
       pan: (0., 0.),
@@ -636,6 +663,9 @@ impl Viewer {
       body: Body::Image(view),
       temp: None,
     });
+    if complete {
+      return;
+    }
     let core = self.core.clone();
     cx.spawn_in(window, async move |this, cx| {
       let mut original = None;
@@ -1088,11 +1118,7 @@ impl Viewer {
     let Some(Open { att, body: Body::Image(view), .. }) = &mut self.state else {
       return (None, div().into_any_element());
     };
-    let thumb = view
-      .thumb_url
-      .as_deref()
-      .and_then(|url| self.images.thumb(url, crate::message::THUMB_MAX, scale_factor, cx));
-    let image = view.full.clone().or(thumb);
+    let image = best_image(view.full.clone(), stand_in(&self.images, att, view.scale_factor, cx));
     if view.natural.is_none()
       && let Some(image) = &image
     {
@@ -1149,7 +1175,7 @@ impl Viewer {
         cx.stop_propagation();
         image_menu(&core, &att, event.position, window, cx);
       })
-      .child(img(image).size_full().object_fit(ObjectFit::Fill));
+      .child(images::media(image).size_full().object_fit(ObjectFit::Fill));
 
     let mut frame = div().size_full().relative().child(picture);
     if loading {
@@ -1341,8 +1367,12 @@ impl Render for Viewer {
 
 #[cfg(test)]
 mod tests {
-  use super::{Class, classify, content_type, extension, human_size, parse_range, poster_url};
+  use super::{
+    Class, best_image, classify, content_type, extension, human_size, parse_range, plays_in_full, poster_url,
+  };
   use gchat_core::{Attachment, AttachmentKind};
+  use gpui_kit::RenderImage;
+  use std::sync::Arc;
 
   fn att(kind: AttachmentKind, name: &str, mime: &str) -> Attachment {
     Attachment {
@@ -1412,6 +1442,35 @@ mod tests {
     assert_eq!(parse_range("bytes=50-10", 100), None);
     assert_eq!(parse_range("bytes=100-200", 100), None);
     assert_eq!(parse_range("items=0-1", 100), None);
+  }
+
+  fn picture(width: u32, height: u32, frames: usize) -> Arc<RenderImage> {
+    let frame = image::Frame::new(image::RgbaImage::new(width, height));
+    Arc::new(RenderImage::new(vec![frame; frames]))
+  }
+
+  #[test]
+  fn a_still_original_never_replaces_a_playing_stand_in() {
+    let (still, playing) = (picture(8, 8, 1), picture(4, 4, 2));
+    let shown = |full: &Arc<RenderImage>, stand_in: &Arc<RenderImage>| {
+      best_image(Some(full.clone()), Some(stand_in.clone())).expect("an image")
+    };
+    assert!(Arc::ptr_eq(&shown(&still, &playing), &playing));
+    assert!(Arc::ptr_eq(&shown(&playing, &still), &playing));
+    let larger = picture(8, 8, 2);
+    assert!(Arc::ptr_eq(&shown(&larger, &playing), &larger));
+    let other = picture(4, 4, 1);
+    assert!(Arc::ptr_eq(&shown(&still, &other), &still));
+  }
+
+  #[test]
+  fn only_a_full_size_animation_stands_for_the_original() {
+    let mut gif = att(AttachmentKind::Image, "a.gif", "image/gif");
+    assert!(!plays_in_full(&picture(8, 6, 2), &gif), "the original's size is unknown");
+    (gif.width, gif.height) = (Some(8), Some(6));
+    assert!(plays_in_full(&picture(8, 6, 2), &gif));
+    assert!(!plays_in_full(&picture(4, 3, 2), &gif), "downscaled");
+    assert!(!plays_in_full(&picture(8, 6, 1), &gif), "a still");
   }
 
   #[test]

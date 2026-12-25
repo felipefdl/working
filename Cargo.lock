@@ -11322,6 +11322,7 @@ dependencies = [
  "flume",
  "gchat-core",
  "gchat-meet",
+ "gif",
  "gpui-kit",
  "gpui-webview",
  "icu_calendar",
