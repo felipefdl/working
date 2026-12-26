@@ -20,8 +20,8 @@ use crate::forward;
 use crate::images::{self, Images};
 use crate::menu::{self, MenuItem};
 use crate::receipt_logic;
+use crate::selectable;
 use crate::settings::{MessageStyle, Settings};
-use crate::text_panel;
 use crate::theme::{
   self, ACCENT, ACCENT_BG, BG, BORDER, BUBBLE, BUBBLE_OWN, CODE_BG, FIELD, FONT_DISPLAY, FONT_LG, FONT_MD, FONT_SM,
   FONT_XS, MARK, MUTED, PANEL, PLACEHOLDER, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, RED, ROW_HOVER, TEXT,
@@ -52,6 +52,9 @@ const PART_QUICK: usize = 16;
 const PART_ATTACHMENT: usize = 1 << 10;
 const PART_REACTION: usize = 2 << 10;
 const PART_TEXT: usize = 3 << 10;
+const PART_SELECT: usize = 4 << 10;
+const PART_CODE: usize = 5 << 10;
+const PART_QUOTE_TEXT: usize = 13;
 
 /// One avatar of whoever has read up to a message: the picture, and the ring in the page's color around it that keeps
 /// it apart from the avatar under it.
@@ -623,8 +626,6 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let has_text = !msg.text.trim().is_empty();
   let has_bubble = has_text || msg.quote.is_some();
   if has_bubble {
-    // A click on the bubble, the quote in it included, opens its text in the panel where it can be selected. A link or
-    // a mention in the text stops the click (`Segment::draw`).
     let mut bubble = v_flex()
       .id((row.id.clone(), PART_BUBBLE))
       .max_w(px(600.))
@@ -643,10 +644,6 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           spread_radius: px(2.),
           inset: false,
         }])
-      })
-      .when(has_text, |bubble| {
-        let msg = msg.clone();
-        bubble.on_click(move |event, window, cx| text_panel::show(event.position(), &msg.text, window, cx))
       });
     if let (Some(quote), Some(clipped)) = (&msg.quote, &prepared.quote) {
       bubble = bubble.child(to_origin(
@@ -660,7 +657,7 @@ pub fn render_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
           .text_color(rgb(MUTED))
           .children(quote.forwarded_from.as_deref().map(forwarded_from))
           .child(div().font_weight(FontWeight::SEMIBOLD).child(quote.sender_name.clone()))
-          .child(div().child(clipped.clone())),
+          .child(div().child(selectable::plain((row.id.clone(), PART_QUOTE_TEXT), clipped.clone()))),
         msg,
         ctx,
       ));
@@ -986,15 +983,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
   let mut text_at = None;
   let has_text = !msg.text.trim().is_empty();
   if has_text || msg.quote.is_some() {
-    // A click on the text, its quote included, opens it in the panel where it can be selected, as on a bubble.
-    let mut text = v_flex()
-      .id((row.id.clone(), PART_BUBBLE))
-      .min_w_0()
-      .text_color(rgb(TEXT))
-      .when(has_text, |text| {
-        let msg = msg.clone();
-        text.on_click(move |event, window, cx| text_panel::show(event.position(), &msg.text, window, cx))
-      });
+    let mut text = v_flex().id((row.id.clone(), PART_BUBBLE)).min_w_0().text_color(rgb(TEXT));
     if let Some(quote) = &prepared.irc_quote {
       let forwarded = msg.quote.as_ref().and_then(|quote| quote.forwarded_from.as_deref());
       text = text
@@ -1005,7 +994,7 @@ fn irc_row(row: &Row, ctx: &MsgCtx, cx: &App) -> AnyElement {
             .max_w_full()
             .truncate()
             .text_color(rgb(MUTED))
-            .child(quote.clone()),
+            .child(selectable::plain((row.id.clone(), PART_QUOTE_TEXT), quote.clone())),
           msg,
           ctx,
         ));
@@ -1582,7 +1571,7 @@ fn blocks(text: &str, spans: &[Span]) -> Vec<Block> {
 /// The message's text, block under block.
 fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
   let mut column = v_flex().gap_1().items_start().min_w_0();
-  for block in &prepared.blocks {
+  for (ix, block) in prepared.blocks.iter().enumerate() {
     column = match block {
       Block::Text(segment) => column.child(segment.draw(row, ctx)),
       // The bullet hangs in the row's padding rather than sitting beside the text in a flex row: a flex row measures
@@ -1602,7 +1591,7 @@ fn rich_text(row: &Row, prepared: &Prepared, ctx: &MsgCtx) -> AnyElement {
           .bg(rgb(CODE_BG))
           .font_family(prepared.mono.clone())
           .text_size(FONT_SM)
-          .child(code.clone()),
+          .child(selectable::plain((row.id.clone(), PART_CODE + ix), code.clone())),
       ),
     };
   }
@@ -1627,6 +1616,8 @@ struct Segment {
   shown: SharedString,
   /// Mention padding to account for when mapping the find bar's hits onto `shown`.
   marks: Vec<Mark>,
+  /// Byte offsets of the U+202F pads inserted into `shown`, so copy can drop only those.
+  pads: Vec<usize>,
   /// The highlights and fonts of `shown` with no find hits on it.
   highlights: Vec<(Range<usize>, HighlightStyle)>,
   fonts: Vec<(Range<usize>, SharedString)>,
@@ -1728,8 +1719,10 @@ impl Segment {
 
     let marks = mention_marks(slice, &clipped);
     let mut shown = pad_at(slice, &marks);
+    let mut pads = pad_offsets(&marks);
     let custom = place_emoji(&mut shown, &marks, &clipped);
     let slots = custom.as_deref().unwrap_or_default();
+    shift_pads(&mut pads, slots);
     remap_runs(&mut styles, &marks, slots);
     remap_runs(&mut fonts, &marks, slots);
     let (highlights, fonts) = emoji_font::runs(&shown, styles, fonts);
@@ -1741,6 +1734,7 @@ impl Segment {
       range: seg,
       shown: shown.into(),
       marks,
+      pads,
       highlights,
       fonts,
       links,
@@ -1780,15 +1774,36 @@ impl Segment {
     } else {
       styled.with_highlights(self.with_find(found))
     };
-    if self.links.is_empty() && self.custom.is_none() {
-      return styled.into_any_element();
-    }
     let layout = styled.layout().clone();
+    let child = if self.links.is_empty() && self.custom.is_none() {
+      styled.into_any_element()
+    } else {
+      self.interactive(row, ctx, styled, layout.clone())
+    };
+    selectable::wrap(
+      (row.id.clone(), PART_SELECT + self.n),
+      self.shown.clone(),
+      layout,
+      self.emoji_copy(),
+      self.pads.clone(),
+      child,
+    )
+  }
+
+  fn emoji_copy(&self) -> Vec<(Range<usize>, SharedString)> {
+    self
+      .custom
+      .as_deref()
+      .unwrap_or_default()
+      .iter()
+      .map(|emoji| (emoji.slot.clone(), emoji.shortcode.clone()))
+      .collect()
+  }
+
+  fn interactive(&self, row: &Row, ctx: &MsgCtx, styled: StyledText, layout: TextLayout) -> AnyElement {
     let mut text = InteractiveText::new((row.id.clone(), PART_TEXT + self.n), styled);
     if !self.links.is_empty() {
       let (open_person, targets) = (ctx.open_person.clone(), self.targets.clone());
-      // Runs before the bubble's click, its listener being added after the bubble's: stopping here keeps a click on a
-      // link or a mention from also opening the text panel.
       text = text.on_click(self.links.clone(), move |ix, window, cx| {
         cx.stop_propagation();
         match targets.get(ix) {
@@ -1824,7 +1839,7 @@ impl Segment {
 }
 
 /// Keep one shaped paragraph for wrapping, link hit testing and Find. Each picture occupies one em in that
-/// paragraph, even before it loads. The message itself keeps the shortcode for the composer and copy panel.
+/// paragraph, even before it loads. The message itself keeps the shortcode for the composer and for copy.
 const EMOJI_SPACE: &str = "\u{2003}";
 
 struct InlineEmoji {
@@ -2010,6 +2025,45 @@ fn pad_at(text: &str, marks: &[Mark]) -> String {
   }
   out.push_str(text.get(last..).unwrap_or_default());
   out
+}
+
+/// Byte offsets of the U+202F pads `pad_at` inserts, in the padded text before custom emoji are placed.
+fn pad_offsets(marks: &[Mark]) -> Vec<usize> {
+  let mut offsets = Vec::with_capacity(marks.len());
+  let mut at = 0;
+  let mut last = 0;
+  for mark in marks {
+    at += mark.offset.saturating_sub(last);
+    match (mark.closes, mark.gap) {
+      (false, true) => {
+        at += 1;
+        offsets.push(at);
+        at += MENTION_PAD.len();
+      },
+      (true, true) => {
+        offsets.push(at);
+        at += MENTION_PAD.len() + 1;
+      },
+      (_, false) => {
+        offsets.push(at);
+        at += MENTION_PAD.len();
+      },
+    }
+    last = mark.offset;
+  }
+  offsets
+}
+
+/// Move pad offsets onto the shown text after custom emoji replace their shortcodes with one em space.
+fn shift_pads(pads: &mut [usize], custom: &[InlineEmoji]) {
+  for pad in pads {
+    let at = *pad;
+    for emoji in custom {
+      if at >= emoji.source.end {
+        *pad = pad.saturating_add(emoji.slot.len()).saturating_sub(emoji.source.len());
+      }
+    }
+  }
 }
 
 /// A range start in the padded text: after a closing end's pad and space, and after an opening end's space but
@@ -2721,7 +2775,9 @@ fn react(core: &Core, msg: &Message, reaction: Reaction, add: bool) {
 
 #[cfg(test)]
 mod tests {
-  use super::{MENTION_PAD, find_ranges, irc_clock, link_domain, mention_marks, pad_at, shift_end, shift_start};
+  use super::{
+    MENTION_PAD, find_ranges, irc_clock, link_domain, mention_marks, pad_at, pad_offsets, shift_end, shift_start,
+  };
   use gchat_core::SpanKind;
   use gchat_core::local_instant;
   use jiff::civil::date;
@@ -2879,6 +2935,23 @@ mod tests {
     // A name that ends in punctuation still gets the space.
     let (shown, _) = padded("@A.@B", &[0..3, 3..5]);
     assert_eq!(shown, format!("{p}@A.{p} {p}@B{p}"));
+  }
+
+  #[test]
+  fn mention_pad_offsets_land_on_the_inserted_pads() {
+    let text = "up@Freddy. ok@Ana's";
+    let mentions = [2..9, 13..17];
+    let kind = SpanKind::MentionAll;
+    let clipped: Vec<_> = mentions.iter().map(|range| (range.clone(), &kind)).collect();
+    let marks = mention_marks(text, &clipped);
+    let shown = pad_at(text, &marks);
+    let pads = pad_offsets(&marks);
+    assert_eq!(pads.len(), 4);
+    for at in pads {
+      assert_eq!(shown.get(at..at + MENTION_PAD.len()), Some(MENTION_PAD));
+    }
+    let kept = format!("keep{MENTION_PAD}this");
+    assert_eq!(pad_offsets(&mention_marks(&kept, &[])), [] as [usize; 0]);
   }
 
   #[test]

@@ -46,7 +46,6 @@ use crate::status;
 use crate::status_menu::{self, ComposerHandle, OpenNotificationSettings, StatusComposer};
 use crate::store::{Store, View};
 use crate::switcher::{Switcher, SwitcherEvent};
-use crate::text_panel::{TextPanel, TextPanelHandle};
 use crate::theme::{
   self, ACCENT, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, MUTED, PANEL, RADIUS_LG, RADIUS_MD, ROW_HOVER, TEXT,
   is_light, rgb,
@@ -348,7 +347,6 @@ pub struct RootView {
   menu_target: Rc<RefCell<Option<FocusHandle>>>,
   viewer: Entity<Viewer>,
   menu: Entity<ContextMenu>,
-  text_panel: Entity<TextPanel>,
   forward: Entity<ForwardDialog>,
   /// A conversation's members and details, opened from its title menu.
   info: Entity<ConversationInfo>,
@@ -402,7 +400,6 @@ impl RootView {
     let images = store.read(cx).images.clone();
     let viewer = cx.new(|cx| Viewer::new(core.clone(), images, cx));
     let menu = cx.new(ContextMenu::new);
-    let text_panel = cx.new(|cx| TextPanel::new(store.clone(), window, cx));
     let forward = cx.new(|cx| ForwardDialog::new(store.clone(), window, cx));
     let info = cx.new(|cx| ConversationInfo::new(store.clone(), window, cx));
     let section_dialog = cx.new(|cx| SectionDialog::new(store.clone(), window, cx));
@@ -411,7 +408,6 @@ impl RootView {
     cx.set_global(ViewerHandle(viewer.clone()));
     crate::voice::init(&store, cx);
     cx.set_global(MenuHandle(menu.clone()));
-    cx.set_global(TextPanelHandle(text_panel.clone()));
     cx.set_global(ForwardHandle(forward.clone()));
     cx.set_global(InfoHandle(info.clone()));
     cx.set_global(SectionDialogHandle(section_dialog.clone()));
@@ -464,7 +460,6 @@ impl RootView {
       // may show (`covers_panel`).
       cx.observe(&menu, |_, _, cx| cx.notify()),
       cx.observe(&viewer, |_, _, cx| cx.notify()),
-      cx.observe(&text_panel, |_, _, cx| cx.notify()),
       cx.observe(&forward, |_, _, cx| cx.notify()),
       cx.observe(&info, |_, _, cx| cx.notify()),
       cx.observe(&section_dialog, |_, _, cx| cx.notify()),
@@ -541,7 +536,6 @@ impl RootView {
       logo,
       viewer,
       menu,
-      text_panel,
       forward,
       info,
       section_dialog,
@@ -1148,10 +1142,6 @@ impl RootView {
   }
 
   fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.text_panel.read(cx).is_open() {
-      self.text_panel.update(cx, |panel, cx| panel.close(window, cx));
-      return;
-    }
     if self.composer.read(cx).is_open() && !self.emoji.read(cx).is_open() {
       self.composer.update(cx, |composer, cx| composer.close(window, cx));
     } else if self.emoji.read(cx).is_open() {
@@ -1216,7 +1206,6 @@ impl RootView {
   /// A modal overlay has the keyboard: conversation hotkeys stay out of its way.
   fn modal_open(&self, cx: &App) -> bool {
     self.settings.is_some()
-      || self.text_panel.read(cx).is_open()
       || self.forward.read(cx).is_open()
       || self.switcher.is_some()
       || self.theme_picker.is_some()
@@ -1824,7 +1813,6 @@ impl Render for RootView {
       .child(self.viewer.clone())
       .child(self.composer.clone())
       .child(self.menu.clone())
-      .child(self.text_panel.clone())
       .child(self.emoji.clone())
       .when(!cards.is_empty(), |root| {
         root.child(v_flex().absolute().right(px(20.)).bottom(px(20.)).gap_2().children(cards))

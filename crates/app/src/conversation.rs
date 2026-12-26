@@ -32,7 +32,6 @@ use crate::message::{self, Act, Actor, MsgCtx, Opener, Reactors, Readers, Row};
 use crate::receipt_logic::ThreadRead;
 use crate::settings::{Layout, MessageStyle, RewriteTool, Settings, SidebarSide, ThreadView};
 use crate::store::{Forwarding, History, Store};
-use crate::text_panel::TextPanelHandle;
 use crate::theme::{
   ACCENT, ACCENT_BG, BORDER, FIELD, FONT_MD, FONT_SM, FONT_TITLE, MUTED, PANEL, PLACEHOLDER, POPOVER, RADIUS_LG,
   RADIUS_SM, RADIUS_XL, RADIUS_XS, ROW_HOVER, ROW_SELECTED, TEXT, mono, rgb,
@@ -495,8 +494,6 @@ pub struct ConversationView {
   on_tools: Rc<Cell<bool>>,
   /// The thread panel vanished while its composer had focus: give focus back to the main composer.
   refocus: bool,
-  /// The press on the thread pop-up's backdrop also closed the text panel: that press leaves the thread open.
-  backdrop_kept: bool,
   /// Keeps Tab inside the thread pop-up, whose composer has the keyboard once it opens.
   thread_focus: FocusHandle,
   loaded: bool,
@@ -679,7 +676,6 @@ impl ConversationView {
       in_list: false,
       on_tools,
       refocus: false,
-      backdrop_kept: false,
       thread_focus: cx.focus_handle(),
       loaded,
       composer,
@@ -2765,8 +2761,7 @@ impl ConversationView {
 
   /// The thread over the dimmed window, centered as the window's other modals are and sized with the window (`viewport`
   /// is the window's). The window root draws it, under its menus and pickers; `None` unless a thread is open and
-  /// `Settings::thread_view` is the pop-up. A press on the backdrop closes it, unless that press was closing the text
-  /// panel opened from inside it; presses inside it stay there.
+  /// `Settings::thread_view` is the pop-up. A press on the backdrop closes it; presses inside it stay there.
   pub fn thread_popup(&self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
     if cx.global::<Settings>().thread_view != ThreadView::Modal {
       return None;
@@ -2774,41 +2769,35 @@ impl ConversationView {
     let panel = self.render_thread_panel(cx)?;
     let (width, height) = modal_size(viewport, THREAD_POPUP, (0.55, 0.85));
     let popup = self
-        .keyed(div(), cx)
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgba(0x00000073))
-        .occlude()
-        // The capture phase runs before the text panel's press outside closes it.
-        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-          this.backdrop_kept = cx.global::<TextPanelHandle>().0.read(cx).is_open();
-        }))
-        .on_mouse_down(
-          MouseButton::Left,
-          cx.listener(|this, _, window, cx| {
-            if !std::mem::take(&mut this.backdrop_kept) {
-              this.close_thread(window, cx);
-            }
-          }),
-        )
-        .child(
-          panel
-            .w(width)
-            .h(height)
-            .rounded(RADIUS_LG)
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-        )
-        .focus_trap("thread-popup", &self.thread_focus);
+      .keyed(div(), cx)
+      .absolute()
+      .top_0()
+      .left_0()
+      .size_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .bg(rgba(0x00000073))
+      .occlude()
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, window, cx| {
+          this.close_thread(window, cx);
+        }),
+      )
+      .child(
+        panel
+          .w(width)
+          .h(height)
+          .rounded(RADIUS_LG)
+          .bg(rgb(PANEL))
+          .border_1()
+          .border_color(rgb(BORDER))
+          .shadow_lg()
+          .overflow_hidden()
+          .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+      )
+      .focus_trap("thread-popup", &self.thread_focus);
     Some(crate::ui::appear("thread-popup-in", popup).into_any_element())
   }
 

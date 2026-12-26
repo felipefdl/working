@@ -29,13 +29,6 @@ An entry lists what the workaround does, why the feature is needed, where the co
 - **Where:** `crates/app/src/emoji_font.rs` and its callers (grep `emoji_font::`); the System font in `theme.rs` (`SYSTEM_SANS`) and `settings.rs` (`show_theme`, which also leaves the bundled family out of the font list); `crates/app/assets/fonts/`, `scripts/emoji-font.sh`, `scripts/package-linux.sh`.
 - **Remove when:** cosmic-text honors the emoji variation selector, or GPUI accepts a family without `m` as a run's primary font, so the app can name the system emoji font instead of bundling one. GPUI Fast draws COLRv1 glyphs on Linux and checks the font tables for color, regardless of the PostScript name.
 
-## Text panel for selecting message text
-
-- **What:** a click on a text bubble (press and release on it, its quote included) opens a floating panel at the pointer with the message's raw text in the kit's read-only `Textarea`, where it can be selected and copied. A link or mention in the text stops the click, so it only opens its target.
-- **Why:** message text is drawn with `StyledText`, which cannot be selected. The kit's `SelectableText` cannot carry links. `TextView` supports links but takes Markdown or HTML, not the app's styled runs with their emoji font.
-- **Where:** `crates/app/src/text_panel.rs` (`text_panel::show`), drawn by the window root; Escape closes it first in `RootView::on_escape`, and `modal_open` is true while it is open.
-- **Remove when:** the kit's selectable text can carry links, so message text can be selected in place.
-
 ## Relaunching the AppImage after an update
 
 - **What:** on Linux the restart that finishes an update does not use GPUI's `App::restart`. The app starts its own `bash` script, in a process group of its own as GPUI does, which closes every descriptor above 2 it inherited, waits for the old process to exit, and then `exec`s `$APPIMAGE` with the same environment.

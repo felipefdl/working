@@ -16,7 +16,7 @@ GPUI desktop app (`working`). One main window plus optional Meet call windows (m
 - Colors come from `theme.rs` through `rgb()`; no literal colors elsewhere. The one exception: event, calendar, and label colors are data (`theme::data_color`, `ink_on`).
 - Font sizes and corner radii use the `FONT_*` and `RADIUS_*` tokens of `theme.rs` (`rounded_full()` for pills and circles); no literal values elsewhere.
 - Every time of day goes through `util::time_text`, `hour_text`, `range_text` (`7:24 AM` / `7:24`, per `clock::is_24_hour`). Only exception: IRC style's zero-padded time column (`message::irc_clock`).
-- An overlay the app draws (menu, popover, picker, modal and scrim, text panel, event card, pill, Undo bar, bottom-right card) enters through `ui::appear`: a `theme::APPEAR` fade, never scale or slide, so layout, hit boxes, and focus are final at frame one.
+- An overlay the app draws (menu, popover, picker, modal and scrim, event card, pill, Undo bar, bottom-right card) enters through `ui::appear`: a `theme::APPEAR` fade, never scale or slide, so layout, hit boxes, and focus are final at frame one.
 - No exit transitions, and no `ui::appear` in lists, rows, hover toolbars, the kit's own widgets, or the scroll path.
 - Never name a font family outside `theme.rs`. Fonts are `Settings::font` / `mono_font`; main and Meet window roots set `theme::sans()`, code uses `theme::mono()`. Per-OS System fonts are documented in `theme.rs`.
 - Text that can hold emoji (labels, avatars, reactions, previews, `StyledText` runs) goes through `emoji_font::text` / `emoji_font::runs`; window roots set `emoji_font::fallback`.
@@ -36,7 +36,7 @@ GPUI desktop app (`working`). One main window plus optional Meet call windows (m
 - Opacity does not reach a `deferred` layer from outside: fade it inside itself.
 - A font family no longer installed reads as System, because GPUI panics laying out a missing family. Only `Settings::same_look` (appearance, theme, font) restyles windows; settings are written off the UI thread.
 - A custom `Section` is its id (`PartialEq` / `Hash` ignore the name), because a conversation's `Placement::Custom` can carry an old name.
-- Message text is `StyledText` and cannot be selected; a click opens `text_panel.rs` instead. Library-gap workaround (`../../docs/workarounds.md`): drop it once the kit's selectable text carries links.
+- Message text is a window text-selection participant (`selectable.rs`) wrapping the drawn `StyledText` / `InteractiveText`, because the kit's `SelectableText` cannot carry links or the app's font runs.
 - The thread pop-up is drawn by the window root, outside the conversation's element, so `ConversationView::keyed` puts the composers' keys on it.
 - The message list's scroll handler reads nothing from its event: GPUI calls it while holding the list's state. Defer `ConversationView::check_scroll`, which reads where the list landed.
 - Never `ListState::is_scrolled_to_end`: it answers `None` while rows above the drawn ones have no height. `MessageList::at_end` reads the scroll position and last row bounds.
@@ -59,7 +59,7 @@ GPUI desktop app (`working`). One main window plus optional Meet call windows (m
 ## Deeper references
 
 - Touching conversation lists, the sidebar, IRC layout, unread filter, or sections? Read `docs/lists.md`.
-- Touching the conversation view (threads, text panel, title menu, receipts, New line, mark unread, pill, drafts, formatting)? Read `docs/conversation.md`.
+- Touching the conversation view (threads, selectable message text, title menu, receipts, New line, mark unread, pill, drafts, formatting)? Read `docs/conversation.md`.
 - Touching Mail (writes, lists, email webview, notifications, labels)? Read `docs/mail.md`.
 - Touching a Meet call window (pictures, camera, guests, chat, roster, keys, audio, screen share)? Read `docs/calls.md`.
 - Touching Calendar, event reminders, the Meet view, or Features? Read `docs/views.md`.

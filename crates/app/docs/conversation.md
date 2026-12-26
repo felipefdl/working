@@ -10,13 +10,12 @@
 - `ConversationView::keyed` puts the composers' keys on the pop-up, since it is outside the conversation's element.
 - Modals that follow the window's size use `conversation::modal_size`.
 
-## Text panel (selectable text)
+## Selectable message text
 
-- Message text is `StyledText`, which cannot be selected. A click on a text bubble (press and release on it, quote included) opens `text_panel.rs` via `text_panel::show`.
-- The panel floats at the pointer with the raw text in the kit's read-only `Textarea` (select, Cmd+A, Cmd+C, Copy all); drawn by the window root.
-- A link or mention in the text stops the click so it only opens its target.
-- Closes on Escape (handled first in `RootView::on_escape`), a press outside, or a view or conversation change. While open, `modal_open` is true.
-- Library-gap workaround: drop it once the kit's selectable text can carry links.
+- Each drawn run (body, list item, quote, code block, system line) is a window text-selection participant (`selectable.rs`). Drag selects a range; Cmd+C / Ctrl+C copies it. More → Copy Text still copies the whole message.
+- The kit's `SelectableText` cannot carry links or the app's font runs, so the participant wraps the existing `StyledText` / `InteractiveText` and reports that layout.
+- Copy drops only the U+202F pads inserted around mentions, and restores a custom emoji's shortcode in place of its em-space slot. A U+202F that was already in the message, quote, or code stays.
+- A click on a link or mention still opens its target. A click on a quote still goes to the quoted message.
 
 ## Title menu and info panel
 
