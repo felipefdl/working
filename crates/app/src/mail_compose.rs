@@ -70,6 +70,7 @@ impl MailView {
       return;
     }
     self.close_menu(window, cx);
+    self.selection.collapse();
     if self.store.read(cx).mail.open.is_some() {
       self.close_thread(window, cx);
     }

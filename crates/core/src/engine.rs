@@ -39,7 +39,7 @@ use crate::model::{
   Attachment, AttachmentKind, CardAction, Command, Connection, DndFor, DndSchedule, DndSchedules, EditScope, Event,
   EventDraft, Group, GroupId, GroupKind, MailAddress, MailCompose, MailDraft, MailDraftSent, MailForward, MailLabel,
   MailMessage, MailReply, MailSignature, MailThread, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus, Notify,
-  PersonStatus, Placement, Presence, Quote, Quoting, Reaction, ReadReceipt, RestoreFrom, Rsvp, SearchHit, Shortcut,
+  PersonStatus, Placement, Presence, Quote, Reaction, ReadReceipt, RestoreFrom, Rsvp, SearchHit, Shortcut,
   SignOutReason, Snippet, UnreadKinds, User, toggle_reaction,
 };
 use crate::proto;
@@ -1938,16 +1938,7 @@ impl Engine {
         if self.readonly {
           return self.emit(Event::Error(tr!("engine.readonly_send").into()));
         }
-        let carried = match quote {
-          None => None,
-          Some(Quoting::Reply(id)) => self.held(&group, &id).map(|message| Carried::reply(message, group.clone())),
-          Some(Quoting::Forward { group: source, message_id }) => {
-            let Some(message) = self.held(&source, &message_id) else {
-              return self.emit(Event::Error(tr!("engine.forward_missing").into()));
-            };
-            Some(Carried::forward(message, source))
-          },
-        };
+        let carried = quote.map(|quote| Carried::of(&quote, &group, |source, id| self.held(source, id)));
         let sent = self.send(group, topic_id, &text, &chips, carried, files);
         tokio::spawn(async move { engine.report(sent.await) });
       },

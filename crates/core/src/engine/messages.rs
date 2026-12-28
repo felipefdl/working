@@ -16,7 +16,7 @@ use crate::convert;
 use crate::http::request_header;
 use crate::markup::{self, Parsed};
 use crate::model::{
-  CardAction, Chip, ChipKind, GroupId, Message, Micros, Quote, QuoteOrigin, Reaction, toggle_reaction,
+  CardAction, Chip, ChipKind, GroupId, Message, Micros, Quote, QuoteOrigin, Quoting, Reaction, toggle_reaction,
 };
 use crate::proto;
 
@@ -32,6 +32,22 @@ impl Carried {
   /// Forward: `message`, of the conversation `group`.
   pub(crate) const fn forward(message: Arc<Message>, group: GroupId) -> Self {
     Self { message, group, forward: true }
+  }
+
+  /// What `quote` carries on a new message in `destination`, whether or not `held` still finds that message.
+  pub(super) fn of(
+    quote: &Quoting,
+    destination: &GroupId,
+    held: impl FnOnce(&GroupId, &str) -> Option<Arc<Message>>,
+  ) -> Self {
+    let message = quote.message(destination, held);
+    match quote {
+      Quoting::Reply(_) => Self::reply(message, destination.clone()),
+      Quoting::Forward(_) => {
+        let source = message.group.clone();
+        Self::forward(message, source)
+      },
+    }
   }
 }
 
@@ -370,13 +386,17 @@ fn edit_request(group: &GroupId, original: &Message, typed: Parsed) -> proto::Ed
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use prost::Message as _;
 
-  use super::{edit_request, proto_message_id};
+  use super::{Carried, edit_request, proto_message_id};
   use crate::convert::{self, Users};
+  use crate::engine::wire_message_info;
   use crate::markup::{as_typed, reparse};
-  use crate::model::{Chip, ChipKind, GroupId, Message, SpanKind};
+  use crate::model::{Chip, ChipKind, GroupId, Message, Quoting, SpanKind};
   use crate::proto;
+  use crate::proto::message_info::reply_to::QuoteType;
 
   const MENTION: &str = "@Riley Brooks";
 
@@ -493,6 +513,38 @@ mod tests {
     let original = received("\u{FFFD} go", vec![bare.clone()]);
     assert_eq!(original.text, "\u{FFFD} go");
     assert_eq!(sent(&original, "\u{FFFD} go now"), ("\u{FFFD} go now".to_string(), vec![bare]));
+  }
+
+  #[test]
+  fn a_quote_or_forward_goes_out_after_its_message_left_the_history() {
+    let mut old = received("Launch moves to Tuesday.", Vec::new());
+    old.update_time = 1_700_000_000_000_000;
+    let old = Arc::new(old);
+    let elsewhere = GroupId::Dm("riley".into());
+    for (quote, destination, kind) in [
+      (Quoting::Reply(Arc::clone(&old)), space(), QuoteType::Reply),
+      (Quoting::Forward(Arc::clone(&old)), elsewhere, QuoteType::Forward),
+    ] {
+      let carried = Carried::of(&quote, &destination, |source, id| {
+        assert_eq!((source, id), (&space(), "message-1"));
+        None
+      });
+      let reply_to = wire_message_info(&destination, Some(&carried)).reply_to.expect("the quote");
+      assert_eq!(reply_to.id, Some(proto_message_id(&space(), "topic-1", "message-1")));
+      assert_eq!(reply_to.last_update_time_micros, Some(old.update_time));
+      assert_eq!(reply_to.r#type, Some(kind as i32));
+    }
+  }
+
+  #[test]
+  fn a_quote_names_the_held_copy_of_its_message() {
+    let picked = Arc::new(received("Launch moves to Tuesday.", Vec::new()));
+    let mut newer = (*picked).clone();
+    newer.update_time = 1_700_000_100_000_000;
+    let newer = Arc::new(newer);
+    let carried = Carried::of(&Quoting::Reply(picked), &space(), |_, _| Some(Arc::clone(&newer)));
+    let reply_to = wire_message_info(&space(), Some(&carried)).reply_to.expect("the quote");
+    assert_eq!(reply_to.last_update_time_micros, Some(newer.update_time));
   }
 
   #[test]

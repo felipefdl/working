@@ -259,14 +259,50 @@ pub fn adds_people(one: (&[MailAddress], &[MailAddress]), all: (&[MailAddress], 
     .any(|person| !reached.contains(&person.email.to_lowercase()))
 }
 
-/// The thread to select once thread `gone` leaves a list of `ids` (newest first): the one after it, or at the end the
-/// one before it; none when it was alone or is not listed.
-pub fn after_removal(ids: &[&str], gone: &str) -> Option<String> {
-  let at = ids.iter().position(|id| *id == gone)?;
+/// The thread to select once the threads `gone` leave a list of `ids` (newest first): the first one left after the
+/// first of them, or at the end the one before it; none when none is left or none of them is listed.
+pub fn after_removal(ids: &[&str], gone: &[String]) -> Option<String> {
+  let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+  let at = ids.iter().position(|id| gone.contains(id))?;
+  let left = |id: &&&str| !gone.contains(**id);
   ids
-    .get(at + 1)
-    .or_else(|| at.checked_sub(1).and_then(|before| ids.get(before)))
+    .iter()
+    .skip(at)
+    .find(left)
+    .or_else(|| ids.iter().take(at).rev().find(left))
     .map(|id| (*id).to_string())
+}
+
+/// What a plain key of the Mail view does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailKey {
+  /// `c`: a new email.
+  Compose,
+  /// `u`: mark as unread.
+  Unread,
+  /// `e`: archive.
+  Archive,
+  /// `r`: reply.
+  Reply,
+  /// `a`: reply all.
+  ReplyAll,
+  /// Backspace (Delete on a Mac) or Delete: move to Trash.
+  Trash,
+}
+
+impl MailKey {
+  /// The action of `key`, named as GPUI names keys.
+  pub fn parse(key: &str) -> Option<Self> {
+    match key {
+      "c" => Some(Self::Compose),
+      "u" => Some(Self::Unread),
+      "e" => Some(Self::Archive),
+      "r" => Some(Self::Reply),
+      "a" => Some(Self::ReplyAll),
+      "backspace" | "delete" => Some(Self::Trash),
+      _ => None,
+    }
+  }
 }
 
 /// A file size as a person reads it: `512 B`, `14 KB`, `3.2 MB`.
@@ -821,10 +857,23 @@ mod write_tests {
   #[test]
   fn an_archive_moves_the_selection_down_or_at_the_end_up() {
     let ids = ["t1", "t2", "t3"];
-    assert_eq!(after_removal(&ids, "t1").as_deref(), Some("t2"));
-    assert_eq!(after_removal(&ids, "t3").as_deref(), Some("t2"));
-    assert_eq!(after_removal(&["t1"], "t1"), None);
-    assert_eq!(after_removal(&ids, "t9"), None);
+    let gone = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    assert_eq!(after_removal(&ids, &gone(&["t1"])).as_deref(), Some("t2"));
+    assert_eq!(after_removal(&ids, &gone(&["t3"])).as_deref(), Some("t2"));
+    assert_eq!(after_removal(&["t1"], &gone(&["t1"])), None);
+    assert_eq!(after_removal(&ids, &gone(&["t9"])), None);
+    assert_eq!(after_removal(&ids, &gone(&["t1", "t2"])).as_deref(), Some("t3"));
+    assert_eq!(after_removal(&ids, &gone(&["t2", "t3"])).as_deref(), Some("t1"));
+    assert_eq!(after_removal(&ids, &gone(&["t1", "t3"])).as_deref(), Some("t2"));
+    assert_eq!(after_removal(&ids, &gone(&ids)), None);
+  }
+
+  #[test]
+  fn delete_and_backspace_move_to_trash() {
+    assert_eq!(MailKey::parse("backspace"), Some(MailKey::Trash));
+    assert_eq!(MailKey::parse("delete"), Some(MailKey::Trash));
+    assert_eq!(MailKey::parse("e"), Some(MailKey::Archive));
+    assert_eq!(MailKey::parse("x"), None);
   }
 }
 

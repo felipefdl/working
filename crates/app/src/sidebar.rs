@@ -1,6 +1,6 @@
 //! Fixed-width, virtualized sidebar: New chat, Home, Mentions, Starred, Calendar, Meet, and Mail, then the sections in
-//! the user's order (`Store::sections`), each folded header with its count of marked rows and each section's menu
-//! (`menu::section_items`). It scrolls to the row of the open view (a button's row or the open conversation's)
+//! the user's order (`Store::sections`), each folded header with its count of marked rows, each section's Unread
+//! switch and its menu (`menu::section_items`). It scrolls to the row of the open view (a button's row or the open conversation's)
 //! whenever a view is asked for or changes.
 
 use std::ops::Range;
@@ -27,7 +27,7 @@ use crate::store::{Section, SidebarItem, Store, View, notified_mark, shows_unrea
 use crate::theme::{
   FONT_MD, FONT_SM, FONT_XS, MUTED, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_DIM, TEXT_STRONG, rgb,
 };
-use crate::ui::{Icon, count_badge, group_avatar, icon, mark_slot, muted_mark};
+use crate::ui::{Icon, count_badge, group_avatar, icon, mark_slot, muted_mark, switch};
 
 const ROW_HEIGHT: f32 = 30.0;
 const CONVERSATION_ROW: &str = "sidebar-conversation";
@@ -199,6 +199,9 @@ impl Sidebar {
               }) as Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>
             });
           let group = format!("hdr-group-{ix}");
+          let unread_switch = section_menu
+            .is_some()
+            .then(|| unread_switch(&self.store, &section, store.section_unread_only(&section), ix, &group));
           let header = h_flex()
             .id(("hdr", ix))
             .group(group.clone())
@@ -237,6 +240,7 @@ impl Sidebar {
                   cx.stop_propagation();
                   right_click(event.position, window, cx);
                 })
+                .children(unread_switch)
                 .child(
                   div()
                     .id(("hdr-more", ix))
@@ -301,18 +305,8 @@ impl Sidebar {
             )
             .into_any_element()
         },
-        SidebarItem::Empty => row
-          .child(
-            div()
-              .size_full()
-              .pl(px(30.))
-              .flex()
-              .items_center()
-              .text_size(FONT_SM)
-              .text_color(rgb(MUTED))
-              .child(tr!("shell.section.empty")),
-          )
-          .into_any_element(),
+        SidebarItem::Empty => row.child(empty_line(tr!("shell.section.empty"))).into_any_element(),
+        SidebarItem::NoUnread => row.child(empty_line(tr!("shell.list.no_unread"))).into_any_element(),
         SidebarItem::Toggle(section) => {
           let section = section.clone();
           let expanded = store.is_expanded(&section);
@@ -355,8 +349,44 @@ fn view_row(items: &[SidebarItem], view: &View) -> Option<usize> {
     SidebarItem::Meet => *view == View::Meet,
     SidebarItem::Mail => *view == View::Mail,
     SidebarItem::Conv(conv) => view.conversation() == Some(&conv.g.id),
-    SidebarItem::Header(_) | SidebarItem::Toggle(_) | SidebarItem::Empty => false,
+    SidebarItem::Header(_) | SidebarItem::Toggle(_) | SidebarItem::Empty | SidebarItem::NoUnread => false,
   })
+}
+
+/// The switch on a section's header that keeps only its unread conversations. While off it shows when the header
+/// (`group`) is hovered; while on it stays, so a filtered section says so.
+fn unread_switch(store: &Entity<Store>, section: &Section, on: bool, ix: usize, group: &str) -> Stateful<Div> {
+  let (store, section) = (store.clone(), section.clone());
+  let tip = if on {
+    tr!("shell.section.show_every")
+  } else {
+    tr!("shell.section.show_unread")
+  };
+  div()
+    .id(("hdr-unread", ix))
+    .h(px(22.))
+    .flex()
+    .flex_shrink_0()
+    .items_center()
+    .when(!on, |slot| slot.opacity(0.).group_hover(group.to_owned(), |s| s.opacity(1.)))
+    .tooltip(hint(tip))
+    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+      cx.stop_propagation();
+      store.update(cx, |s, cx| s.toggle_section_unread(section.clone(), cx));
+    })
+    .child(switch(on, 14.))
+}
+
+/// The muted line under an unfolded section that lists nothing.
+fn empty_line(text: &'static str) -> Div {
+  div()
+    .size_full()
+    .pl(px(30.))
+    .flex()
+    .items_center()
+    .text_size(FONT_SM)
+    .text_color(rgb(MUTED))
+    .child(div().min_w_0().truncate().child(text))
 }
 
 fn count_slot(count: usize) -> Div {

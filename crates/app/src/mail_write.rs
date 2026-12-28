@@ -1,7 +1,8 @@
 //! What the Mail view changes in Gmail: a thread marked unread, archived (with an Undo bar for a moment), moved to
 //! the Trash, and a reply written in a box under the thread's emails. The core applies each change to the lists at
 //! once and answers `MailWritten`; the view keeps only the reply drafts, per thread, while the app runs. The
-//! one-letter keys (`u`, `e`, `r`, `a`) work while the view itself has the keyboard, never while a field has it.
+//! one-letter keys (`c`, `u`, `e`, `r`, `a`), Delete, and Shift with the arrows work while the view itself has the
+//! keyboard, never while a field has it. With several threads selected, unread, archive, and Trash act on them all.
 
 use std::time::Duration;
 
@@ -14,8 +15,8 @@ use gpui_kit::*;
 
 use crate::calendar::pill;
 use crate::keys;
-use crate::mail::MailView;
-use crate::mail_logic::{ThreadAction, adds_people, after_removal, offers, reply_line};
+use crate::mail::{MailView, ids};
+use crate::mail_logic::{MailKey, ThreadAction, adds_people, after_removal, offers, reply_line};
 use crate::meet::solid_button;
 use crate::theme::{ACCENT, BORDER, FONT_LG, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RED, ROW_HOVER, TEXT, rgb};
 use crate::ui::{Icon, icon};
@@ -43,42 +44,69 @@ pub struct Draft {
   text: String,
 }
 
-/// The thread just archived, while its Undo bar shows.
+/// The threads just archived, while their Undo bar shows.
 pub struct Archived {
-  thread: String,
+  threads: Vec<String>,
   _expire: Task<()>,
 }
 
 impl MailView {
-  /// The thread an action goes to: the one open, or else the one selected.
-  fn target_thread(&self, cx: &App) -> Option<String> {
-    self.store.read(cx).mail.open.clone().or_else(|| self.selected.clone())
+  /// The threads an action goes to: those picked together, or else the one open, or else the one selected.
+  fn targets(&self, cx: &App) -> Vec<String> {
+    if self.selection.is_many() {
+      return self.selection.picked(&ids(&self.threads(cx)));
+    }
+    self
+      .store
+      .read(cx)
+      .mail
+      .open
+      .clone()
+      .or_else(|| self.selection.cursor().map(str::to_string))
+      .into_iter()
+      .collect()
   }
 
-  /// Marks a thread unread in Gmail and goes back to the list: open, the view would read it again.
-  pub(crate) fn mark_unread(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-    self.archived = None;
-    if self.store.read(cx).mail.open.as_ref() == Some(&thread) {
+  /// Closes the thread open when it is one of `threads`.
+  fn close_among(&mut self, threads: &[String], window: &mut Window, cx: &mut Context<Self>) {
+    if self
+      .store
+      .read(cx)
+      .mail
+      .open
+      .as_ref()
+      .is_some_and(|open| threads.contains(open))
+    {
       self.close_thread(window, cx);
     }
-    self.store.update(cx, |store, cx| store.mark_mail(thread, false, cx));
   }
 
-  /// Archives a thread of the inbox, closes it when it was open, and selects the one after it (before it at the end)
-  /// without opening it: opening would mark that one read. Enter opens it. An Undo bar puts the archived one back for
-  /// a moment.
-  pub(crate) fn archive(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-    if !offers(&self.mailbox, ThreadAction::Archive) {
+  /// Marks threads unread in Gmail and goes back to the list: open, the view would read them again.
+  fn mark_unread(&mut self, threads: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    self.archived = None;
+    self.close_among(&threads, window, cx);
+    self.store.update(cx, |store, cx| {
+      for thread in threads {
+        store.mark_mail(thread, false, cx);
+      }
+    });
+  }
+
+  /// Archives threads of the inbox, closes the one open among them, and selects the one after them (before them at
+  /// the end) without opening it: opening would mark that one read. Enter opens it. An Undo bar puts the archived
+  /// ones back for a moment.
+  fn archive(&mut self, threads: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    if !offers(&self.mailbox, ThreadAction::Archive) || threads.is_empty() {
       return;
     }
-    let threads = self.threads(cx);
-    let ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
-    let next = after_removal(&ids, &thread);
-    if self.store.read(cx).mail.open.as_ref() == Some(&thread) {
-      self.close_thread(window, cx);
-    }
-    self.store.update(cx, |store, cx| store.archive_mail(thread.clone(), true, cx));
-    self.selected.clone_from(&next);
+    let next = after_removal(&ids(&self.threads(cx)), &threads);
+    self.close_among(&threads, window, cx);
+    self.store.update(cx, |store, cx| {
+      for thread in &threads {
+        store.archive_mail(thread.clone(), true, cx);
+      }
+    });
+    self.selection.set(next);
     let expire = cx.spawn(async move |this, cx| {
       cx.background_executor().timer(UNDO_FOR).await;
       this
@@ -88,31 +116,49 @@ impl MailView {
         })
         .ok();
     });
-    self.archived = Some(Archived { thread, _expire: expire });
+    self.archived = Some(Archived { threads, _expire: expire });
     cx.notify();
   }
 
-  /// Undo: the thread just archived goes back into the inbox.
+  /// Undo: the threads just archived go back into the inbox.
   fn undo_archive(&mut self, cx: &mut Context<Self>) {
     if let Some(archived) = self.archived.take() {
-      self
-        .store
-        .update(cx, |store, cx| store.archive_mail(archived.thread, false, cx));
+      self.store.update(cx, |store, cx| {
+        for thread in archived.threads {
+          store.archive_mail(thread, false, cx);
+        }
+      });
     }
   }
 
-  /// Moves the open thread to Trash or back to the inbox. Opens the next thread, or the previous one at the end.
-  fn move_thread(&mut self, thread: String, from: Option<RestoreFrom>, window: &mut Window, cx: &mut Context<Self>) {
+  /// Moves threads to Trash, or back to the inbox from Trash or Spam, and goes to the one after them (before them at
+  /// the end). The thread open alone opens that one, closing the pane only when the list has no other; threads
+  /// selected in the list select it without opening it, as an archive does. Gmail empties its Trash after 30 days;
+  /// nothing here deletes for good.
+  fn move_threads(
+    &mut self,
+    threads: Vec<String>,
+    from: Option<RestoreFrom>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    if threads.is_empty() {
+      return;
+    }
     self.archived = None;
-    let threads = self.threads(cx);
-    let ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
-    let next = after_removal(&ids, &thread);
-    self.store.update(cx, |store, cx| store.move_mail(thread, from, cx));
-    if let Some(next) = next {
-      self.open_thread(next, window, cx);
-    } else {
-      self.close_thread(window, cx);
-      self.selected = None;
+    let next = after_removal(&ids(&self.threads(cx)), &threads);
+    let reading = matches!(threads.as_slice(), [thread] if self.store.read(cx).mail.open.as_ref() == Some(thread));
+    self.store.update(cx, |store, cx| {
+      for thread in threads {
+        store.move_mail(thread, from, cx);
+      }
+    });
+    match next {
+      Some(next) if reading => self.open_thread(next, window, cx),
+      next => {
+        self.close_thread(window, cx);
+        self.selection.set(next);
+      },
     }
     cx.notify();
   }
@@ -305,32 +351,58 @@ impl MailView {
     typing
   }
 
-  /// The one-letter keys, while the view itself has the keyboard: `c` writes a new email, `u` marks unread, `e`
-  /// archives, `r` replies, `a` replies to all.
+  /// The view's own keys, while the view itself has the keyboard: those of `MailKey`, and Shift with the arrows to
+  /// select a range of threads. Delete held down moves one selection to Trash, not the whole list.
   pub(crate) fn on_mail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let stroke = &event.keystroke;
-    if stroke.modifiers.platform || stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.shift {
+    if stroke.modifiers.platform || stroke.modifiers.control || stroke.modifiers.alt {
       return;
     }
     if self.menu.is_some() || !self.focus.is_focused(window) {
       return;
     }
-    match stroke.key.as_str() {
-      "c" => self.open_compose(window, cx),
-      "u" if offers(&self.mailbox, ThreadAction::MarkUnread) => match self.target_thread(cx) {
-        Some(thread) => self.mark_unread(thread, window, cx),
-        None => return,
-      },
-      "e" if offers(&self.mailbox, ThreadAction::Archive) => match self.target_thread(cx) {
-        Some(thread) => self.archive(thread, window, cx),
-        None => return,
-      },
-      "r" | "a" if offers(&self.mailbox, ThreadAction::Respond) && self.store.read(cx).mail.open.is_some() => {
-        self.open_reply(stroke.key == "a", window, cx);
-      },
-      _ => return,
+    if stroke.modifiers.shift {
+      if matches!(stroke.key.as_str(), "down" | "up") {
+        self.select_step(stroke.key == "down", true, window, cx);
+        cx.stop_propagation();
+      }
+      return;
     }
-    cx.stop_propagation();
+    let Some(key) = MailKey::parse(&stroke.key) else {
+      return;
+    };
+    if (key == MailKey::Trash && event.is_held) || self.mail_key(key, window, cx) {
+      cx.stop_propagation();
+    }
+  }
+
+  /// Does what `key` asks. Answers whether it did anything.
+  fn mail_key(&mut self, key: MailKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let targets = self.targets(cx);
+    match key {
+      MailKey::Compose => self.open_compose(window, cx),
+      MailKey::Unread if offers(&self.mailbox, ThreadAction::MarkUnread) && !targets.is_empty() => {
+        self.mark_unread(targets, window, cx);
+      },
+      MailKey::Archive if offers(&self.mailbox, ThreadAction::Archive) && !targets.is_empty() => {
+        self.archive(targets, window, cx);
+      },
+      MailKey::Trash
+        if self.compose.is_none()
+          && self.menu.is_none()
+          && offers(&self.mailbox, ThreadAction::Trash)
+          && !targets.is_empty() =>
+      {
+        self.move_threads(targets, None, window, cx);
+      },
+      MailKey::Reply | MailKey::ReplyAll
+        if offers(&self.mailbox, ThreadAction::Respond) && self.store.read(cx).mail.open.is_some() =>
+      {
+        self.open_reply(key == MailKey::ReplyAll, window, cx);
+      },
+      _ => return false,
+    }
+    true
   }
 
   /// The Rewrite key: the new-email body if that form is open, else the reply box.
@@ -486,7 +558,7 @@ impl MailView {
           )
           .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.mark_unread(unread.clone(), window, cx);
+            this.mark_unread(vec![unread.clone()], window, cx);
           })),
         )
         .when(offers(&self.mailbox, ThreadAction::Archive), |actions| {
@@ -499,7 +571,7 @@ impl MailView {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
               cx.stop_propagation();
-              this.archive(archived.clone(), window, cx);
+              this.archive(vec![archived.clone()], window, cx);
             })),
           )
         }),
@@ -531,9 +603,92 @@ impl MailView {
     Some(
       action_button(id, glyph, tip.into()).on_click(cx.listener(move |this, _, window, cx| {
         cx.stop_propagation();
-        this.move_thread(thread.clone(), from, window, cx);
+        this.move_threads(vec![thread.clone()], from, window, cx);
       })),
     )
+  }
+
+  /// Under the list while several threads are selected, so the rows stay where they are: how many, and the actions
+  /// that go to them all.
+  pub(crate) fn selection_bar(&self, cx: &Context<Self>) -> Option<Div> {
+    if !self.selection.is_many() {
+      return None;
+    }
+    let act = |id: &'static str, glyph: Icon, tip: String, key: MailKey| {
+      action_button(id, glyph, tip).on_click(cx.listener(move |this, _, window, cx| {
+        window.focus(&this.focus, cx);
+        this.mail_key(key, window, cx);
+      }))
+    };
+    let clear = action_button(
+      "mail-selection-clear",
+      Icon::X,
+      format!("{} ({})", tr!("mail.clear_selection"), keys::text("escape")),
+    )
+    .on_click(cx.listener(|this, _, window, cx| {
+      window.focus(&this.focus, cx);
+      this.selection.collapse();
+      cx.notify();
+    }));
+    let mut bar = h_flex()
+      .flex_shrink_0()
+      .h(px(44.))
+      .px_3()
+      .gap_0p5()
+      .items_center()
+      .border_t_1()
+      .border_color(rgb(BORDER))
+      .child(clear)
+      .child(
+        div()
+          .flex_1()
+          .min_w_0()
+          .px_1()
+          .truncate()
+          .text_size(FONT_MD)
+          .text_color(rgb(TEXT))
+          .child(trn!("mail.selected", self.selection.many())),
+      );
+    if offers(&self.mailbox, ThreadAction::MarkUnread) {
+      bar = bar.child(act(
+        "mail-selection-unread",
+        Icon::Mail,
+        format!("{} ({})", tr!("mail.mark_unread"), keys::text("u")),
+        MailKey::Unread,
+      ));
+    }
+    if offers(&self.mailbox, ThreadAction::Archive) {
+      bar = bar.child(act(
+        "mail-selection-archive",
+        Icon::Archive,
+        format!("{} ({})", tr!("mail.archive"), keys::text("e")),
+        MailKey::Archive,
+      ));
+    }
+    if offers(&self.mailbox, ThreadAction::MoveToInbox) {
+      bar = bar.child(
+        action_button("mail-selection-move-to-inbox", Icon::Inbox, tr!("mail.move_to_inbox").into()).on_click(
+          cx.listener(|this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            let targets = this.targets(cx);
+            this.move_threads(targets, Some(RestoreFrom::Trash), window, cx);
+          }),
+        ),
+      );
+    } else if offers(&self.mailbox, ThreadAction::NotSpam) {
+      bar = bar.child(
+        action_button("mail-selection-not-spam", Icon::ShieldCheck, tr!("mail.not_spam").into()).on_click(cx.listener(
+          |this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            let targets = this.targets(cx);
+            this.move_threads(targets, Some(RestoreFrom::Spam), window, cx);
+          },
+        )),
+      );
+    } else if offers(&self.mailbox, ThreadAction::Trash) {
+      bar = bar.child(act("mail-selection-trash", Icon::Trash, trash_tip(), MailKey::Trash));
+    }
+    Some(bar)
   }
 
   /// Under the thread's emails: the reply box while it is open, else Reply and, when it reaches someone more, Reply
@@ -653,7 +808,7 @@ impl MailView {
 
   /// The bar leaves room for both thread actions and their insets even with a long translation.
   pub(crate) fn undo_bar(&self, cx: &Context<Self>) -> Option<AnimationElement<Div>> {
-    self.archived.as_ref()?;
+    let count = self.archived.as_ref()?.threads.len();
     let bar = h_flex()
       .absolute()
       .left_3()
@@ -675,7 +830,7 @@ impl MailView {
           .occlude()
           .text_size(FONT_MD)
           .text_color(rgb(TEXT))
-          .child(div().min_w_0().truncate().child(tr!("mail.archived")))
+          .child(div().min_w_0().truncate().child(trn!("mail.archived", count)))
           .child(
             pill("mail-undo")
               .child(tr!("mail.undo"))
@@ -685,6 +840,11 @@ impl MailView {
       );
     Some(crate::ui::appear("mail-undo-bar", bar))
   }
+}
+
+/// The tooltip of Move to Trash, with its key.
+fn trash_tip() -> String {
+  format!("{} ({})", tr!("mail.trash"), keys::text("delete"))
 }
 
 pub(crate) fn send_label(sending: bool) -> Div {

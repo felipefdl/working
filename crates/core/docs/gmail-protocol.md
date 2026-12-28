@@ -75,6 +75,7 @@ Gmail (`src/mail.rs`) is neither the Chat API nor the official Gmail API (that o
 
 - Thread: `[[subject, snippet, ms, id, [messages oldest first], …], n]`.
 - Message: `[id, [1, email, name?], …, ms at 6, …, labels at 10, attachments at 11]`.
+- Follow-up nudge: Gmail may append a placeholder `msg-a:bump-…` whose From is `(unknown sender)` (or missing). It is not an email: lists leave it out of senders and the message count, and a thread read leaves it out of the emails shown. Its labels still count for unread and starred. A label change still names every id `fd` answered, the placeholder included.
 - Unread: a message labelled `^u`. Starred: `^t`.
 - Has files: an attachment with `[0][0] == 1` (`0` is an image inside the HTML). `^fhas` does not mean attachments.
 - Names go through `mail::clean_name` (trimmed, one pair of wrapping quotes removed). Gmail leaves some as `"Jordan Park"`, `'Jordan Park at jpark@example.com' via Team`, or with a lone leading apostrophe.
@@ -84,7 +85,7 @@ Gmail (`src/mail.rs`) is neither the Chat API nor the official Gmail API (that o
 - Request `[[[id, 1]], 2]`; it leaves the thread unread.
 - Answer `[1]` entries: `[id, [summary, [message summaries]], [[message id, detail]], …]`.
   - `[1][0][1]` of the entry: the thread's subject.
-  - Summary: `[id, from, ms, labels, …]`. A draft Gmail holds (not sent) carries `^r` (`MailMessage::draft`).
+  - Summary: `[id, from, ms, labels, …]`. A draft Gmail holds (not sent) carries `^r` (`MailMessage::draft`). A follow-up nudge (`msg-a:bump-…`, From `(unknown sender)`) is left out of the emails `mail::Client::messages` answers; `thread_detail` still holds it so a label change can name its id.
   - Detail: `[to, cc, bcc, reply-to, subject, [null, [parts]], snippet, Message-ID, [References], In-Reply-To, …, attachments at 13, …]`.
   - HTML: every part's `[2][1]`, in order.
   - Bcc (`DETAIL_BCC`, `MailMessage::bcc`) is carried only on the user's own sent emails.

@@ -15,6 +15,7 @@ use crate::conversation::ConversationView;
 use crate::drafts;
 use crate::images::Images;
 use crate::mail_lists::{MailLists, mailbox_kind};
+use crate::search_logic::{SEARCH_DELAY, searches_itself};
 use crate::section_logic::{self, sidebar_order};
 use crate::settings::{Features, Layout, ListWindow, Settings, Sort};
 
@@ -158,6 +159,8 @@ pub enum SidebarItem {
   Toggle(Section),
   /// The one line of a custom section that holds no conversation, while it is unfolded.
   Empty,
+  /// The one line of an unfolded section whose Unread filter leaves no conversation.
+  NoUnread,
 }
 
 /// A space the Create a space dialog asked for: on its way until it starts (`Event::ChatStarting`), or why it failed.
@@ -505,8 +508,7 @@ impl OpenInfo {
 pub struct Forwarding {
   /// The conversation it goes to.
   pub to: GroupId,
-  /// The conversation it comes from, and its name as the chip shows it.
-  pub from: GroupId,
+  /// The name of the conversation it comes from, as the chip shows it.
   pub from_name: SharedString,
   pub message: Arc<Message>,
 }
@@ -641,6 +643,39 @@ fn sidebar_rows<'a>(
     .map(|(_, conv)| conv)
 }
 
+/// How an unfolded sidebar section lists its conversations.
+#[derive(Clone, Copy)]
+struct SectionListing<'a> {
+  sort: Sort,
+  show_all: bool,
+  /// The section's Unread filter: only what shows as unread (`shows_unread`) and the `open` conversation, pinned or
+  /// not, with no Show all row.
+  unread_only: bool,
+  open: Option<&'a GroupId>,
+}
+
+/// Adds the rows under an unfolded sidebar section's header to `items`. `members` is newest first.
+fn section_items(items: &mut Vec<SidebarItem>, section: Section, mut members: Vec<&Arc<Conv>>, how: SectionListing) {
+  if members.is_empty() {
+    items.push(SidebarItem::Empty);
+    return;
+  }
+  if how.unread_only {
+    members.retain(|conv| shows_unread(&conv.g) || how.open == Some(&conv.g.id));
+    if members.is_empty() {
+      items.push(SidebarItem::NoUnread);
+      return;
+    }
+  }
+  let (pinned, unpinned) = section_order(members, how.sort);
+  items.extend(pinned.into_iter().map(|c| SidebarItem::Conv(c.clone())));
+  let rows = sidebar_rows(&unpinned, how.show_all || how.unread_only, how.open);
+  items.extend(rows.map(|c| SidebarItem::Conv(c.clone())));
+  if !how.unread_only && unpinned.len() > COLLAPSED_ROWS {
+    items.push(SidebarItem::Toggle(section));
+  }
+}
+
 pub struct Store {
   pub core: Core,
   pub images: Images,
@@ -691,10 +726,13 @@ pub struct Store {
   /// The message the user is forwarding, held for the conversation it goes to (`forward`).
   pub forwarding: Option<Forwarding>,
   pub query: String,
-  /// The message search started by Enter in the search field, shown under the conversation matches.
+  /// The message search of the search field, shown under the conversation matches: started once typing pauses
+  /// (`queue_search`) or by Enter (`run_search`).
   pub search: Option<Search>,
+  /// Sends `search` to the core once typing pauses.
+  search_wait: Option<Task<()>>,
   /// The conversation the search field looks in (`search_in`), shown as a chip before its text. While it is set,
-  /// typing filters no conversation names: Enter searches that conversation's messages.
+  /// typing filters no conversation names: it searches that conversation's messages.
   pub search_scope: Option<GroupId>,
   /// What the Mentions or Starred view shows.
   pub shortcut: Option<ShortcutList>,
@@ -721,6 +759,8 @@ pub struct Store {
   watching_events: bool,
   collapsed: HashSet<Section>,
   show_all: HashSet<Section>,
+  /// The sidebar sections whose own Unread filter is on (`toggle_section_unread`).
+  unread_sections: HashSet<Section>,
   histories: HashMap<GroupId, History>,
   /// Who has read the open conversation. Each event for that conversation replaces it, and it is dropped as soon as
   /// another view takes the conversation's place: the core sends it again whenever a conversation opens.
@@ -802,6 +842,7 @@ impl Store {
       // The web app keeps Meetings folded at the bottom.
       collapsed: HashSet::from([Section::Meetings]),
       show_all: HashSet::new(),
+      unread_sections: HashSet::new(),
       histories: HashMap::new(),
       receipts: None,
       info: None,
@@ -817,6 +858,7 @@ impl Store {
       mail: MailData::default(),
       drafts: drafts::Shared::default(),
       drafts_save: None,
+      search_wait: None,
     }
   }
 
@@ -850,6 +892,11 @@ impl Store {
 
   pub fn is_collapsed(&self, section: &Section) -> bool {
     self.collapsed.contains(section)
+  }
+
+  /// Whether a sidebar section lists only its unread conversations.
+  pub fn section_unread_only(&self, section: &Section) -> bool {
+    self.unread_sections.contains(section)
   }
 
   pub fn is_expanded(&self, section: &Section) -> bool {
@@ -1753,18 +1800,13 @@ impl Store {
       if self.collapsed.contains(&section) {
         continue;
       }
-      if members.is_empty() {
-        items.push(SidebarItem::Empty);
-        continue;
-      }
-      let (pinned, unpinned) = section_order(members, self.section_sort(&section));
-      items.extend(pinned.into_iter().map(|c| SidebarItem::Conv(c.clone())));
-      let show_all = self.show_all.contains(&section);
-      let rows = sidebar_rows(&unpinned, show_all, self.view.conversation());
-      items.extend(rows.map(|c| SidebarItem::Conv(c.clone())));
-      if unpinned.len() > COLLAPSED_ROWS {
-        items.push(SidebarItem::Toggle(section));
-      }
+      let how = SectionListing {
+        sort: self.section_sort(&section),
+        show_all: self.show_all.contains(&section),
+        unread_only: self.unread_sections.contains(&section),
+        open: self.view.conversation(),
+      };
+      section_items(&mut items, section, members, how);
     }
     self.sidebar = items;
   }
@@ -1785,6 +1827,16 @@ impl Store {
     cx.notify();
   }
 
+  /// Turns a sidebar section's Unread filter on or off. Turning it on unfolds the section.
+  pub fn toggle_section_unread(&mut self, section: Section, cx: &mut Context<Self>) {
+    if !self.unread_sections.remove(&section) {
+      self.collapsed.remove(&section);
+      self.unread_sections.insert(section);
+    }
+    self.rebuild_sidebar();
+    cx.notify();
+  }
+
   pub fn set_unread_only(&mut self, on: bool, cx: &mut Context<Self>) {
     self.unread_only = on;
     self.rebuild_lists();
@@ -1796,15 +1848,53 @@ impl Store {
       return;
     }
     self.query = query;
-    // Editing the text goes back to filtering names; Enter searches messages again.
+    // Editing the text drops the search of the old one and starts one for the new.
     if self.search.as_ref().is_some_and(|search| search.query != self.query.trim()) {
       self.search = None;
     }
     self.query_changed(cx);
+    self.queue_search(cx);
+  }
+
+  /// Searches messages for the typed text once typing pauses, where the results show (`searches_itself`).
+  fn queue_search(&mut self, cx: &mut Context<Self>) {
+    if self.search.is_some() {
+      return;
+    }
+    self.search_wait = None;
+    let query = self.query.trim().to_string();
+    if !searches_itself(&query, self.view == View::Home, self.search_scope.is_some()) {
+      return;
+    }
+    self.search = Some(Search {
+      query,
+      group: self.search_scope.clone(),
+      hits: None,
+    });
+    if self.view != View::Home {
+      self.go_home(cx);
+    }
+    self.search_wait = Some(cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(SEARCH_DELAY).await;
+      this.update(cx, |this, _| this.send_search()).ok();
+    }));
+    cx.notify();
+  }
+
+  /// Asks the core for the hits of the search under way.
+  fn send_search(&self) {
+    if let Some(search) = &self.search
+      && search.hits.is_none()
+    {
+      self.core.send(Command::Search {
+        query: search.query.clone(),
+        group: search.group.clone(),
+      });
+    }
   }
 
   /// The lists follow the search text and its scope. Layouts with a list beside the conversation filter it in place;
-  /// the others filter Home. A search in one conversation stays where it is until Enter.
+  /// the others filter Home. A search in one conversation stays where it is until its messages are searched.
   fn query_changed(&mut self, cx: &mut Context<Self>) {
     self.rebuild_lists();
     if self.search_scope.is_none()
@@ -1831,6 +1921,7 @@ impl Store {
       field.update(cx, |state, cx| state.focus(window, cx));
     }
     self.rebuild_lists();
+    self.queue_search(cx);
     cx.notify();
   }
 
@@ -1843,6 +1934,7 @@ impl Store {
       self.search = None;
     }
     self.query_changed(cx);
+    self.queue_search(cx);
     true
   }
 
@@ -2653,18 +2745,22 @@ impl Store {
     });
   }
 
-  /// Searches messages for the text in the search field.
+  /// Searches messages for the text in the search field at once. A search still waiting for its hits is asked again.
   pub fn run_search(&mut self, cx: &mut Context<Self>) {
     let query = self.query.trim().to_string();
     if query.is_empty() {
       return;
     }
     let group = self.search_scope.clone();
-    self.core.send(Command::Search {
-      query: query.clone(),
-      group: group.clone(),
-    });
-    self.search = Some(Search { query, group, hits: None });
+    if !self
+      .search
+      .as_ref()
+      .is_some_and(|search| search.answered_by(&query, group.as_ref()))
+    {
+      self.search = Some(Search { query, group, hits: None });
+    }
+    self.search_wait = None;
+    self.send_search();
     if self.view != View::Home {
       self.go_home(cx);
     }
@@ -2836,8 +2932,9 @@ mod tests {
   use std::sync::Arc;
 
   use super::{
-    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Mark, Pane, Search, Section, View, conv, is_older, list_key,
-    list_mark, notified_mark, section_order, shows, shows_mention, shows_unread, sidebar_rows,
+    Calling, Conv, DAY_MICROS, Kind, ListRow, Listing, Mark, Pane, Search, Section, SectionListing, SidebarItem, View,
+    conv, is_older, list_key, list_mark, notified_mark, section_items, section_order, shows, shows_mention,
+    shows_unread, sidebar_rows,
   };
   use crate::settings::{Features, Layout, ListWindow, Sort};
   use gchat_core::{Group, GroupId, GroupKind, Micros, Notify, Placement, UnreadKinds};
@@ -3177,6 +3274,60 @@ mod tests {
       names(sidebar_rows(&unpinned, true, None)),
       spaces(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
     );
+  }
+
+  #[test]
+  fn a_sections_unread_filter_keeps_its_unread_and_open_conversations() {
+    // More than `COLLAPSED_ROWS` unread: all of them show, without a Show all row.
+    let convs: Vec<Arc<Conv>> = (0..13)
+      .map(|ix| {
+        let mut g = chat(&format!("space-{ix}"), GroupKind::Space, 1);
+        g.pinned = ix < 2;
+        g.unread = ix != 1 && ix != 2;
+        g.muted = ix == 12;
+        Arc::new(conv(g, ""))
+      })
+      .collect();
+    let rows = |open| {
+      let mut items = Vec::new();
+      let how = SectionListing {
+        sort: Sort::Recent,
+        show_all: false,
+        unread_only: true,
+        open,
+      };
+      section_items(&mut items, Section::Spaces, convs.iter().collect(), how);
+      items
+    };
+    let listed = |items: &[SidebarItem]| -> Vec<String> {
+      items
+        .iter()
+        .map(|item| match item {
+          SidebarItem::Conv(conv) => conv.g.name.clone(),
+          _ => panic!("only conversations are listed"),
+        })
+        .collect()
+    };
+    let spaces = |ixs: &[usize]| -> Vec<String> { ixs.iter().map(|ix| format!("space-{ix}")).collect() };
+
+    assert_eq!(listed(&rows(None)), spaces(&[0, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+    let open = GroupId::Space("space-2".into());
+    assert_eq!(listed(&rows(Some(&open))), spaces(&[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+  }
+
+  #[test]
+  fn a_section_with_nothing_unread_says_so() {
+    let how = SectionListing {
+      sort: Sort::Recent,
+      show_all: false,
+      unread_only: true,
+      open: None,
+    };
+    let read = Arc::new(conv(chat("design-review", GroupKind::Space, 1), ""));
+    let mut items = Vec::new();
+    section_items(&mut items, Section::Spaces, vec![&read], how);
+    section_items(&mut items, Section::Apps, Vec::new(), how);
+    assert!(matches!(items.as_slice(), [SidebarItem::NoUnread, SidebarItem::Empty]));
   }
 
   /// Conversations of `kind`, newest first in the order given; `pinned` and `muted` name which are.

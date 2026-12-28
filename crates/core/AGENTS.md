@@ -50,7 +50,7 @@
 - `Group::threads` is `inline_threading_enabled`; it is false on some flat spaces, where Chat offers no threads.
 - `Group::mentioned` comes from messages and the Mentions search. The search never returns @all, so check the list's last message and the held history for broadcasts.
 - A space with no `space_permissions` lets every member add, edit, and toggle history. That is inferred, not checked against Google.
-- A forward needs a held message and goes out only as a new message, never a thread reply.
+- A quote or forward carries its message on `Quoting`, so it survives the history dropping that message. A forward goes out only as a new message, never a thread reply.
 
 ## Gmail
 

@@ -163,10 +163,7 @@ fn a_forward_lands_with_the_source_conversation_named() {
     group: group.clone(),
     topic_id: None,
     text: String::new(),
-    quote: Some(Quoting::Forward {
-      group: source,
-      message_id: original.id.clone(),
-    }),
+    quote: Some(Quoting::Forward(original.clone())),
     files: Vec::new(),
     chips: Vec::new(),
   });
@@ -191,14 +188,69 @@ fn a_forward_lands_with_the_source_conversation_named() {
     group,
     topic_id: Some("any-topic".into()),
     text: String::new(),
-    quote: Some(Quoting::Forward {
-      group: GroupId::Space("demo-release".into()),
-      message_id: original.id.clone(),
-    }),
+    quote: Some(Quoting::Forward(original)),
     files: Vec::new(),
     chips: Vec::new(),
   });
   assert!(drain(&events).iter().any(|event| matches!(event, Event::Error(_))));
+}
+
+#[test]
+fn a_forward_from_a_space_that_is_gone_stays_a_forward() {
+  let (mut demo, events) = demo();
+  let source = GroupId::Space("demo-release".into());
+  let original = demo.messages(&source).last().cloned().expect("Release train has messages");
+  demo.handle(Command::Leave(source.clone()));
+  assert!(!demo.groups.contains_key(&source));
+  let group = GroupId::Dm("demo-riley-dm".into());
+  demo.handle(Command::Open(group.clone()));
+  drain(&events);
+  demo.handle(Command::Send {
+    group: group.clone(),
+    topic_id: None,
+    text: String::new(),
+    quote: Some(Quoting::Forward(original)),
+    files: Vec::new(),
+    chips: Vec::new(),
+  });
+  run_all(&mut demo);
+  let quote = drain(&events)
+    .into_iter()
+    .find_map(|event| match event {
+      Event::MessageUpsert { message, .. } if !message.pending && message.group == group && message.sender_id == ME => {
+        message.quote.clone()
+      },
+      _ => None,
+    })
+    .expect("the forward lands quoted");
+  assert_eq!(quote.forwarded_from.as_deref(), Some(""));
+  assert_eq!(quote.origin, None);
+}
+
+#[test]
+fn a_quote_of_a_message_no_longer_held_still_lands() {
+  let (mut demo, events) = demo();
+  let group = GroupId::Space("demo-release".into());
+  let mut old = (**demo.messages(&group).last().expect("Release train has messages")).clone();
+  old.id = "message-from-months-ago".into();
+  demo.handle(Command::Open(group.clone()));
+  drain(&events);
+  demo.handle(Command::Send {
+    group: group.clone(),
+    topic_id: None,
+    text: "Coming back to this".into(),
+    quote: Some(Quoting::Reply(Arc::new(old))),
+    files: Vec::new(),
+    chips: Vec::new(),
+  });
+  run_all(&mut demo);
+  let origin = drain(&events).into_iter().find_map(|event| match event {
+    Event::MessageUpsert { message, .. } if !message.pending && message.group == group && message.sender_id == ME => {
+      message.quote.as_ref()?.origin.clone()
+    },
+    _ => None,
+  });
+  assert_eq!(origin.expect("the quote lands").message_id, "message-from-months-ago");
 }
 
 /// A demo made at the real clock's now, so what the user sends during a test is the newest message of a conversation.

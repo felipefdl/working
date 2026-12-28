@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::Escape;
+use gpui_kit::component::input::{Escape, SelectAll};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 
@@ -161,6 +161,7 @@ fn table() -> Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> {
     ("up", Box::new(SelectPreviousThread), Some("Mail")),
     ("enter", Box::new(OpenSelectedThread), Some("Mail")),
     ("escape", Box::new(CloseMailThread), Some("Mail")),
+    ("secondary-a", Box::new(SelectAll), Some("Mail")),
     // The labels popover of the Mail view; the search field keeps no Cmd or Ctrl letter of its own, so it works
     // from there too.
     (MAIL_LABELS, Box::new(OpenMailLabels), Some("Mail")),

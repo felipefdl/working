@@ -182,15 +182,12 @@ impl ForwardDialog {
       return;
     };
     self.targets.clear();
-    let from = shown.message.group.clone();
     let store = self.store.clone();
-    let from_name = store.read(cx).group(&from).map_or_default(|conv| conv.name.clone());
-    let forwarding = Forwarding {
-      to,
-      from,
-      from_name,
-      message: shown.message,
-    };
+    let from_name = store
+      .read(cx)
+      .group(&shown.message.group)
+      .map_or_default(|conv| conv.name.clone());
+    let forwarding = Forwarding { to, from_name, message: shown.message };
     store.update(cx, |store, cx| store.forward(forwarding, window, cx));
     cx.notify();
   }

@@ -62,14 +62,15 @@ Shapes come from the web client's code; the `CreateSpace` request was captured f
 - `Command::Send` and `Edit` carry composer text with Chat's markers (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, three backticks for a block, `- ` or `* ` for a bullet). `src/markup.rs` answers text without markers, chips moved to match, and format spans.
   - `convert::format_annotations` puts the spans on create and edit requests; `convert::pending_spans` on the message shown at once.
   - The demo and MCP `send_message` use it too.
-- Quote and forward: `Command::Send` with `quote: Some(Quoting::Reply(id) | Quoting::Forward { group, message_id })`, sent on a new topic (`create_topic`), built by `engine::wire_message_info`.
+- Quote and forward: `Command::Send` with `quote: Some(Quoting::Reply(message) | Quoting::Forward(message))`, sent on a new topic (`create_topic`), built by `engine::wire_message_info`.
 
 | `MessageInfo` field | Reply | Forward |
 |---|---|---|
 | `reply_to` | message id (own conversation and topic), update time (else create time), `type` `REPLY` (1) | same, `type` `FORWARD` (2) |
 | `forward` (field 5) | none | fresh 11-char id per forward (`engine::client_id`, URL-safe base64) and the destination conversation |
 
-- A forward needs a message the engine holds (`held`), may have empty text, may come from the same conversation, and goes out only as a new message (on a thread reply the engine answers `Event::Error`).
+- Both carry the message itself: the engine uses its held copy when there is one, else the one given. So a message of a window around a search hit, which `Command::Open` drops before the send, still goes out quoted or forwarded.
+- A forward may have empty text, may come from the same conversation, and goes out only as a new message (on a thread reply the engine answers `Event::Error`).
 - The message shown at once names the source (`Quote::forwarded_from`: held group's name; for a 1:1 DM, the other person's) until the server's answer replaces it.
 
 ### `request_header` capabilities

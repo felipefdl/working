@@ -98,8 +98,17 @@ pub fn page(html: &str, colors: Colors) -> String {
      overflow-wrap:anywhere}}a{{color:#{link:06x}}}img{{max-width:100%;height:auto}}\
      #working-frame{{overflow:hidden}}#working-mail{{display:flow-root}}</style></head>\
      <body><div id=\"working-frame\"><div id=\"working-mail\">{}</div></div></body></html>",
-    route_images(html)
+    route_images(&adapted(html, colors))
   )
+}
+
+/// The email HTML as a page of `colors` shows it: on a dark page, colors set for white are remapped.
+fn adapted(html: &str, colors: Colors) -> String {
+  if is_dark(colors.background) {
+    crate::mail_colors::for_dark_page(html)
+  } else {
+    html.to_string()
+  }
 }
 
 /// The email with each image the core fetches (`src` and `background` attributes inside tags, `fetched_by_app`)
@@ -228,6 +237,35 @@ mod tests {
     assert!(page.contains("form-action 'none'"));
     assert!(page.contains("background:#131314") && page.contains("color:#e3e3e3") && page.contains("color:#8ab4f8"));
     assert!(page.contains("<div id=\"working-mail\"><p>Hi Jordan</p></div>"));
+  }
+
+  #[test]
+  fn a_dark_page_remaps_colors_the_email_set_for_white() {
+    let html = "<div>Hi both</div>\
+      <table cellpadding=\"0\" cellspacing=\"0\">\
+      <tr><td style=\"padding-right:12px\"><img alt=\"\" width=\"48\" height=\"48\" \
+      src=\"https://images.example.com/logo.png\"></td>\
+      <td><div style=\"font-size:16px;color:#222222;font-weight:bold\">Jordan Park</div>\
+      <div style=\"color:#666666\">Designer</div></td></tr>\
+      <tr><td style=\"color:#333333\">Riverside</td>\
+      <td><a href=\"https://example.com\" style=\"color:#1155cc\">+61 2 5550 0100</a> \
+      <span style=\"color:#333333\">1 Example Street</span></td></tr>\
+      <tr><td colspan=\"2\" style=\"color:#444444\">#fieldnotes</td></tr></table>";
+    let page = page(html, COLORS);
+    assert!(!page.contains("#333333") && !page.contains("#666666") && !page.contains("#222222"));
+    assert!(page.contains("Jordan Park") && page.contains("Designer"));
+  }
+
+  #[test]
+  fn a_light_page_leaves_the_email_colors_as_written() {
+    let light = Colors {
+      background: 0xf8fafd,
+      text: 0x1f1f1f,
+      link: 0x0b57d0,
+    };
+    let html = "<div style=\"color:#333333\">Jordan Park</div>";
+    let page = page(html, light);
+    assert!(page.contains(html));
   }
 
   #[test]

@@ -21,8 +21,8 @@ use crate::engine::{FetchReply, Fetcher};
 use crate::model::{
   Attachment, AttachmentKind, CardAction, Chip, ChipKind, Command, Connection, DndFor, DndSchedule, DndSchedules,
   Event, Group, GroupId, GroupKind, MailCompose, MailReply, Mailbox, McpConfig, McpStatus, Message, Micros, MyStatus,
-  Notify, PersonStatus, Placement, Quote, Quoting, Reaction, ReadReceipt, SearchHit, SectionId, Shortcut, Snippet,
-  User, toggle_reaction,
+  Notify, PersonStatus, Placement, Quote, QuoteOrigin, Quoting, Reaction, ReadReceipt, SearchHit, SectionId, Shortcut,
+  Snippet, User, toggle_reaction,
 };
 use data::{APPROVE, BUILD_BOT, CANCEL, ME, World};
 
@@ -321,20 +321,10 @@ impl Demo {
         files,
         chips,
       } => {
-        if matches!(quote, Some(Quoting::Forward { .. })) && topic_id.is_some() {
+        if matches!(quote, Some(Quoting::Forward(_))) && topic_id.is_some() {
           return self.emit(Event::Error(tr!("engine.forward_new").into()));
         }
-        let quote = match quote {
-          None => None,
-          Some(Quoting::Reply(id)) => self.held(&group, &id).map(|quoted| (quoted, None)),
-          Some(Quoting::Forward { group: source, message_id }) => {
-            let Some(quoted) = self.held(&source, &message_id) else {
-              return self.emit(Event::Error(tr!("engine.forward_missing").into()));
-            };
-            Some((quoted, self.groups.get(&source).map(|held| held.name.clone())))
-          },
-        };
-        let mut draft = self.draft(&group, topic_id.as_deref(), &text, quote);
+        let mut draft = self.draft(&group, topic_id.as_deref(), &text, quote.as_ref());
         draft.attachments = files.iter().map(|path| local_attachment(path)).collect();
         self.send(draft, &chips);
       },
@@ -939,23 +929,27 @@ impl Demo {
   }
 
   /// The user's message as it shows before the server answers. An empty `topic_id` starts a topic. `quote` is the
-  /// message it carries and, for a forward, the name of the conversation it comes from.
-  fn draft(
-    &self,
-    group: &GroupId,
-    topic_id: Option<&str>,
-    text: &str,
-    quote: Option<(Arc<Message>, Option<String>)>,
-  ) -> Message {
+  /// message it carries; a forward names the conversation it comes from, empty once that one is gone, and has no
+  /// origin to go to.
+  fn draft(&self, group: &GroupId, topic_id: Option<&str>, text: &str, quote: Option<&Quoting>) -> Message {
     let mut draft = data::message(group, "", topic_id.unwrap_or_default(), &self.me, now_micros(), text);
-    draft.quote = quote.map(|(quoted, forwarded_from)| Quote {
-      sender_name: quoted.sender_name.clone(),
-      origin: forwarded_from.is_none().then(|| crate::model::QuoteOrigin {
-        message_id: quoted.id.clone(),
-        time: Some(quoted.time),
-      }),
-      text: quoted.text.clone(),
-      forwarded_from,
+    draft.quote = quote.map(|quote| {
+      let quoted = quote.message(group, |source, id| self.held(source, id));
+      let forward = matches!(quote, Quoting::Forward(_));
+      Quote {
+        sender_name: quoted.sender_name.clone(),
+        origin: (!forward).then(|| QuoteOrigin {
+          message_id: quoted.id.clone(),
+          time: Some(quoted.time),
+        }),
+        text: quoted.text.clone(),
+        forwarded_from: forward.then(|| {
+          self
+            .groups
+            .get(&quoted.group)
+            .map_or_else(String::new, |held| held.name.clone())
+        }),
+      }
     });
     draft.pending = true;
     draft

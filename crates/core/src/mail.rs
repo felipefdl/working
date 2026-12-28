@@ -263,9 +263,14 @@ const THREAD_ID: &[usize] = &[0, 3];
 const THREAD_MESSAGES: &[usize] = &[0, 4];
 
 // A message of a `bv` thread.
+const LISTED_ID: usize = 0;
 const LISTED_FROM: &[usize] = &[1];
 const LISTED_LABELS: &[usize] = &[10];
 const LISTED_ATTACHMENTS: &[usize] = &[11];
+/// Prefix of the placeholder Gmail adds when it nudges a thread back to the inbox for a follow-up.
+const FOLLOW_UP_ID: &str = "msg-a:bump-";
+/// What Gmail puts in that placeholder's From when it has no sender.
+const UNKNOWN_SENDER: &str = "(unknown sender)";
 
 // `fd` answer: entries `[thread id, [summary, [message summaries]], [[message id, detail]], null, n]`.
 const DETAILS_THREADS: &[usize] = &[1];
@@ -438,12 +443,12 @@ impl Client {
     Ok(page)
   }
 
-  /// A thread's emails, oldest first. Leaves them unread.
+  /// A thread's emails, oldest first. Leaves them unread. Follow-up nudges Gmail puts on a thread are left out.
   pub async fn messages(&self, thread_id: &str) -> Result<Vec<MailMessage>> {
     let answer = self
       .with_session(|session| async move { session.details(thread_id).await })
       .await?;
-    Ok(thread_detail(&answer, thread_id)?.messages)
+    Ok(without_follow_ups(thread_detail(&answer, thread_id)?.messages))
   }
 
   /// Downloads an attachment or an image of an email (`mail.google.com` URLs need Gmail's own cookies).
@@ -1521,6 +1526,36 @@ fn address(value: &Value) -> Option<MailAddress> {
   Some(MailAddress { name, email })
 }
 
+/// Gmail's follow-up nudge: a `msg-a:bump-…` placeholder with no real sender. The inbox shows the thread as needing a
+/// follow-up; the placeholder is not an email a person wrote.
+fn listed_follow_up(message: &Value) -> bool {
+  let Some(id) = message.get(LISTED_ID).and_then(Value::as_str) else {
+    return false;
+  };
+  bump_without_sender(id, address(at(message, LISTED_FROM)).as_ref())
+}
+
+fn follow_up_nudge(message: &MailMessage) -> bool {
+  bump_without_sender(&message.id, Some(&message.from))
+}
+
+fn bump_without_sender(id: &str, from: Option<&MailAddress>) -> bool {
+  id.starts_with(FOLLOW_UP_ID) && from.is_none_or(unknown_sender)
+}
+
+fn unknown_sender(from: &MailAddress) -> bool {
+  let email = from.email.trim();
+  let name = from.name.trim();
+  email.eq_ignore_ascii_case(UNKNOWN_SENDER)
+    || name.eq_ignore_ascii_case(UNKNOWN_SENDER)
+    || (email.is_empty() && name.is_empty())
+}
+
+/// The emails of a thread without Gmail's follow-up nudges.
+fn without_follow_ups(messages: Vec<MailMessage>) -> Vec<MailMessage> {
+  messages.into_iter().filter(|message| !follow_up_nudge(message)).collect()
+}
+
 /// A display name without the quotes Gmail sometimes leaves around it (`"Jordan Park"`, a group's
 /// `'Jordan Park at jpark@example.com' via Team`, or a lone leading apostrophe): trimmed, with one pair of single or
 /// double quotes taken out and the rest kept.
@@ -1641,8 +1676,9 @@ fn restore_lists(entry: &Value) -> Vec<Mailbox> {
 fn thread_from(entry: &Value) -> Option<MailThread> {
   let id = at(entry, THREAD_ID).as_str()?.to_string();
   let messages = at(entry, THREAD_MESSAGES).as_array()?;
+  let emails: Vec<&Value> = messages.iter().filter(|message| !listed_follow_up(message)).collect();
   let mut senders: Vec<MailAddress> = Vec::new();
-  for sender in messages.iter().filter_map(|message| address(at(message, LISTED_FROM))) {
+  for sender in emails.iter().filter_map(|message| address(at(message, LISTED_FROM))) {
     if !senders.iter().any(|held| held.email.eq_ignore_ascii_case(&sender.email)) {
       senders.push(sender);
     }
@@ -1653,7 +1689,7 @@ fn thread_from(entry: &Value) -> Option<MailThread> {
     snippet: one_line(&text(entry, THREAD_SNIPPET)),
     senders,
     time: micros(entry, THREAD_TIME),
-    messages: u32::try_from(messages.len()).unwrap_or(u32::MAX),
+    messages: u32::try_from(emails.len()).unwrap_or(u32::MAX),
     unread: messages.iter().any(|message| has_label(message, LISTED_LABELS, LABEL_UNREAD)),
     starred: messages.iter().any(|message| has_label(message, LISTED_LABELS, LABEL_STARRED)),
     attachments: messages
@@ -2575,10 +2611,10 @@ pub fn reply_recipients(message: &MailMessage, me: &str, all: bool) -> (Vec<Mail
   (to, cc)
 }
 
-/// The emails of `thread_id` in an `fd` answer, oldest first.
+/// The emails of `thread_id` in an `fd` answer, oldest first, without Gmail's follow-up nudges.
 #[cfg(test)]
 fn messages_from(answer: &Value, thread_id: &str) -> Result<Vec<MailMessage>> {
-  Ok(thread_detail(answer, thread_id)?.messages)
+  Ok(without_follow_ups(thread_detail(answer, thread_id)?.messages))
 }
 
 /// Marks a block boundary (`div`, `li`, `tr`): what follows starts a line.
@@ -3227,6 +3263,42 @@ mod tests {
   }
 
   #[test]
+  fn thread_list_leaves_out_a_follow_up_nudge() {
+    let jordan = json!([1, "jpark@example.com", "Jordan Park"]);
+    let answer = list_answer(
+      json!([listed_thread(
+        "thread-f:1",
+        "Lunch on Friday",
+        "See you at noon",
+        1_794_896_454_636,
+        json!([
+          listed_message("msg-f:1", jordan, &["^all", "^i"], Value::Null),
+          listed_message(
+            "msg-a:bump-r1",
+            json!([1, "(unknown sender)"]),
+            &["^all", "^i", "^u"],
+            Value::Null
+          ),
+        ])
+      )]),
+      2,
+    );
+    let page = thread_page(&answer).expect("parses");
+    let [thread] = page.threads.as_slice() else {
+      panic!("one thread");
+    };
+    assert_eq!(thread.messages, 1);
+    assert_eq!(
+      thread.senders,
+      vec![MailAddress {
+        name: "Jordan Park".into(),
+        email: "jpark@example.com".into()
+      }]
+    );
+    assert!(thread.unread, "the nudge can still mark the thread unread");
+  }
+
+  #[test]
   fn thread_list_end_and_empty() {
     let page = thread_page(&list_answer(Value::Null, 2)).expect("parses");
     assert_eq!(
@@ -3514,6 +3586,33 @@ mod tests {
   #[test]
   fn thread_emails_need_the_asked_thread() {
     assert!(messages_from(&details_answer(), "thread-f:404").is_err());
+  }
+
+  #[test]
+  fn thread_emails_leave_out_a_follow_up_nudge() {
+    let mut answer = details_answer();
+    let summaries = answer.pointer_mut("/1/1/1/1").expect("summaries");
+    summaries.as_array_mut().expect("list").push(slots(
+      60,
+      &[
+        (0, json!("msg-a:bump-r2")),
+        (1, json!([1, "(unknown sender)"])),
+        (2, json!(3_000)),
+        (3, json!(["^all", "^i"])),
+      ],
+    ));
+    let details = answer.pointer_mut("/1/1/2").expect("details");
+    details.as_array_mut().expect("list").push(json!([
+      "msg-a:bump-r2",
+      slots(55, &[(4, json!("Lunch on Friday")), (6, json!(""))])
+    ]));
+    let messages = messages_from(&answer, "thread-f:1").expect("parses");
+    assert_eq!(
+      messages.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(),
+      ["msg-f:1", "msg-f:2"]
+    );
+    let ids = message_ids_of(&answer, "thread-f:1").expect("ids");
+    assert_eq!(ids, ["msg-f:1", "msg-f:2", "msg-a:bump-r2"]);
   }
 
   #[test]

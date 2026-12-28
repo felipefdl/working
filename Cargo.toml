@@ -96,7 +96,7 @@ writeable = "0.6.4"
 wry = "0.57.3"
 wsola = "0.3"
 x11rb = { version = "0.14", features = ["screensaver"] }
-zbus = { version = "6.3", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
 
 # Line tables keep panic and backtrace locations for workspace code and drop the
 # type debuginfo that dominates test binary size and link time.

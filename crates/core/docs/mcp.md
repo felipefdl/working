@@ -37,7 +37,8 @@ Tool names, arguments, defaults, and refusal texts live in each tool's schema an
 
 - Reads call `Engine::mail_threads`, `mail_messages`, `mail_labels` (labels as last told, else read from the inbox), and `mail_file` (`mail::Client::fetch`), leaving the lists the app holds alone.
 - Paging: page n reads `Engine::mail_threads(mailbox, n - 1)`, 50 threads a page; the answer ends with the next page's call; Gmail's later pages can repeat a few threads.
-- `mail_read_thread`: each email's id; quoted earlier emails left out (`mail::html_to_text_unquoted`) unless asked; a `Bcc:` line where Gmail has one (`MailMessage::bcc`); a draft marked not sent (`MailMessage::draft`); files numbered.
+- `mail_read_thread`: each email's id; quoted earlier emails left out (`mail::html_to_text_unquoted`) unless asked; a `Bcc:` line where Gmail has one (`MailMessage::bcc`); a draft marked not sent (`MailMessage::draft`); files numbered. Gmail follow-up nudges are left out, as in the app.
+
 - `mail_attachment`: over 25 MB refused; saved with `paths::write_private` under `paths::scratch_dir()`; answers name, type, size, path on its own line, and for a text type (`text/*`, JSON, XML, CSV) its text (HTML through `html_to_text`).
 - `mail_html`: each email as its own page under `scratch_dir()`; answers paths and sizes, never the HTML.
   - Page: `MailMessage::html` (plain text when none) under a from/to/when table, with a CSP that lets only images and styles load (`SAVED_CSP`).

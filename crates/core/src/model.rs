@@ -710,18 +710,30 @@ pub struct QuoteOrigin {
   pub time: Option<Micros>,
 }
 
-/// The message a sent one carries along.
+/// The message a sent one carries along. It is the message itself, so it still goes out once the conversation's
+/// history no longer holds it, as after leaving a window around a search hit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Quoting {
-  /// Quote in reply: a message id in the destination conversation.
-  Reply(String),
+  /// Quote in reply: a message of the destination conversation.
+  Reply(Arc<Message>),
   /// Forward: a message of another (or the same) conversation.
-  Forward {
-    /// Conversation the message is in.
-    group: GroupId,
-    /// Its id.
-    message_id: String,
-  },
+  Forward(Arc<Message>),
+}
+
+impl Quoting {
+  /// The message carried by a new one in `destination`: the copy `held` finds there, which may be newer, else the
+  /// one given.
+  pub(crate) fn message(
+    &self,
+    destination: &GroupId,
+    held: impl FnOnce(&GroupId, &str) -> Option<Arc<Message>>,
+  ) -> Arc<Message> {
+    let (source, message) = match self {
+      Self::Reply(message) => (destination, message),
+      Self::Forward(message) => (&message.group, message),
+    };
+    held(source, &message.id).unwrap_or_else(|| Arc::clone(message))
+  }
 }
 
 /// App card, its widgets reduced to text lines and buttons per section.

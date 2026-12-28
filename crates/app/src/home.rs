@@ -16,6 +16,7 @@ use gchat_core::{GroupId, SearchHit};
 use crate::conv_list::{chips, kinds_present, sort_button};
 use crate::emoji_font;
 use crate::menu;
+use crate::search_logic::{Hits, Row, Rows};
 use crate::settings::Settings;
 use crate::store::{Conv, Store, shows_unread};
 use crate::theme::{
@@ -32,6 +33,10 @@ pub const ROW_HEIGHT: f32 = 56.0;
 pub struct HomeView {
   store: Entity<Store>,
   scroll: UniformListScrollHandle,
+  /// The search text the list last showed.
+  query: String,
+  /// Whether every conversation match shows above the message hits.
+  all_names: bool,
   _subs: [Subscription; 3],
   _clock: Task<()>,
 }
@@ -47,6 +52,8 @@ impl HomeView {
     Self {
       store,
       scroll: UniformListScrollHandle::new(),
+      query: String::new(),
+      all_names: false,
       _subs: subs,
       _clock: minute_clock(cx),
     }
@@ -56,25 +63,76 @@ impl HomeView {
     let kept = cx.global::<Settings>().layout.keeps_list();
     let store = self.store.read(cx);
     let convs = conversations(store, kept);
+    let rows = home_rows(store, convs.len(), self.all_names);
+    let search = store.search.as_ref();
     let mut out = Vec::with_capacity(range.len());
     for ix in range {
-      if let Some(conv) = convs.get(ix) {
-        let row = conv_row(&self.store, store, ("home", ix), conv, RowMarks::default(), cx);
-        out.push(row.into_any_element());
-        continue;
-      }
-      // Past the conversation matches come the message hits of the search.
-      let search = store.search.as_ref();
-      let hit = search
-        .and_then(|search| search.hits.as_ref())
-        .and_then(|hits| hits.get(ix - convs.len()));
-      let (Some(hit), Some(search)) = (hit, search) else {
+      let element = match rows.row(ix) {
+        Some(Row::Conversation(at)) => convs
+          .get(at)
+          .map(|conv| conv_row(&self.store, store, ("home", ix), conv, RowMarks::default(), cx).into_any_element()),
+        Some(Row::Hit(at)) => search.and_then(|search| {
+          let hit = search.hits.as_ref()?.get(at)?;
+          Some(hit_row(&self.store, store, ix, hit, &search.query, cx))
+        }),
+        Some(Row::MoreNames) => {
+          let label = if self.all_names {
+            tr!("shell.search.fewer").to_string()
+          } else {
+            trn!("shell.search.more", rows.held_back())
+          };
+          Some(
+            line_row(label)
+              .id("more-names")
+              .cursor_pointer()
+              .hover(|s| s.bg(rgb(ROW_HOVER)))
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.all_names = !this.all_names;
+                cx.notify();
+              }))
+              .into_any_element(),
+          )
+        },
+        Some(Row::Status) => {
+          let pending = search.is_some_and(|search| search.hits.is_none());
+          let text = if pending {
+            tr!("shell.search.searching")
+          } else {
+            tr!("shell.search.no_messages")
+          };
+          Some(line_row(text).into_any_element())
+        },
+        None => None,
+      };
+      let Some(element) = element else {
         break;
       };
-      out.push(hit_row(&self.store, store, ix, hit, &search.query, cx));
+      out.push(element);
     }
     out
   }
+}
+
+/// The rows of Home's list for `names` conversations and the store's message search.
+fn home_rows(store: &Store, names: usize, all_names: bool) -> Rows {
+  let hits = store
+    .search
+    .as_ref()
+    .map(|search| search.hits.as_ref().map_or(Hits::Pending, |hits| Hits::Found(hits.len())));
+  Rows::new(names, hits, all_names)
+}
+
+/// A muted line of Home's list.
+fn line_row(text: impl Into<SharedString>) -> Div {
+  h_flex()
+    .h(px(ROW_HEIGHT))
+    .w_full()
+    .px_4()
+    .items_center()
+    .justify_center()
+    .text_size(FONT_MD)
+    .text_color(rgb(MUTED))
+    .child(text.into())
 }
 
 /// Redraws a view each minute, for the times its rows show ("4 min").
@@ -141,17 +199,18 @@ impl Render for HomeView {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let kept = cx.global::<Settings>().layout.keeps_list();
     let store = self.store.read(cx);
+    // Other text is another list: it starts at its top, with the few conversation matches.
+    if self.query != store.query {
+      self.query.clone_from(&store.query);
+      self.all_names = false;
+      self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+    }
     // Beside a conversation list the conversation matches are already there: Home is the message search or, with
     // none running, a hint about picking a conversation.
     if kept && store.search.is_none() {
       return select_conversation(!store.query.is_empty()).into_any_element();
     }
-    let hits = store
-      .search
-      .as_ref()
-      .and_then(|search| search.hits.as_ref())
-      .map_or(0, |hits| hits.len());
-    let count = conversations(store, kept).len() + hits;
+    let count = home_rows(store, conversations(store, kept).len(), self.all_names).len();
     let unread_only = store.unread_only;
     // The sort, the Unread switch, and the kind chips pick conversations: a search in one conversation lists none.
     let lists = !kept && store.search_scope.is_none();
