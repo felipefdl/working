@@ -1080,36 +1080,27 @@ impl SettingsView {
         tr!("settings.layout"),
         Self::card()
           // Whole rows rather than a wrap, so no card is left on a row by itself.
+          .child(v_flex().gap_4().py_4().children(Layout::ALL.chunks(per_row).map(|cards| {
+            h_flex()
+              .gap(px(LAYOUT_CARD_GAP))
+              .children(cards.iter().map(|value| Self::layout_option(*value, settings.layout)))
+          })))
           .child(
-            v_flex().gap_4().py_4().children(Layout::ALL.chunks(per_row).map(|cards| {
-              h_flex()
-                .gap(px(LAYOUT_CARD_GAP))
-                .children(cards.iter().map(|value| Self::layout_option(*value, settings.layout)))
-            })),
+            Self::row(tr!("settings.auto_hide"), tr!("settings.auto_hide_detail"), false).child(
+              Self::toggle("sidebar-autohide", settings.sidebar == SidebarMode::AutoHide).on_click(|_, _, cx| {
+                Settings::update(cx, |settings| {
+                  settings.sidebar = if settings.sidebar == SidebarMode::AutoHide {
+                    SidebarMode::Open
+                  } else {
+                    SidebarMode::AutoHide
+                  };
+                });
+              }),
+            ),
           )
           .child(
-            Self::row(
-              tr!("settings.auto_hide"),
-              tr!("settings.auto_hide_detail"),
-              false,
-            )
-            .child(Self::toggle("sidebar-autohide", settings.sidebar == SidebarMode::AutoHide).on_click(|_, _, cx| {
-              Settings::update(cx, |settings| {
-                settings.sidebar = if settings.sidebar == SidebarMode::AutoHide {
-                  SidebarMode::Open
-                } else {
-                  SidebarMode::AutoHide
-                };
-              });
-            })),
-          )
-          .child(
-            Self::row(
-              tr!("settings.sidebar_position"),
-              tr!("settings.sidebar_detail"),
-              false,
-            )
-            .child(Self::side_picker(settings.sidebar_side)),
+            Self::row(tr!("settings.sidebar_position"), tr!("settings.sidebar_detail"), false)
+              .child(Self::side_picker(settings.sidebar_side)),
           ),
       ))
       .child(Self::group(
@@ -1453,9 +1444,7 @@ impl SettingsView {
             Self::pill(("dnd-delete", ix), tr!("common.delete")).on_click(cx.listener(move |this, _, _, cx| {
               this.editing = None;
               this.change_dnd(cx, |dnd| {
-                if ix < dnd.schedules.len() {
-                  dnd.schedules.remove(ix);
-                }
+                drop(dnd.schedules.try_remove(ix));
               });
             })),
           )

@@ -218,7 +218,10 @@ impl Render for ListenDialog {
               .justify_end()
               .border_t_1()
               .border_color(rgb(BORDER))
-              .child(plain_button("listen-cancel", tr!("common.cancel")).on_click(cx.listener(|_, _, _, cx| cx.emit(ListenEvent::Close))))
+              .child(
+                plain_button("listen-cancel", tr!("common.cancel"))
+                  .on_click(cx.listener(|_, _, _, cx| cx.emit(ListenEvent::Close))),
+              )
               .child(
                 primary_button("listen-save", tr!("common.save"), valid)
                   .when(valid, |save| save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),

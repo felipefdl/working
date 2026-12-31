@@ -164,7 +164,7 @@ Working serves one MCP server, named `working`, so agents on your computer can w
 
 ## Build from source
 
-You need Rust 1.100.1 or newer, `protoc`, CMake, libclang (and NASM on Windows x64), and [just](https://github.com/casey/just). Each system's packages are listed under [build prerequisites](docs/platforms.md#build-prerequisites).
+You need Rust 1.101.0 or newer, `protoc`, CMake, libclang (and NASM on Windows x64), and [just](https://github.com/casey/just). Each system's packages are listed under [build prerequisites](docs/platforms.md#build-prerequisites).
 
 ```bash
 git clone https://github.com/felipefdl/working.git

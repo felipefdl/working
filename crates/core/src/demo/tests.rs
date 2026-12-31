@@ -1137,10 +1137,10 @@ fn mail_search_matches_subject_sender_and_text_case_insensitively() {
   };
   assert_eq!(search(&mut demo, "FIELDNOTES weekly").len(), 3);
   let by_sender = search(&mut demo, "riley brooks");
-  assert!(by_sender.contains(&"Lunch Thursday?".to_string()));
-  assert!(by_sender.contains(&"Offsite agenda".to_string()));
+  assert!(by_sender.iter().any(|subject| subject == "Lunch Thursday?"));
+  assert!(by_sender.iter().any(|subject| subject == "Offsite agenda"));
   let by_address = search(&mut demo, "nfischer@example.com");
-  assert!(by_address.contains(&"Q4 budget draft".to_string()));
+  assert!(by_address.iter().any(|subject| subject == "Q4 budget draft"));
   assert_eq!(search(&mut demo, "bridges"), vec!["Book club pick for December".to_string()]);
   assert_eq!(search(&mut demo, "no such words anywhere"), Vec::<String>::new());
   let (_, more) = load_mail(&mut demo, &events, &Mailbox::Search("example".into()), false);

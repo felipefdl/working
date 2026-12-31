@@ -228,10 +228,16 @@ impl Render for Rail {
           .gap_1()
           .when(show_calendar, |views| {
             views.child(
-              view_button("rail-calendar", Icon::Calendar, tr!("common.calendar"), store.view == View::Calendar, 0)
-                .tooltip(place_tip(tr!("common.calendar"), Place::Calendar))
-                .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Calendar))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCalendar), cx)),
+              view_button(
+                "rail-calendar",
+                Icon::Calendar,
+                tr!("common.calendar"),
+                store.view == View::Calendar,
+                0,
+              )
+              .tooltip(place_tip(tr!("common.calendar"), Place::Calendar))
+              .on_mouse_down(MouseButton::Right, menu::place_menu(&self.store, Place::Calendar))
+              .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCalendar), cx)),
             )
           })
           .when(show_meet, |views| {

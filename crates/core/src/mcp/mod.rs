@@ -631,17 +631,17 @@ mod tests {
     let mut all = config(&Group::ALL);
     let listed = names(&all);
     for write in ["send_message", "edit_message", "delete_message", "mark_read", "start_meet"] {
-      assert!(!listed.contains(&write.to_string()), "{write} waits for allow_send");
+      assert!(!listed.iter().any(|name| name == write), "{write} waits for allow_send");
     }
-    assert!(listed.contains(&"who_reacted".to_string()));
+    assert!(listed.iter().any(|name| name == "who_reacted"));
     for read in ["conversation_details", "hidden_conversations", "sidebar_sections", "my_status"] {
-      assert!(listed.contains(&read.to_string()), "{read} is always listed");
+      assert!(listed.iter().any(|name| name == read), "{read} is always listed");
     }
     for write in ["conversation_settings", "block_conversation", "delete_space", "set_my_status"] {
-      assert!(!listed.contains(&write.to_string()), "{write} waits for allow_send");
+      assert!(!listed.iter().any(|name| name == write), "{write} waits for allow_send");
     }
-    assert!(!listed.contains(&"mail_send".to_string()));
-    assert!(!listed.contains(&"calendar_create_event".to_string()));
+    assert!(!listed.iter().any(|name| name == "mail_send"));
+    assert!(!listed.iter().any(|name| name == "calendar_create_event"));
     // Chat first, then mail, calendar, and Meet.
     assert_eq!(listed.first().map(String::as_str), Some("inbox"));
     let at = |name: &str| listed.iter().position(|listed| listed == name).unwrap();
@@ -667,7 +667,7 @@ mod tests {
       "calendar_create_event",
       "calendar_respond",
     ] {
-      assert!(listed.contains(&write.to_string()), "{write} is listed");
+      assert!(listed.iter().any(|name| name == write), "{write} is listed");
     }
 
     let mut only_mail = config(&[Group::Mail]);

@@ -9,8 +9,8 @@ use gpui_kit::*;
 
 use crate::settings::{self, Settings};
 use crate::theme::{
-  self, BORDER, FONT_LG, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT,
-  THEMES, rgb,
+  self, BORDER, FONT_LG, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED,
+  TEXT, THEMES, rgb,
 };
 
 pub enum ThemePickerEvent {

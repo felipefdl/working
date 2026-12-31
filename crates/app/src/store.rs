@@ -327,7 +327,7 @@ pub struct Calling {
 impl Calling {
   /// A call to `name`, whose user id is `person`: in `chat` when they have one, else in the chat made for the call.
   fn new(name: String, person: String, chat: Option<GroupId>) -> Self {
-    let stage = chat.map_or_else(|| CallStage::Chat(person), CallStage::Meeting);
+    let stage = chat.map_or(CallStage::Chat(person), CallStage::Meeting);
     Self { name, stage }
   }
 

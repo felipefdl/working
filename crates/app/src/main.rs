@@ -340,7 +340,11 @@ fn main() {
       cx.on_action(|_: &ShowMain, cx| cx.defer(reopen));
       bind_menu_commands(cx, on_main);
       // Only macOS has a menu bar of its own: elsewhere the main window's top bar has a button with these menus.
-      cx.set_menus(menus(cx));
+      let install_menus = |cx: &mut App| {
+        cx.set_menus(menus(cx));
+        gpui_kit::component::menu::set_window_menu(tr!("shell.menu.window"), cx);
+      };
+      install_menus(cx);
       // The menu bar shows each view's number key, and Calendar, Meet, and Mail only while each is on: it is written
       // again when the keys change hands or a feature goes on or off.
       let shown = |settings: &Settings| (settings.hotkeys.clone(), settings.features());
@@ -349,7 +353,7 @@ fn main() {
         let now = shown(cx.global::<Settings>());
         if now != written {
           written = now;
-          cx.set_menus(menus(cx));
+          install_menus(cx);
         }
       })
       .detach();

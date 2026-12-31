@@ -264,9 +264,7 @@ impl MailView {
       return;
     };
     let field = if to { &mut form.to } else { &mut form.cc };
-    if ix < field.len() {
-      field.remove(ix);
-    }
+    drop(field.try_remove(ix));
     cx.notify();
   }
 

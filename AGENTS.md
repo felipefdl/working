@@ -5,7 +5,7 @@ Native desktop app for the signed-in Google account's Chat, Gmail, Calendar, and
 ## Quality bar
 
 - Gate: `just check`. Contract: [docs/rust-quality.md](docs/rust-quality.md). Machine config: `rustfmt.toml`, `clippy.toml`, `deny.toml`, `.cargo/config.toml`, root `[workspace.lints]`.
-- Edition 2024, MSRV 1.100.1. Do not weaken workspace lints or deny gates to land a change.
+- Edition 2024, MSRV 1.101.0. Do not weaken workspace lints or deny gates to land a change.
 - Mid-change: `just task <package>` or `just t '<nextest filter>'`. Completion claims still require `just check`.
 - The gate builds for the host only: a change to per-OS code also needs clippy and tests on that OS (on Windows, the cargo commands behind `just task`). CI (`.github/workflows/ci.yml`) covers the other OSes on push and pull request.
 
@@ -50,7 +50,6 @@ Native desktop app for the signed-in Google account's Chat, Gmail, Calendar, and
 Work that waits on a trigger. When a change you are making meets an item's trigger, do the item in that change without being asked, then delete the item. An item is a trigger and what to do.
 
 - **Trigger: a trackpad check on a Mac.** Scroll a long HTML email in Mail with a trackpad for a few seconds. If it never flickers over the thread's subject line, delete this item and its note in [docs/workarounds.md](docs/workarounds.md) (which has the history); if it still does, tell the developer, who decides whether to reopen longbridge/gpui-kit#4057.
-- **Trigger: updating GPUI Kit to a release that includes `DatePickerState::date_formatter` ([#5108](https://github.com/longbridge/gpui-kit/pull/5108)).** Move `gpui-kit` and `gpui-webview` back to crates.io together, remove the source exception in `deny.toml`, and check the Calendar and Meet pickers in `just demo`.
 
 ## Commands
 

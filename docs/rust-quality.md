@@ -9,7 +9,7 @@ This document is the human-readable contract. The values live in the files the t
 | Field | Value | Lives in |
 |-------|-------|----------|
 | Edition | 2024 | Root `Cargo.toml` |
-| MSRV | Rust 1.100.1 | `rust-version` in root `Cargo.toml`, also in `clippy.toml` |
+| MSRV | Rust 1.101.0 | `rust-version` in root `Cargo.toml`, also in `clippy.toml` |
 | Workspace | Virtual root `Cargo.toml`, resolver `"3"` | Root `Cargo.toml` |
 | Layout | `crates/core` for the chat engine, `crates/app` for the GPUI application, `crates/meet` for call media | `crates/` |
 | Format | `cargo fmt --all`: 120 columns, 2 spaces | `rustfmt.toml` |

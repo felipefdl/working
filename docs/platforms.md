@@ -97,7 +97,7 @@ On Windows, the web views keep their data in `%LOCALAPPDATA%\dev.felipefdl.worki
 
 ## Build prerequisites
 
-Every system needs Rust 1.100.1 or newer, `protoc` (the Protocol Buffers compiler), and CMake and libclang, which build BoringSSL, the TLS library of the engine's HTTP client (`wreq`).
+Every system needs Rust 1.101.0 or newer, `protoc` (the Protocol Buffers compiler), and CMake and libclang, which build BoringSSL, the TLS library of the engine's HTTP client (`wreq`).
 
 - **macOS:** [just](https://github.com/casey/just), Xcode (its `actool` compiles the app icon, and its libclang generates the BoringSSL bindings), and `brew install protobuf cmake libvpx` (libvpx is the codec of a call's shared screen, linked into the binary).
 - **macOS signing:** with an Apple Development certificate in your keychain, local builds keep camera and microphone permissions across rebuilds; without one, macOS asks again after every build.

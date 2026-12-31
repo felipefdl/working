@@ -433,10 +433,10 @@ impl Render for EventCard {
     let room = (viewport.width.as_f32(), viewport.height.as_f32());
     // Before its first frame the card's height is unknown: the window's snap keeps that frame inside it.
     let height = self.size.get().map_or(0., |size| size.height.as_f32());
-    let (x, y) = self.spot.borrow().bounds.map_or_else(
+    let (x, y) = match self.spot.borrow().bounds {
       // Its event is not drawn yet (a reminder's): the middle of the window until it is.
-      || ((room.0 - WIDTH) / 2., (room.1 - height) / 2.),
-      |drawn| {
+      None => ((room.0 - WIDTH) / 2., (room.1 - height) / 2.),
+      Some(drawn) => {
         let event = Rect {
           x: drawn.origin.x.as_f32(),
           y: drawn.origin.y.as_f32(),
@@ -445,7 +445,7 @@ impl Render for EventCard {
         };
         card_place(event, (WIDTH, height), room)
       },
-    );
+    };
     let size = self.size.clone();
     let measure = canvas(
       move |bounds, window, _| {
@@ -499,22 +499,25 @@ impl Render for EventCard {
         }
       }))
       .child(
-        anchored().position(point(px(x), px(y))).snap_to_window_with_margin(px(CARD_MARGIN)).child(
-          v_flex()
-            .w(px(WIDTH))
-            .max_h(max_height)
-            .rounded(RADIUS_LG)
-            .bg(rgb(POPOVER))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(measure)
-            .child(self.actions(cx).px_2().pt_2().bg(rgb(POPOVER)))
-            .child(details),
-        ),
+        anchored()
+          .position(point(px(x), px(y)))
+          .snap_to_window_with_margin(px(CARD_MARGIN))
+          .child(
+            v_flex()
+              .w(px(WIDTH))
+              .max_h(max_height)
+              .rounded(RADIUS_LG)
+              .bg(rgb(POPOVER))
+              .border_1()
+              .border_color(rgb(BORDER))
+              .shadow_lg()
+              .overflow_hidden()
+              .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+              .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+              .child(measure)
+              .child(self.actions(cx).px_2().pt_2().bg(rgb(POPOVER)))
+              .child(details),
+          ),
       )
       .focus_trap("event-card", &self.focus)
   }

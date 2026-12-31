@@ -11,7 +11,9 @@ use gpui_kit::*;
 
 use crate::emoji_font;
 use crate::store::{Conv, Store, listed};
-use crate::theme::{BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{
+  BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+};
 use crate::ui::group_avatar;
 
 const MAX_RESULTS: usize = 12;

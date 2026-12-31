@@ -1469,10 +1469,11 @@ impl CallView {
           )
           .child(text(name, note))
       };
-      let mut devices = v_flex()
-        .mt(px(4.))
-        .gap(ROW_GAP)
-        .child(device(0, tr!("common.default").into(), in_use, None, cx));
+      let mut devices =
+        v_flex()
+          .mt(px(4.))
+          .gap(ROW_GAP)
+          .child(device(0, tr!("common.default").into(), in_use, None, cx));
       for (index, name) in names.iter().enumerate() {
         devices = devices.child(device(index + 1, name.clone(), None, Some(name.to_string()), cx));
       }
@@ -1569,7 +1570,14 @@ impl CallView {
             .text_color(rgb(MUTED))
             .child(tr!("call.audio.processing_explanation"))
         },
-        |(_, error)| div().px_2().pt_2().text_size(FONT_XS).text_color(rgb(ACCENT)).child(error.clone()),
+        |(_, error)| {
+          div()
+            .px_2()
+            .pt_2()
+            .text_size(FONT_XS)
+            .text_color(rgb(ACCENT))
+            .child(error.clone())
+        },
       ));
     v_flex()
       .w(px(width))
@@ -2171,7 +2179,11 @@ impl Render for CallView {
           Self::control(
             "notes",
             Icon::Sparkles,
-            if state.notes || self.notes_shown { ACCENT_BG } else { FIELD },
+            if state.notes || self.notes_shown {
+              ACCENT_BG
+            } else {
+              FIELD
+            },
           ),
           Control::Notes,
           cx,
@@ -2251,14 +2263,7 @@ impl Render for CallView {
       .on_action(cx.listener(|this, _: &LeaveCall, window, cx| this.press(Control::Leave, window, cx)))
       .child(chrome::top_bar(bar, TOP_BAR_HEIGHT))
       .children(guests)
-      .child(
-        h_flex()
-          .flex_1()
-          .min_h_0()
-          .w_full()
-          .child(self.stage(cx))
-          .children(side),
-      )
+      .child(h_flex().flex_1().min_h_0().w_full().child(self.stage(cx)).children(side))
       .children(controls)
   }
 }

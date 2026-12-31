@@ -2013,8 +2013,8 @@ impl ConversationView {
       (_, false) => &mut self.files,
       (None, true) => return,
     };
-    if ix < files.len() {
-      release(vec![files.remove(ix)], window, cx);
+    if let Some(file) = files.try_remove(ix) {
+      release(vec![file], window, cx);
     }
     cx.notify();
   }
@@ -2774,41 +2774,41 @@ impl ConversationView {
     let panel = self.render_thread_panel(cx)?;
     let (width, height) = modal_size(viewport, THREAD_POPUP, (0.55, 0.85));
     let popup = self
-        .keyed(div(), cx)
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgba(0x00000073))
-        .occlude()
-        // The capture phase runs before the text panel's press outside closes it.
-        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-          this.backdrop_kept = cx.global::<TextPanelHandle>().0.read(cx).is_open();
-        }))
-        .on_mouse_down(
-          MouseButton::Left,
-          cx.listener(|this, _, window, cx| {
-            if !std::mem::take(&mut this.backdrop_kept) {
-              this.close_thread(window, cx);
-            }
-          }),
-        )
-        .child(
-          panel
-            .w(width)
-            .h(height)
-            .rounded(RADIUS_LG)
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_lg()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-        )
-        .focus_trap("thread-popup", &self.thread_focus);
+      .keyed(div(), cx)
+      .absolute()
+      .top_0()
+      .left_0()
+      .size_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .bg(rgba(0x00000073))
+      .occlude()
+      // The capture phase runs before the text panel's press outside closes it.
+      .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+        this.backdrop_kept = cx.global::<TextPanelHandle>().0.read(cx).is_open();
+      }))
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, window, cx| {
+          if !std::mem::take(&mut this.backdrop_kept) {
+            this.close_thread(window, cx);
+          }
+        }),
+      )
+      .child(
+        panel
+          .w(width)
+          .h(height)
+          .rounded(RADIUS_LG)
+          .bg(rgb(PANEL))
+          .border_1()
+          .border_color(rgb(BORDER))
+          .shadow_lg()
+          .overflow_hidden()
+          .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+      )
+      .focus_trap("thread-popup", &self.thread_focus);
     Some(crate::ui::appear("thread-popup-in", popup).into_any_element())
   }
 

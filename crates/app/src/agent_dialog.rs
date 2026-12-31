@@ -293,7 +293,10 @@ impl Render for AgentDialog {
               .justify_end()
               .border_t_1()
               .border_color(rgb(BORDER))
-              .child(plain_button("agent-dismiss", tr!("common.close")).on_click(cx.listener(|_, _, _, cx| cx.emit(AgentEvent::Close))))
+              .child(
+                plain_button("agent-dismiss", tr!("common.close"))
+                  .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentEvent::Close))),
+              )
               .child(
                 primary_button("agent-copy", steady_label(shown, other), true)
                   .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),

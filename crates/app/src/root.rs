@@ -1659,18 +1659,16 @@ impl Render for RootView {
       .pr_4()
       .gap_3()
       .items_center()
-      .when(Self::sidebar_side(cx) == SidebarSide::Left, |bar| bar.child(Self::sidebar_button(cx)))
+      .when(Self::sidebar_side(cx) == SidebarSide::Left, |bar| {
+        bar.child(Self::sidebar_button(cx))
+      })
       .child(
         h_flex()
           .w(px(160.))
           .flex_shrink_0()
           .gap_2p5()
           .items_center()
-          .child(
-            img(self.logo[usize::from(is_light())].clone())
-              .size(px(24.))
-              .flex_shrink_0(),
-          )
+          .child(img(self.logo[usize::from(is_light())].clone()).size(px(24.)).flex_shrink_0())
           .child(
             div()
               .text_size(FONT_LG)
@@ -1690,7 +1688,11 @@ impl Render for RootView {
     let group = h_flex()
       // Off macOS the kit's three 34px window buttons (102px) follow this group in the bar, so it reserves that much
       // less: the field stays centered, and at the window's minimum width the buttons stay inside it.
-      .min_w(px(if cfg!(target_os = "macos") { 252. } else { 150. }))
+      .min_w(px(if cfg!(target_os = "macos") {
+        252.
+      } else {
+        150.
+      }))
       .flex_shrink_0()
       .gap_2()
       .items_center()
