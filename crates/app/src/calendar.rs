@@ -26,8 +26,8 @@ use crate::menu::{self, MenuItem};
 use crate::settings::Settings;
 use crate::store::{Store, View};
 use crate::theme::{
-  ACCENT, BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, PANEL, RADIUS_MD, RADIUS_XS, RED, ROW_HOVER,
-  ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
+  ACCENT, BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, PANEL, RADIUS_MD, RADIUS_XS, RED, ROW_GAP,
+  ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
 };
 use crate::ui::{Icon, icon};
 
@@ -676,7 +676,7 @@ impl CalendarView {
 
   /// A section of the side panel's list: its title, then a checkbox in each calendar's color.
   fn calendar_list(name: &'static str, calendars: &[&Calendar], hidden: &[String]) -> Div {
-    let mut list = v_flex().child(
+    let mut list = v_flex().gap(ROW_GAP).child(
       div()
         .h(px(26.))
         .px_2()

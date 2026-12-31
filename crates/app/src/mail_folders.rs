@@ -11,8 +11,8 @@ use crate::emoji_font;
 use crate::mail::MailView;
 use crate::mail_logic::{mailbox_label, step};
 use crate::theme::{
-  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT,
-  control_fill, rgb,
+  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED,
+  TEXT, control_fill, rgb,
 };
 use crate::ui::{Icon, appear, count_badge, icon};
 
@@ -230,7 +230,7 @@ impl MailView {
 
   fn folders_panel(&self, cx: &Context<Self>) -> Div {
     let counts = &self.store.read(cx).mail.folder_unread;
-    let mut list = v_flex();
+    let mut list = v_flex().gap(ROW_GAP);
     for (ix, (mailbox, glyph)) in FOLDERS.iter().enumerate() {
       if matches!(mailbox, Mailbox::Category(MailCategory::Purchases)) {
         list = list.child(

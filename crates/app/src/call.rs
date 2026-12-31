@@ -36,7 +36,7 @@ use crate::screen::{self, End, Share};
 use crate::settings::{CallAudio, CallCamera, Settings};
 use crate::theme::{
   self, ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_XS, GREEN, HANGUP, MUTED, OFF_BG,
-  RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT, Tone, WHITE, rgb,
+  RADIUS_MD, RADIUS_SM, RADIUS_XL, ROW_GAP, TEXT, Tone, WHITE, rgb,
 };
 use crate::ui::{Icon, avatar, icon, steady_label, switch};
 use crate::util;
@@ -1444,7 +1444,7 @@ impl CallView {
           14.,
           MUTED,
         ));
-      let mut list = v_flex().w_full().child(label(tr!(key))).child(head);
+      let list = v_flex().w_full().child(label(tr!(key))).child(head);
       if !open {
         return list;
       }
@@ -1469,17 +1469,18 @@ impl CallView {
           )
           .child(text(name, note))
       };
-      list = list
-        .child(div().h(px(4.)))
+      let mut devices = v_flex()
+        .mt(px(4.))
+        .gap(ROW_GAP)
         .child(device(0, tr!("common.default").into(), in_use, None, cx));
       for (index, name) in names.iter().enumerate() {
-        list = list.child(device(index + 1, name.clone(), None, Some(name.to_string()), cx));
+        devices = devices.child(device(index + 1, name.clone(), None, Some(name.to_string()), cx));
       }
       if let Some(name) = unplugged {
         let note = Some(tr!("call.audio.disconnected").into());
-        list = list.child(device(usize::MAX, name.clone().into(), note, Some(name.clone()), cx));
+        devices = devices.child(device(usize::MAX, name.clone().into(), note, Some(name.clone()), cx));
       }
-      list
+      list.child(devices)
     };
     let toggle = |id: &'static str, name: &'static str, on: bool, flip: fn(&mut CallAudio), cx: &mut Context<Self>| {
       row(id.into())
@@ -1522,12 +1523,8 @@ impl CallView {
         cx,
       )
     });
-    let list = v_flex()
-      .w_full()
-      .child(microphones)
-      .child(speakers)
-      .children(cameras)
-      .child(label(tr!("call.audio.processing")))
+    let processing = v_flex()
+      .gap(ROW_GAP)
       .child(toggle(
         "voice-processing",
         tr!("call.audio.voice_processing"),
@@ -1555,7 +1552,14 @@ impl CallView {
               .child(tr!("call.audio.mic_mode")),
           )
           .child(icon(Icon::ChevronRight, 14., MUTED)),
-      )
+      );
+    let list = v_flex()
+      .w_full()
+      .child(microphones)
+      .child(speakers)
+      .children(cameras)
+      .child(label(tr!("call.audio.processing")))
+      .child(processing)
       .child(self.audio_error.as_ref().map_or_else(
         || {
           div()

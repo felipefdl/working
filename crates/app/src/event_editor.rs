@@ -24,8 +24,8 @@ use crate::conv_list::hint;
 use crate::menu::{self, MenuItem};
 use crate::store::Store;
 use crate::theme::{
-  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER, TEXT,
-  control_fill, data_color, rgb,
+  ACCENT, ACCENT_BG, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_GAP,
+  ROW_HOVER, TEXT, control_fill, data_color, rgb,
 };
 use crate::ui::{Icon, icon, plain_button, primary_button, steady_label, switch};
 
@@ -554,7 +554,7 @@ impl EventEditor {
           ),
       );
     }
-    let mut offered = v_flex();
+    let mut offered = v_flex().gap(ROW_GAP);
     for (index, user) in self.suggestions.iter().enumerate() {
       let email = user.email.clone();
       offered = offered.child(

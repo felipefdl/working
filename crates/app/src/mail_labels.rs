@@ -11,7 +11,7 @@ use crate::keys;
 use crate::mail::MailView;
 use crate::mail_folders::{MailMenu, menu_badge, menu_name};
 use crate::mail_logic::{LabelRow, label_rows, leaf_name};
-use crate::theme::{FONT_MD, MUTED, RADIUS_MD, RADIUS_XS, ROW_HOVER, control_fill, data_color, rgb};
+use crate::theme::{FONT_MD, MUTED, RADIUS_MD, RADIUS_XS, ROW_GAP, ROW_HOVER, control_fill, data_color, rgb};
 use crate::ui::{Icon, icon};
 
 /// How far each level of the tree is indented.
@@ -73,6 +73,7 @@ impl MailView {
         .into_any_element()
     } else {
       v_flex()
+        .gap(ROW_GAP)
         .children(rows.iter().enumerate().map(|(ix, row)| self.label_row(ix, row, filtering, cx)))
         .into_any_element()
     };

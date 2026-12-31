@@ -19,7 +19,7 @@ use crate::meet_logic::{bulk_choices, empty_title, week_of};
 use crate::settings::Settings;
 use crate::theme::{
   ACCENT, ACCENT_BG, BG, BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XL, FONT_XS, MUTED, POPOVER,
-  RADIUS_LG, RADIUS_MD, RADIUS_XS, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
+  RADIUS_LG, RADIUS_MD, RADIUS_XS, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, WHITE, data_color, ink_on, rgb,
 };
 use crate::ui::{Icon, appear, avatar, icon};
 
@@ -147,7 +147,7 @@ impl MeetView {
   }
 
   fn calendar_list(name: &'static str, calendars: &[&Calendar], hidden: &[String]) -> Div {
-    let mut list = v_flex().flex_shrink_0().child(
+    let mut list = v_flex().flex_shrink_0().gap(ROW_GAP).child(
       div()
         .h(px(26.))
         .px_2()

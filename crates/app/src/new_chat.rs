@@ -14,8 +14,8 @@ use gpui_kit::*;
 
 use crate::store::{InfoWrite, Store};
 use crate::theme::{
-  ACCENT, BORDER, FIELD, FONT_MD, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED,
-  TEXT, WHITE, rgb,
+  ACCENT, BORDER, FIELD, FONT_MD, FONT_SM, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER,
+  ROW_SELECTED, TEXT, WHITE, rgb,
 };
 use crate::ui::{Icon, avatar, icon};
 
@@ -297,7 +297,7 @@ impl Render for NewChat {
       );
     }
 
-    let mut list = v_flex().p_1();
+    let mut list = v_flex().p_1().gap(ROW_GAP);
     if self.results.is_empty() {
       list = list.child(
         div()

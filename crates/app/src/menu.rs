@@ -18,7 +18,8 @@ use crate::section_logic::{self, Entry as SectionEntry};
 use crate::settings::{Place, Settings, Sort};
 use crate::store::{InfoWrite, OpenInfo, Section, Store};
 use crate::theme::{
-  self, ACCENT, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_SM, RED, ROW_HOVER, TEXT, rgb,
+  self, ACCENT, BORDER, FONT_MD, FONT_SM, FONT_TITLE, MUTED, POPOVER, RADIUS_LG, RADIUS_SM, RED, ROW_HOVER, ROW_INSET,
+  TEXT, rgb,
 };
 use crate::ui::{Icon, icon};
 
@@ -774,25 +775,32 @@ fn frame(left: Pixels, top: Pixels) -> Div {
 /// One row of a list: its icon and label, then its check or, for a submenu, a chevron. `open` keeps it highlighted
 /// while its submenu shows.
 fn row(item: &MenuItem, id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
+  const GROUP: &str = "menu-row";
   let color = if item.danger { RED } else { TEXT };
   div()
     .id(id)
+    .group(GROUP)
     .h(px(ITEM_HEIGHT))
     .mx_1()
-    .px_3()
-    .gap_2()
-    .flex()
-    .items_center()
-    .rounded(RADIUS_SM)
-    .text_size(FONT_MD)
-    .text_color(rgb(color))
+    .py(ROW_INSET)
     .cursor_pointer()
-    .hover(|s| s.bg(rgb(ROW_HOVER)))
-    .when(open, |row| row.bg(rgb(ROW_HOVER)))
-    .when_some(item.icon, |row, glyph| row.child(icon(glyph, 16., color)))
-    .child(div().flex_1().min_w_0().truncate().child(emoji_font::text(item.label.clone())))
-    .when(item.checked, |row| row.child(icon(Icon::Check, 16., ACCENT)))
-    .when(!item.submenu.is_empty(), |row| row.child(icon(Icon::ChevronRight, 14., MUTED)))
+    .child(
+      div()
+        .size_full()
+        .px_3()
+        .gap_2()
+        .flex()
+        .items_center()
+        .rounded(RADIUS_SM)
+        .text_size(FONT_MD)
+        .text_color(rgb(color))
+        .group_hover(GROUP, |s| s.bg(rgb(ROW_HOVER)))
+        .when(open, |row| row.bg(rgb(ROW_HOVER)))
+        .when_some(item.icon, |row, glyph| row.child(icon(glyph, 16., color)))
+        .child(div().flex_1().min_w_0().truncate().child(emoji_font::text(item.label.clone())))
+        .when(item.checked, |row| row.child(icon(Icon::Check, 16., ACCENT)))
+        .when(!item.submenu.is_empty(), |row| row.child(icon(Icon::ChevronRight, 14., MUTED))),
+    )
 }
 
 /// The line between two groups of a list.

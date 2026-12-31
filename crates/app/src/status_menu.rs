@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::status::{self, Mine};
 use crate::theme::{
   ACCENT, ACCENT_BG, AMBER, BORDER, FIELD, FONT_SM, FONT_TITLE, FONT_XS, GREEN, MUTED, POPOVER, RADIUS_LG, RADIUS_MD,
-  RADIUS_SM, RED, ROW_HOVER, TEXT, WHITE, rgb,
+  RADIUS_SM, RED, ROW_GAP, ROW_HOVER, TEXT, WHITE, rgb,
 };
 
 actions!(working, [OpenNotificationSettings]);
@@ -169,7 +169,7 @@ impl Render for StatusComposer {
       );
     }
 
-    let mut presets = v_flex();
+    let mut presets = v_flex().gap(ROW_GAP);
 
     for (ix, &(mark, key)) in PRESETS.iter().enumerate() {
       let label = tr!(key);

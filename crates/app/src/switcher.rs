@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::emoji_font;
 use crate::store::{Conv, Store, listed};
-use crate::theme::{BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
+use crate::theme::{BORDER, FONT_LG, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, rgb};
 use crate::ui::group_avatar;
 
 const MAX_RESULTS: usize = 12;
@@ -106,7 +106,7 @@ impl Switcher {
 impl Render for Switcher {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let images = self.store.read(cx).images.clone();
-    let mut list = v_flex().p_1();
+    let mut list = v_flex().p_1().gap(ROW_GAP);
     for (ix, conv) in self.results.iter().enumerate() {
       let selected = ix == self.selected;
       list = list.child(

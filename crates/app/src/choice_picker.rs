@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::settings::{Layout, MessageStyle, Settings};
 use crate::theme::{
-  BORDER, FONT_LG, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+  BORDER, FONT_LG, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
 };
 
 /// A setting the picker lists: its values, and where the settings hold the one in use.
@@ -148,7 +148,7 @@ impl<T: Choice> ChoicePicker<T> {
 
 impl<T: Choice> Render for ChoicePicker<T> {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let mut list = v_flex().p_1();
+    let mut list = v_flex().p_1().gap(ROW_GAP);
     for (row, value) in self.results.iter().copied().enumerate() {
       let selected = row == self.selected;
       list = list.child(

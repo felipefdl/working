@@ -18,7 +18,7 @@ use crate::calendar_layout::{
 use crate::root::TOP_BAR_HEIGHT;
 use crate::theme::{
   ACCENT, BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XL, FONT_XS, MUTED, PANEL, RADIUS_MD, RADIUS_SM,
-  RADIUS_XS, RED, ROW_HOVER, TEXT, rgb,
+  RADIUS_XS, RED, ROW_GAP, ROW_HOVER, TEXT, rgb,
 };
 use crate::ui::{Icon, icon};
 
@@ -692,7 +692,7 @@ impl CalendarView {
           .border_b_1()
           .border_color(rgb(BORDER))
           .child(head)
-          .child(v_flex().flex_1().min_w_0().children(lines)),
+          .child(v_flex().flex_1().min_w_0().gap(ROW_GAP).children(lines)),
       );
     }
     div()

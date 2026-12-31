@@ -21,7 +21,7 @@ use crate::new_chat::{self, Purpose};
 use crate::store::{InfoWrite, OpenInfo, Store, View};
 use crate::theme::{
   ACCENT, ACCENT_BG, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RADIUS_SM, RED,
-  ROW_HOVER, TEXT, control_fill, rgb,
+  ROW_HOVER, ROW_INSET, TEXT, control_fill, rgb,
 };
 use crate::ui::{Icon, avatar, group_avatar, icon, plain_button, primary_button, steady_label, switch};
 
@@ -479,8 +479,7 @@ impl ConversationInfo {
         let person = user.id.clone();
         let row = h_flex()
           .id(("info-member", ix))
-          .w_full()
-          .h(px(ROW))
+          .size_full()
           .px_3()
           .gap_3()
           .items_center()
@@ -524,7 +523,7 @@ impl ConversationInfo {
             row.child(self.remove_button(ix, &group, user.id.clone(), user.name.clone(), cx))
           });
         // The list sizes its items to their content: the row takes the list's width less a margin each side.
-        div().w_full().px_2().child(row).into_any_element()
+        div().w_full().h(px(ROW)).px_2().py(ROW_INSET).child(row).into_any_element()
       })
       .collect()
   }

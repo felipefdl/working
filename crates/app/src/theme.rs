@@ -179,6 +179,13 @@ pub const RADIUS_LG: Pixels = px(12.);
 /// Message bubbles and the composer.
 pub const RADIUS_XL: Pixels = px(16.);
 
+/// The space between two stacked rows that each draw a rounded hover or selected fill, so a hovered row never
+/// touches the selected one next to it. A list of flowing rows sets it as its `gap`; a list of fixed-height slots
+/// insets each row's fill by `ROW_INSET` at the top and bottom of its slot.
+pub const ROW_GAP: Pixels = px(2.);
+/// Half of `ROW_GAP`.
+pub const ROW_INSET: Pixels = px(1.);
+
 /// How long an app-drawn overlay takes to fade in as it opens (`ui::appear`).
 pub const APPEAR: Duration = Duration::from_millis(120);
 

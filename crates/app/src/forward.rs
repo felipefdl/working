@@ -18,8 +18,8 @@ use crate::emoji_font;
 use crate::mail_logic::step;
 use crate::store::{Conv, Forwarding, Store};
 use crate::theme::{
-  ACCENT, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED,
-  TEXT, control_fill, rgb,
+  ACCENT, BORDER, FONT_LG, FONT_MD, FONT_SM, FONT_XL, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_INSET,
+  ROW_SELECTED, TEXT, control_fill, rgb,
 };
 use crate::ui::{Icon, group_avatar, icon, plain_button, primary_button};
 
@@ -222,8 +222,7 @@ impl ForwardDialog {
         let selected = picked == Some(ix);
         let row = h_flex()
           .id(("forward-to", ix))
-          .w_full()
-          .h(px(ROW))
+          .size_full()
           .px_3()
           .gap_3()
           .items_center()
@@ -258,7 +257,7 @@ impl ForwardDialog {
           )
           .when(selected, |row| row.child(icon(Icon::Check, 16., ACCENT)));
         // The list sizes its items to their content: the row takes the list's width less a margin each side.
-        div().w_full().px_2().child(row).into_any_element()
+        div().w_full().h(px(ROW)).px_2().py(ROW_INSET).child(row).into_any_element()
       })
       .collect()
   }

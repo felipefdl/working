@@ -19,8 +19,8 @@ use crate::meet::solid_button;
 use crate::new_chat::match_people;
 use crate::settings::{RewriteTool, Settings};
 use crate::theme::{
-  BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_HOVER,
-  ROW_SELECTED, TEXT, rgb,
+  BORDER, FIELD, FONT_LG, FONT_MD, FONT_SM, FONT_TITLE, FONT_XS, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, RED, ROW_GAP,
+  ROW_HOVER, ROW_SELECTED, TEXT, rgb,
 };
 use crate::ui::{Icon, icon};
 
@@ -525,7 +525,7 @@ impl MailView {
     let mut block = v_flex().relative().gap_1().border_b_1().border_color(rgb(BORDER)).pb_1();
     block = block.child(row);
     if !people.is_empty() {
-      let mut list = v_flex().p_1();
+      let mut list = v_flex().p_1().gap(ROW_GAP);
       for (ix, person) in people.iter().enumerate() {
         let name = person.name.clone();
         let email = person.email.clone();

@@ -25,7 +25,7 @@ use crate::new_chat::OpenNewChat;
 use crate::settings::{Layout, Place, Settings};
 use crate::store::{Section, SidebarItem, Store, View, notified_mark, shows_unread};
 use crate::theme::{
-  FONT_MD, FONT_SM, FONT_XS, MUTED, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, TEXT_DIM, TEXT_STRONG, rgb,
+  FONT_MD, FONT_SM, FONT_XS, MUTED, RADIUS_MD, ROW_HOVER, ROW_INSET, ROW_SELECTED, TEXT, TEXT_DIM, TEXT_STRONG, rgb,
 };
 use crate::ui::{Icon, count_badge, group_avatar, icon, mark_slot, muted_mark};
 
@@ -106,7 +106,7 @@ impl Sidebar {
       let Some(item) = store.sidebar.get(ix) else {
         break;
       };
-      let row = div().id(("sb", ix)).h(px(ROW_HEIGHT)).w_full().px_2();
+      let row = div().id(("sb", ix)).h(px(ROW_HEIGHT)).w_full().px_2().py(ROW_INSET);
       let element = match item {
         SidebarItem::Home => {
           let store_handle = self.store.clone();

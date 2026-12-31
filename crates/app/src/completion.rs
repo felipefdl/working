@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::images::Images;
 use crate::theme::{
-  BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
+  BORDER, FONT_MD, FONT_SM, MUTED, POPOVER, RADIUS_LG, RADIUS_MD, ROW_GAP, ROW_HOVER, ROW_SELECTED, TEXT, rgb,
 };
 use crate::ui::avatar;
 
@@ -261,6 +261,7 @@ impl Menu {
       .w_full()
       .max_w(px(420.))
       .p_1()
+      .gap(ROW_GAP)
       .rounded(RADIUS_LG)
       .bg(rgb(POPOVER))
       .border_1()
